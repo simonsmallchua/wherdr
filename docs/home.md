@@ -106,8 +106,11 @@ Under Alfred and [Tasks to review](#tasks-to-review), while project management i
 project's key badge in the project's color, then its name: the project's, unless you named it
 in the project's General tab (*[WHR] wherdr*; the tooltip reads *Coordinator of wherdr*)
 ([Project management](project-management.md)). A tap opens its conversation, shown as selected
-while it is open. A coordinator whose terminal ended (its machine restarted, say), or that herdr-core kept
-across its restart with *Keep after restart* (a bare shell, its program gone), stays, marked
+while it is open. A coordinator, Alfred included, whose terminal ended in a restart (a reboot, herdr-core restarting) resumes by
+itself within 30 seconds: its last conversation again, with the agent that ran it, once per
+restart, as soon as its machine can run it (always logged in the project's log, Alfred's in its own, and on the restart
+incident when a task's agent ended too). One whose terminal ended any other way (you closed or killed it, an agent that
+exited), or that herdr-core kept across its restart with *Keep after restart* (a bare shell, its program gone), stays, marked
 *Stopped*; wherdr never types a message into such a shell, and a message for that coordinator
 starts it again (the shell ended): a tap offers *Resume the conversation* (its last one, with the agent that ran it and
 the same options) or *New conversation*. One whose machine is offline keeps its place with a grey square and
