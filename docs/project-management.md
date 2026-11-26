@@ -1167,7 +1167,10 @@ agent that is not on screen here opens the sheet instead.
 few minutes, tap Home's **Tasks to review** card or the board's **To review**
 (a link: `#/review`; the former `#/decisions` and the grouped notification of
 what waits for you open it too, over the page you are on): it shows what waits for you
-one at a time. A task to approve shows its key (a tap copies it, as on the task
+one at a time, under a **filter row**: *All* with its count, then one chip per project that has something waiting
+(its key badge, name and count; the selected chip is filled, and the row wraps on a phone). It opens on *All*, or on
+that project's chip when you came from it (a coordinator's *n waiting for you*, the board with a project picked); *All* is one tap
+away. The pick is never kept: the next opening starts on *All* again. A task to approve shows its key (a tap copies it, as on the task
 sheet), title and project, its [To review](#to-review) list, its
 [TL;DR](#tldr), its newest screenshots (the sheet's viewer, before and after
 side by side), its PR and the review's verdict in one line, then:
@@ -1200,6 +1203,9 @@ stays away until something new happens on the task: a new step, a new block or
 question, a new timeout. They are kept on the server, so every device and every count
 (Home's card, the board's *To review*, *Needs you now*, the coordinators' *n waiting for you*) follows. *N hidden* under the filter
 has **Show**, which brings them all back.
+
+A task you see handled elsewhere (done, stopped, moved on, answered) keeps only its *Handled elsewhere* line, with no action
+and no earlier error, until you move on.
 
 One rule counts what waits for you, everywhere: *Tasks to review*, Home's card, the board's *To review*,
 *Needs you now* and the coordinators' *n waiting for you* list the same tasks. A task whose step waits
@@ -1257,10 +1263,7 @@ motion); a failed action keeps the task with its error. After the last one:
 *All done*: its check, the tasks passed over and *Back to the first*, grouped in
 the middle (on a computer the window shrinks to them). On a computer it is a large window (960 px wide, up to 90 % of the
 screen's height, screenshots two per row): only the task's content scrolls, the
-filter, its title and the buttons stay. The filter at the top picks *Follow group tab* (the projects of the
-home tab), *All*, a group or a project (its key badge, then its name); each option shows right after its name, in a
-muted grey-bordered chip, how many tasks wait under it (none at 0; groups and projects with tasks listed first), the closed picker too;
-it follows you across devices like the Board's picker.
+filter row, its title and the buttons stay. The filter row is *All* then one chip per project with tasks waiting, each with its key badge and count; it is never kept between openings.
 
 - <a id="notes-on-a-task-waiting-for-you"></a>**A visual change to merge**: its [TL;DR](#tldr); then its screenshots large (swipe between them on
   the phone, a grid on a computer; tap one to zoom; each is labelled phone or desktop),

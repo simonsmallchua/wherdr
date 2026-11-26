@@ -90,8 +90,7 @@ function openWaiting(ids: string[], project: string, member: boolean) {
   if (dnd.swallowClick()) return
   if (ids.length === 1) return openTaskSheet(ids[0]!)
   if (!member) return navigateTo(coordinatorBoardPath(project))
-  reviewFilter.value = `p:${project}`
-  reviewOpen.value = true
+  showReview(true, project)
 }
 // Under a workspace's row: its members' badges, and its counts (its own features' too, members or not).
 const hasStrip = (c: CoordinatorView) => !!c.workspace && (!!c.workspace.members.length || !!c.workspace.working || !!c.workspace.waiting.length)

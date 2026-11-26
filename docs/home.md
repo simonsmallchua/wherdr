@@ -130,7 +130,7 @@ members' key badges with how many tasks are *working* and *waiting for you* (*2 
 waiting for you*: its members' and its own features'). A member with a task waiting has a small
 orange square on its badge. A tap on the badges lists the members, each opening its board and
 showing its own counts. *n waiting for you* counts what *Tasks to review* lists (not what you snoozed or dismissed; a task whose agent works counts as *working*). It is a link: one task opens its sheet; several open
-the workspace's board, or, on a member's line, *Tasks to review* filtered to that member. Its menu is a coordinator's, with *Workspace settings* for *Project settings*;
+the workspace's board, or, on a member's line, *Tasks to review* opened on that member's chip. Its menu is a coordinator's, with *Workspace settings* for *Project settings*;
 *Open the board* shows the workspace's features and every member's tasks. It reorders and hides
 like any coordinator.
 

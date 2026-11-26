@@ -9,9 +9,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { defineComponent, h, nextTick } from 'vue'
 import ReviewCard from '~/components/ReviewCard.vue'
 import ReviewSheet from '~/components/ReviewSheet.vue'
-import { coordinators } from '~/composables/useCoordinators'
-import { machineBarSaved, machineGroups } from '~/composables/useMachineBar'
-import { reviewFilter, reviewOpen, showReview } from '~/composables/useReview'
+import { reviewOpen, showReview } from '~/composables/useReview'
 import { lightboxSrc, menuState } from '~/composables/useUi'
 import { taskSheetTick } from '~/composables/useTaskSheet'
 import { setToaster } from '~/composables/useHerdr'
@@ -48,7 +46,7 @@ registerEndpoint('/api/pm/review-hide', { method: 'POST', handler: async (e) => 
 } })
 let sentBack: unknown
 registerEndpoint('/api/pm/step-back', { method: 'POST', handler: async (e) => { sentBack = await readBody(e); return { task: {} } } })
-afterEach(() => { hid.length = 0; reviewOpen.value = false; reviewFilter.value = null; accepted.length = 0 })
+afterEach(() => { hid.length = 0; reviewOpen.value = false; accepted.length = 0 })
 
 const sheet = () => document.querySelector('[data-testid="review-sheet"]')
 const q = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
@@ -153,41 +151,44 @@ it('leaves the keys to a window open over it: no next task and no approval behin
   w.unmount()
 })
 
-it('follows the group tab by default, and keeps the filter picked', async () => {
-  coordinators.value = [{ project: 'home', name: 'Home', machines: ['laptop'] }, { project: 'work', name: 'Work', machines: ['office'] }]
-  machineGroups.value = [{ id: '*group:personal', name: 'Personal', machines: ['laptop'] }, { id: '*group:work', name: 'Work', machines: ['office'] }]
-  cards = [card('HO-1', 'home'), card('HO-2', 'home', { userLabel: 'Create these tasks', plan: [plan[0], { id: 'pick', holder: 'user', ends: 'user' }] as Card['plan'], state: { at: 1, started: true, proofs: {}, rounds: {}, yourTurn: { reason: 'user', badge: 'Pick the tasks' } } }), card('WK-1', 'work')]
-  try {
-    machineBarSaved.value = '*group:personal'
-    reviewOpen.value = true
-    const w = await mountSuspended(Home)
-    await expect.poll(() => w.find('[data-testid="review-count"]').exists() && w.find('[data-testid="review-count"]').text()).toBe('2')
-    await expect.poll(shown).toBe('HO-1')
-    q('review-next')!.click()
-    await expect.poll(shown).toBe('HO-2')
-    // Another step of the user's keeps its own button: no Approve.
-    expect([q('review-approve'), q('review-answer')?.textContent]).toEqual([null, 'Open the task'])
-    machineBarSaved.value = '*group:work' // the tab changes from the second one: the sheet follows it, from its first
-    await expect.poll(shown).toBe('WK-1')
-    reviewFilter.value = 'p:home' // one project, kept like the Board's picker
-    await expect.poll(shown).toBe('HO-1')
-    reviewFilter.value = '*group:work' // one group, whatever the tab
-    machineBarSaved.value = '*group:personal'
-    await expect.poll(shown).toBe('WK-1')
-    reviewFilter.value = 'all'
-    await expect.poll(progress).toBe('1 of 3')
-    // WHR-401: each option counts what waits under it, in a grey chip after the name; none at 0,
-    // listed after those with tasks (groups still before projects); the closed picker too.
-    cards = [...cards, card('WK-2', 'work'), card('OT-1', 'other', { yourTurn: undefined })]
-    machineGroups.value = [{ id: '*group:spare', name: 'Spare', machines: ['spare'] }, ...machineGroups.value]
-    taskSheetTick.value++
-    await expect.poll(() => q('review-filter')?.querySelector('[data-testid="option-count"]')?.textContent).toBe('4')
-    q('review-filter')!.click()
-    const options = () => [...document.querySelectorAll('[role="option"]')].map(o => [o.querySelector('[data-testid="option-label"]')?.textContent, o.querySelector('[data-testid="option-count"]')?.textContent ?? ''])
-    await expect.poll(() => options().length).toBe(7)
-    expect(options()).toEqual([['Follow group tab', '2'], ['All', '4'], ['Personal', '2'], ['Work', '2'], ['Spare', ''], ['Home', '2'], ['Work', '2']])
-    w.unmount()
-  } finally { coordinators.value = []; machineGroups.value = []; machineBarSaved.value = null }
+const chips = () => [...document.querySelectorAll('[data-testid="review-chip"]')].map(c => [c.querySelector('[data-testid="project-badge"]')?.textContent ?? '', c.querySelector('[data-testid="review-chip-n"]')?.textContent, c.getAttribute('aria-checked')])
+
+it('opens on All with a chip per project that has items, counts on each, and a tap filters', async () => {
+  cards = [card('HO-1', 'home'), card('HO-2', 'home'), card('WK-1', 'work'), card('OT-1', 'other', { yourTurn: undefined })]
+  reviewOpen.value = true
+  const w = await mountSuspended(Home)
+  await expect.poll(shown).toBe('HO-1')
+  // All N first, then the projects that have items (not Other: nothing waits there), the selected one on.
+  expect(chips()).toEqual([['', '3', 'true'], ['home', '2', 'false'], ['work', '1', 'false']])
+  expect(q('review-filter')!.querySelector('[data-testid="review-chip"]')!.textContent).toContain('All')
+  expect(progress()).toBe('1 of 3')
+  ;[...document.querySelectorAll<HTMLElement>('[data-testid="review-chip"]')][2]!.click()
+  await expect.poll(shown).toBe('WK-1')
+  expect([progress(), chips().map(c => c[2])]).toEqual(['1 of 1', ['false', 'false', 'true']])
+  w.unmount()
+  // Closed and opened again: All, the earlier pick is never kept.
+  const again = await mountSuspended(Home)
+  reviewOpen.value = true
+  await expect.poll(() => chips().map(c => c[2])).toEqual(['true', 'false', 'false'])
+  expect(progress()).toBe('1 of 3')
+  again.unmount()
+})
+
+it('opened for a project it starts on that chip, All one tap away; a project with nothing waiting shows All', async () => {
+  cards = [card('HO-1', 'home'), card('WK-1', 'work'), card('WK-2', 'work')]
+  showReview(true, 'work')
+  const w = await mountSuspended(Home)
+  await expect.poll(shown).toBe('WK-1')
+  expect([progress(), chips().map(c => c[2])]).toEqual(['1 of 2', ['false', 'false', 'true']])
+  ;[...document.querySelectorAll<HTMLElement>('[data-testid="review-chip"]')][0]!.click()
+  await expect.poll(progress).toBe('1 of 3')
+  w.unmount()
+  showReview(false)
+  showReview(true, 'ghost')
+  const ghost = await mountSuspended(Home)
+  await expect.poll(() => chips().length).toBe(3)
+  expect(chips()[0]![2]).toBe('true')
+  ghost.unmount()
 })
 
 it('confirms Approve, then slides to the next task; a failure stays put; reduced motion fades', async () => {
@@ -282,6 +283,30 @@ it('asks the agent to fix a blocked merge: it leaves at once, and comes back on 
   cards = [{ ...blocked(conflict), yourTurn: 'Its agent asks a question' }, cards[1]!]
   taskSheetTick.value++
   await expect.poll(progress).toBe('1 of 2')
+  w.unmount()
+})
+
+it('an item handled elsewhere keeps no stale action or error: only its Handled elsewhere line', async () => {
+  const conflict = 'Merge: main is checked out in another worktree'
+  cards = [card('HO-F', 'home', { yourTurn: conflict, state: { at: 2, started: true, proofs: {}, rounds: {}, yourTurn: { reason: 'action', badge: conflict, error: conflict } } }), card('HO-X', 'home')]
+  reviewOpen.value = true
+  const w = await mountSuspended(Home)
+  await expect.poll(shown).toBe('HO-F')
+  expect([!!q('todo-fix'), !!q('review-retry')]).toEqual([true, true])
+  // It moved on to Working elsewhere.
+  cards = cards.map(c => (c.id === 'HO-F' ? { ...c, column: 'Working', yourTurn: undefined, phase: 'working' as Card['phase'] } : c))
+  taskSheetTick.value++
+  await expect.poll(() => q('review-gone')?.textContent).toBe('Handled elsewhere: moved on to Working')
+  expect([shown(), q('todo-fix'), q('review-retry'), q('todo-step'), q('review-error'), q('review-refused'), q('review-snooze')]).toEqual(['HO-F', null, null, null, null, null, null])
+  // An approval refused here, then handled elsewhere: its error goes too.
+  q('review-next')!.click()
+  await expect.poll(shown).toBe('HO-X')
+  q('review-approve')!.click()
+  await expect.poll(() => q('review-error')?.textContent).toBeTruthy()
+  cards = cards.map(c => (c.id === 'HO-X' ? { ...c, column: 'Done', yourTurn: undefined, state: { ...c.state!, done: true } } : c))
+  taskSheetTick.value++
+  await expect.poll(() => q('review-gone')?.textContent).toBe('Handled elsewhere: done')
+  expect([q('review-error'), q('review-approve')]).toEqual([null, null])
   w.unmount()
 })
 

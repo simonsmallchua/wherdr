@@ -35,6 +35,7 @@ import { reviewLine, reviewNote, workerNote } from '#shared/pm/report'
 import { shotMode } from '#shared/pm/shots'
 import type { MenuItem } from '~/composables/useUi'
 import { projectOption, type ProjectOption } from '~/utils/projectOption'
+import { projectColorVar } from '~/utils/projectColor'
 
 const emit = defineEmits<{ closed: [] }>()
 const open = ref(true)
@@ -48,18 +49,19 @@ onBeforeUnmount(() => { clearInterval(timer); removeEventListener('keydown', onK
 watch(taskSheetTick, load)
 
 const projects = computed(() => data.value?.projects ?? [])
-// Each filter option counts what waits under it (the list's own cards, before the
-// filter); groups then projects, those with tasks first.
-const counted = (o: ProjectOption) => ({ ...o, count: waiting.value.filter(c => reviewShows(o.value, c.project)).length })
-const busyFirst = (os: ProjectOption[]) => [...os.filter(o => o.count), ...os.filter(o => !o.count)]
-const filterItems = computed(() => [
-  counted({ label: tl('Follow group tab'), value: REVIEW_FOLLOW }),
-  counted({ label: tl('All'), value: REVIEW_ALL }),
-  ...busyFirst(machineGroups.value.map(g => counted({ label: g.name, value: g.id }))),
-  ...busyFirst(projects.value.map(p => counted(projectOption(p, `p:${p.key}`)))),
+// The filter row: All, then a chip per project that has something waiting (counts of the
+// list's own cards, before the filter), in the board's order.
+const chips = computed<ProjectOption[]>(() => [
+  { label: tl('All'), value: REVIEW_ALL, count: waiting.value.length },
+  ...projects.value.map(p => ({ ...projectOption(p, `p:${p.key}`), count: waiting.value.filter(c => c.project === p.key).length })).filter(o => o.count),
 ])
-const known = (v: string) => filterItems.value.some(i => i.value === v) || (!data.value && v.startsWith('p:'))
-const filter = computed({ get: () => reviewPick(known), set: (v: string) => { reviewFilter.value = v } })
+// Opened for a project: its chip, All one tap away. Never kept from an earlier opening. A
+// project with nothing waiting (before the board loads it stays; once loaded, or once emptied) shows All.
+const picked = ref(reviewContext.value ? `p:${reviewContext.value}` : REVIEW_ALL)
+const filter = computed({
+  get: () => (picked.value === REVIEW_ALL || !data.value || chips.value.some(c => c.value === picked.value) ? picked.value : REVIEW_ALL),
+  set: (v: string) => { picked.value = v },
+})
 
 // Approved or rejected here: off the list at once, before the board says so.
 const handled = ref<string[]>([])
@@ -252,7 +254,19 @@ function onKey(e: KeyboardEvent) {
 <template>
   <AppSheet v-model:open="open" :title="tl('Tasks to review')" tall @closed="emit('closed')">
     <div ref="sheet" class="review review-sheet" data-testid="review-sheet">
-      <ProjectSelect v-model="filter" :items="filterItems" size="lg" class="review-filter" :aria-label="tl('Tasks shown')" data-testid="review-filter" />
+      <div class="review-filter" role="radiogroup" :aria-label="tl('Tasks shown')" data-testid="review-filter">
+        <template v-for="c in chips" :key="c.value">
+          <UButton v-if="c.value === REVIEW_ALL" type="button" role="radio" color="neutral" variant="outline" size="lg" class="review-all" :class="{ on: filter === c.value }" :aria-checked="filter === c.value" :data-value="c.value" data-testid="review-chip" @click="filter = c.value">
+            <span class="review-chip-label">{{ c.label }}</span>
+            <span class="review-chip-n" data-testid="review-chip-n">{{ c.count }}</span>
+          </UButton>
+          <button v-else type="button" role="radio" class="review-chip" :class="{ on: filter === c.value }" :aria-checked="filter === c.value" :style="c.badge?.color ? { '--chip-c': projectColorVar(c.badge.color) } : undefined" :data-value="c.value" data-testid="review-chip" @click="filter = c.value">
+            <ProjectBadge v-if="c.badge" :text="c.badge.text" :color="c.badge.color" />
+            <span class="review-chip-label">{{ c.label }}</span>
+            <span class="review-chip-n" data-testid="review-chip-n">{{ c.count }}</span>
+          </button>
+        </template>
+      </div>
 
       <p v-if="hiddenCards.length" class="muted review-hidden" data-testid="review-hidden">
         <span>{{ tl(`${hiddenCards.length} hidden`) }}</span>
@@ -287,12 +301,12 @@ function onKey(e: KeyboardEvent) {
             <span v-if="verdict" data-testid="review-verdict">{{ tl(verdict) }}</span>
           </p>
         </template>
-        <ReviewQuestion v-else-if="asked" :card="card" :busy="answering || !!gone" :sent="answered" @send="reply" />
-        <TaskTodo v-else-if="kind" :card="card" :kind="kind" :pane="pane" :busy="busy || !!gone" :pressing="pressing" :refused="refused" :failed="!!error || !!refused"
+        <ReviewQuestion v-else-if="asked && !gone" :card="card" :busy="answering" :sent="answered" @send="reply" />
+        <TaskTodo v-else-if="kind && !asked && !gone" :card="card" :kind="kind" :pane="pane" :busy="busy" :pressing="pressing" :refused="refused" :failed="!!error || !!refused"
           @press="press" @start="start" @resume="resume" @decide="decide" @back="reject($event, [])" @review="restartReview" @worker="startWorker" @ask="askCoordinator" @fix="fix" @comments="answer()" />
         <ReviewReject v-if="acts && rejecting" :card="card" :busy="busy" @send="reject" @cancel="rejecting = false" />
-        <p v-if="error" class="error" role="alert" data-testid="review-error">{{ error }}</p>
-        <p v-if="approves && refused" class="error" role="alert" data-testid="review-refused">{{ stepRefusalText(refused) }}</p>
+        <p v-if="error && !gone" class="error" role="alert" data-testid="review-error">{{ error }}</p>
+        <p v-if="approves && refused && !gone" class="error" role="alert" data-testid="review-refused">{{ stepRefusalText(refused) }}</p>
         </div>
       </article>
 
@@ -333,7 +347,16 @@ function onKey(e: KeyboardEvent) {
 <style scoped>
 .review { display: flex; flex-direction: column; gap: 12px; flex: 1 0 auto; min-width: 0; padding: 0 16px; }
 .review p { margin: 0; }
-.review-filter { width: 100%; }
+.review-filter { display: flex; flex-wrap: wrap; gap: 6px; }
+.review-all.on { background: var(--surface-2); color: var(--text); font-weight: 600; }
+@media (pointer: coarse) { .review-all { min-height: 44px; } }
+.review-chip { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 32px; padding: 2px 10px; border: 1px solid var(--line-strong); background: transparent; color: var(--text-2); font: 13px/1.3 var(--mono); cursor: pointer; }
+.review-chip { --chip-c: var(--text); }
+.review-chip:hover { border-color: var(--chip-c); background: color-mix(in srgb, var(--chip-c) 8%, transparent); color: var(--text); }
+.review-chip.on { border-color: var(--chip-c); background: color-mix(in srgb, var(--chip-c) 14%, transparent); color: var(--text); font-weight: 600; }
+.review-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-chip-n { flex: none; font-variant-numeric: tabular-nums; opacity: .85; }
+@media (pointer: coarse) { .review-chip { min-height: 44px; } }
 .review-stage { display: grid; min-width: 0; overflow-x: clip; }
 .review-stage > * { grid-area: 1 / 1; min-width: 0; }
 .review-item, .review-scroll { display: flex; flex-direction: column; gap: 10px; min-width: 0; }

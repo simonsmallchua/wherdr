@@ -26,8 +26,6 @@ export const SYNCED_SETTINGS = [
   'boardGrouping', 'boardDone', 'boardFolds', 'boardProject',
   // Notes panel: its filter (shared/notes.ts)
   'notesFilter',
-  // Tasks to review: its filter (useReview.ts)
-  'reviewFilter',
   // Tasks to review: the items the user snoozed or dismissed (shared/pm/reviewHide.ts), read by the server
   'reviewHidden',
   // Files

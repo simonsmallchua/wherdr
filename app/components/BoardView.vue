@@ -151,9 +151,9 @@ const shownKeys = computed(() => (data.value?.projects ?? []).map(p => p.key).fi
 const archivedCount = computed(() => shownKeys.value.reduce((n, k) => n + (data.value?.archived?.[k] ?? 0), 0))
 const archiveOpen = ref(false)
 const openArchived = (c: Card) => { keepArchivedCard(c); show(c.id) }
-// To review: what Tasks to review lists under its own filter (useReview.ts); the button opens it.
-const reviewKnown = (v: string) => (v.startsWith('p:') ? known(v.slice(2)) : machineGroups.value.some(g => g.id === v))
-const toReview = computed(() => { const pick = reviewPick(reviewKnown); return (data.value?.cards ?? []).filter(c => reviewWaits(c) && reviewShows(pick, c.project)).length })
+// To review opens on the board's project when one is picked (a workspace: its own key, no chip, so All); the button counts what it opens on.
+const reviewProject = computed(() => (project.value && !workspace.value ? project.value : undefined))
+const toReview = computed(() => (data.value?.cards ?? []).filter(c => reviewWaits(c) && (!reviewProject.value || c.project === reviewProject.value)).length)
 </script>
 
 <template>
@@ -162,7 +162,7 @@ const toReview = computed(() => { const pick = reviewPick(reviewKnown); return (
       <UButton icon="i-lucide-chevron-left" color="neutral" variant="ghost" size="lg" class="icon-btn back" :aria-label="t('Back')" to="/" />
       <h1 class="display">{{ tl('Board', 'Tableau') }}</h1>
       <SetupButton />
-      <UButton :color="toReview ? 'warning' : 'neutral'" :variant="toReview ? 'solid' : 'outline'" size="lg" data-testid="board-review" @click="showReview()">
+      <UButton :color="toReview ? 'warning' : 'neutral'" :variant="toReview ? 'solid' : 'outline'" size="lg" data-testid="board-review" @click="showReview(true, reviewProject)">
         {{ tl('To review') }}<span v-if="toReview" class="mono-label board-review-n" data-testid="board-review-n">· {{ toReview }}</span>
       </UButton>
       <UButton icon="i-lucide-plus" color="neutral" variant="outline" size="lg" class="board-add" :aria-label="tl('Add a task', 'Ajouter une tâche')" :disabled="!data?.projects.length" data-testid="board-add" @click="adding = true">

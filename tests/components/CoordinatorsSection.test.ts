@@ -9,7 +9,7 @@ import { nextTick } from 'vue'
 import { appConfig, coarse, curPane, desk, herdrState } from '~/composables/useHerdr'
 import { alfred, coordinatorOrder, coordinators, coordinatorsHidden, loadCoordinators, paneCoordinatorName } from '~/composables/useCoordinators'
 import { answerConfirm, confirmState, menuState } from '~/composables/useUi'
-import { reviewFilter, reviewOpen } from '~/composables/useReview'
+import { reviewContext, reviewOpen } from '~/composables/useReview'
 import { paneNotificationsMuted } from '~/composables/useNotificationRules'
 import { machineBarSaved, machineGroups } from '~/composables/useMachineBar'
 import { MAIN, type CoordinatorView } from '#shared/pm/coordinator'
@@ -321,8 +321,8 @@ it("'n waiting for you' opens the one waiting task, or several: a member's Tasks
     await waiting()[0]!.trigger('click')
     await vi.waitFor(() => expect(router.currentRoute.value.query.task).toBe('PA-1'))
     await waiting()[1]!.trigger('click')
-    expect([reviewFilter.value, reviewOpen.value]).toEqual(['p:WA', true])
-  } finally { reviewOpen.value = false; reviewFilter.value = null; await router.replace('/') }
+    expect([reviewContext.value, reviewOpen.value]).toEqual(['WA', true])
+  } finally { reviewOpen.value = false; reviewContext.value = null; await router.replace('/') }
 })
 
 it("a workspace with no members still shows its own waiting feature, one tap from its sheet (WHR-480)", async () => {

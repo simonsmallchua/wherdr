@@ -10,7 +10,6 @@ import QuestionsCard from '~/components/QuestionsCard.vue'
 import ReviewSheet from '~/components/ReviewSheet.vue'
 import { coordinators } from '~/composables/useCoordinators'
 import { cachedAt, herdrState } from '~/composables/useHerdr'
-import { reviewFilter } from '~/composables/useReview'
 import { toHandle, type Card } from '#shared/pm/board'
 import type { CoordinatorView } from '#shared/pm/coordinator'
 import type { Elsewhere } from '#shared/pm/elsewhere'
@@ -69,7 +68,6 @@ it('the review entry shows when the user replied to the agent, and the line goes
   let cards: Card[] = [{ ...base, replied: { at, role: 'worker', said: 'use squash' } }]
   registerEndpoint('/api/pm/board', () => ({ projects: [{ key: 'home', name: 'Home', columns: [], types: [] }], cards }))
   registerEndpoint('/api/pm/handle', () => toHandle(cards))
-  reviewFilter.value = null
   const w = await mountSuspended(ReviewSheet)
   try {
     const line = () => document.querySelector('[data-testid="task-replied"]')?.textContent
