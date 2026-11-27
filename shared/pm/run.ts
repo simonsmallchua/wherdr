@@ -2,7 +2,7 @@
 // wherdr.* labels on herdr-core, so the engine finds it again after a restart.
 import type { NeedsHuman } from './needsHuman'
 import type { Project } from './project'
-import { WORKER_PROGRAMS, checkPrefs, modelMisfit, modelProgram, programName, reviewerCheck, validModel, type ContextSpec, type Program, type TextPref, type WorkflowError, type Prefs, type Step, type Template, type Weight } from './workflow'
+import { checkPrefs, modelMisfit, modelProgram, programName, reviewerCheck, validModel, type ContextSpec, type Program, type TextPref, type WorkflowError, type Prefs, type Step, type Template, type Weight } from './workflow'
 import { commandWords, resolveAgent, type AgentRef, type NamedAgent } from './namedAgents'
 import type { ContextFolder } from './context'
 import { fillBase, planSteps, type StepState } from './steps'
@@ -136,7 +136,7 @@ export interface Run {
   id: string
   task: string
   role: 'worker' | 'reviewer'
-  program: string // claude, codex or omp
+  program: string // the engine's worker or reviewer program
   agent?: string // the named agent (Settings › Agents) that started it
   model: string // pinned at launch
   machine: string // herdr-core machine key, '' = the wherdr host
@@ -193,7 +193,7 @@ export function refusedModelOf(text: string): string | undefined {
   return m ? (m[1] ?? m[2] ?? m[3] ?? '') : undefined
 }
 export const isAuthFailure = (text: string) => /not logged in|log ?in again|please (run )?\/?login|authenticat|unauthori[sz]ed|invalid api key|\b401\b/i.test(text)
-export { PROGRAMS, SAME_MODEL, programName } from './workflow'
+export { programName } from './workflow'
 
 export const runLabels = (install: string, run: Run) =>
   ({ [LABEL.install]: install, [LABEL.task]: run.task, [LABEL.run]: run.id, [LABEL.role]: run.role })
@@ -303,7 +303,7 @@ function workerModel(levels: (Prefs | undefined)[], program: string, named: read
   const at = Math.max(0, levels.findIndex(p => p?.model))
   const model = levels[at]?.model ?? ''
   const agent = levels.slice(at).find(p => p?.agent)?.agent
-  const ref = agent ? resolveAgent(agent, named, WORKER_PROGRAMS) : undefined
+  const ref = agent ? resolveAgent(agent, named) : undefined
   const setFor = ref && 'program' in ref ? ref.program : modelProgram(model)
   const other = levels.find(p => p?.models?.[program as Program])?.models?.[program as Program]
   return !other || !setFor || setFor === program ? model : other
@@ -320,7 +320,7 @@ export function workerPlan(t: Template, task: Pick<Task, 'type' | 'prefs'>, name
   if (!typeSteps(t, task.type).some(s => s.holder === 'worker')) return { reason: `Task type "${task.type}" has no worker step` }
   const agent = prefOf(t, task, 'agent')
   if (!agent) return { reason: 'No agent set: add prefs.agent to the template' }
-  const ref = resolveAgent(agent, named, WORKER_PROGRAMS)
+  const ref = resolveAgent(agent, named)
   if (!('program' in ref)) return { reason: 'reason' in ref ? ref.reason : agent }
   const model = workerModel([task.prefs, tt.prefs, t.prefs], ref.program, named)
   if (!validModel(ref.program, model)) return { reason: model ? `Invalid model "${model}"` : 'No model set: add prefs.model to the template (the model is always pinned)' }

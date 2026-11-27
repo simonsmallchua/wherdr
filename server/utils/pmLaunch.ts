@@ -243,10 +243,13 @@ export async function prepareTmp(deps: Pick<CoreAdminDeps, 'call'>, on: string |
 const NOT_FOUND = '127' // the shell found no such program: starting again cannot help
 
 // Interactive agy silently uses its default when an id is unknown. Check the
-// exact id in the CLI's tab-separated catalogue on the worker's own machine,
+// exact id in the CLI's tab-separated catalogue on the task's own machine,
 // forwarding catalogue errors into the same terminal before the native exec.
 const agyModelCheck = (model: string) => String.raw`agy_models=$(agy models) || { code=$?; [ -z "$agy_models" ] || printf '%s\n' "$agy_models" >&2; exit "$code"; }; ` +
   String.raw`printf '%s\n' "$agy_models" | awk -v id=${shq(model)} 'index($0, id "\t") == 1 { found = 1; exit } END { exit !found }' || { printf 'Antigravity model "%s" is not available on this machine (agy models)\n' ${shq(model)} >&2; exit 1; }; unset agy_models; `
+
+// The line a task's agent terminal runs: the PATH set up, agy's model checked first, then `start` (agentLine).
+export const taskAgentLine = (agent: { program: string, model: string }, start: string) => `${PATH_SETUP}; ${agent.program === 'agy' ? agyModelCheck(agent.model) : ''}${start}`
 
 export const EXEC_TIMEOUT_SECS = 60
 export async function exec(deps: Pick<CoreAdminDeps, 'call'>, on: string | undefined, script: string, args: string[], input?: string, timeout = EXEC_TIMEOUT_SECS) {
@@ -537,7 +540,6 @@ async function startOnce(deps: PmLaunchDeps, id: unknown, { handover, revive, on
   const first = onEvent(taskPlan(t, task, p), initialState(), { kind: 'start' }, Date.now()).state
   const step = task.step?.started ? task.step : { ...first, told: first.since }
   const install = await store.install()
-  const agy = plan.program === 'agy'
   // Claude's conversation id, pinned: a later resume takes it up again. Codex: only one found.
   const taken = (resume?.program ?? 'claude') === plan.program && (plan.program === 'claude' || plan.program === 'codex') ? resume : undefined
   const session = () => (plan.program === 'claude' ? { session: randomUUID() } : {})
@@ -564,7 +566,7 @@ async function startOnce(deps: PmLaunchDeps, id: unknown, { handover, revive, on
       address = (await deps.call<{ address: string }>('terminal.run', {
         cwd: paths.worktree, ...(on ? { on } : {}), no_parent: true, wait: false,
         env: { ...agentEnv(paths.worktree), ...kept?.env }, labels: runLabels(install, run),
-        line: kept?.line ?? `${PATH_SETUP}; ${agy ? agyModelCheck(plan.model) : ''}${start}`,
+        line: kept?.line ?? taskAgentLine(plan, start),
       }, 30000)).address
     } catch (e) {
       // Unconfirmed: it may run anyway. The watchdog finds it by its labels, or ends the run (staleStarts).
@@ -575,7 +577,7 @@ async function startOnce(deps: PmLaunchDeps, id: unknown, { handover, revive, on
     }
     run = { ...run, terminal: address, state: 'running', startedAt: Date.now() }
     await store.saveRun(run)
-    const failed = await launchFailure(deps, address, deps.launchWatchMs ?? 5000, agy)
+    const failed = await launchFailure(deps, address, deps.launchWatchMs ?? 5000, run.program === 'agy')
     if (!failed) {
       const now = (await store.task(task.id))!
       return task.step?.started ? noteBack(store, now, taskPlan(t, now, p), by, `started again by the ${by}`) : now
