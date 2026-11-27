@@ -31,6 +31,9 @@
   (or `sudo loginctl enable-linger $USER`).
 - **Passkeys or notifications unavailable**: the page must be served over HTTPS (or
   `localhost`). On iPhone, notifications need the app installed on the home screen.
+- **HTTP 403 "Tailscale is not up yet"**: Tailscale may still be starting on the computer that
+  runs wherdr, especially just after a reboot. Leave the page open; it reloads automatically
+  every three seconds while Tailscale starts. No settings changes are needed.
 - **HTTP 403 "wherdr only answers this computer and your tailnet"**: the device is on another
   network (Wi-Fi, LAN). Open wherdr through Tailscale, or name that private network in
   `WHERDR_TRUSTED_NETWORKS` ([Network access](security.md#network-access)).
