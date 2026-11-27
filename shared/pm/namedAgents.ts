@@ -3,7 +3,7 @@
 // that runs omp with another account. wherdr reads its transcripts, choices and
 // status as its program's. Kept in the synced settings (namedAgents): a name and
 // a command line only, never a secret (the wrapper reads its key itself).
-import { PROGRAMS } from './workflow'
+import { PROGRAMS, WORKER_PROGRAMS } from './workflow'
 
 export interface NamedAgent { name: string, program: string, command: string, machines: string[] }
 
@@ -21,7 +21,7 @@ export const COMMAND_MAX = 200
 // Why a named agent cannot be kept (others: the names already taken), or undefined.
 export function namedAgentError(a: NamedAgent, others: readonly string[] = []): string | undefined {
   if (!AGENT_NAME_RE.test(a.name)) return 'Name: lowercase letters, digits, . _ - (up to 32)'
-  if ((PROGRAMS as readonly string[]).includes(a.name)) return `"${a.name}" is a program's name: choose another`
+  if ((WORKER_PROGRAMS as readonly string[]).includes(a.name)) return `"${a.name}" is a program's name: choose another`
   if (others.includes(a.name)) return `"${a.name}" is taken`
   if (!(PROGRAMS as readonly string[]).includes(a.program)) return `Program: ${PROGRAMS.join(', ')}`
   const words = commandWords(a.command)
@@ -54,12 +54,12 @@ export function readNamedAgents(raw: string | null | undefined): NamedAgent[] {
 // named undefined: the list is not known here (a template checked alone): a
 // well-formed name passes, its program unknown.
 export type AgentRef = { program: string, agent?: string, command?: string }
-export function resolveAgent(name: string, named?: readonly NamedAgent[]): AgentRef | { reason: string } | { unknown: string } {
-  if ((PROGRAMS as readonly string[]).includes(name)) return { program: name }
+export function resolveAgent(name: string, named?: readonly NamedAgent[], programs: readonly string[] = PROGRAMS): AgentRef | { reason: string } | { unknown: string } {
+  if (programs.includes(name)) return { program: name }
   const a = named?.find(x => x.name === name)
   if (a) return { program: a.program, agent: a.name, command: a.command }
   if (!named && AGENT_NAME_RE.test(name)) return { unknown: name }
-  return { reason: `The engine cannot start "${name}": claude, codex, omp or a named agent of Settings › Agents` }
+  return { reason: `The engine cannot start "${name}": ${programs.join(', ')} or a named agent of Settings › Agents` }
 }
 
 // Why a machine cannot run the task's named agents (those it lacks), or undefined.

@@ -2,7 +2,7 @@
 // wherdr.* labels on herdr-core, so the engine finds it again after a restart.
 import type { NeedsHuman } from './needsHuman'
 import type { Project } from './project'
-import { checkPrefs, modelMisfit, modelProgram, programName, reviewerCheck, validModel, type ContextSpec, type Program, type TextPref, type WorkflowError, type Prefs, type Step, type Template, type Weight } from './workflow'
+import { WORKER_PROGRAMS, checkPrefs, modelMisfit, modelProgram, programName, reviewerCheck, validModel, type ContextSpec, type Program, type TextPref, type WorkflowError, type Prefs, type Step, type Template, type Weight } from './workflow'
 import { commandWords, resolveAgent, type AgentRef, type NamedAgent } from './namedAgents'
 import type { ContextFolder } from './context'
 import { fillBase, planSteps, type StepState } from './steps'
@@ -241,16 +241,16 @@ export function agentLine(agent: string | AgentRef, model: string, instructions:
     : program === 'codex' && session?.resume ? ['resume', session.id] : []
   const first = !session?.resume || !own.length ? [`Read ${instructions} and follow it.${then ? ` ${then}` : ''}`] : session.resume === true ? [] : [session.resume]
   const [exe, ...options] = command ? commandWords(command) : [program]
-  return ['exec', exe!, ...options, ...(program === 'codex' ? CODEX_NO_UPDATE : []), ...dirArgs(program, dirs), ...extra, '--model', model, ...own, ...first].map((s, i) => (i < 2 ? s : quote(s))).join(' ')
+  return ['exec', exe!, ...options, ...(program === 'codex' ? CODEX_NO_UPDATE : []), ...dirArgs(program, dirs), ...extra, '--model', model, ...own, ...(program === 'agy' ? ['--prompt-interactive'] : []), ...first].map((s, i) => (i < 2 ? s : quote(s))).join(' ')
 }
 
 // How a program gets access to folders beside its worktree: the one place that
 // knows each program. Claude: one --add-dir per folder, each followed by an
 // option (the flag takes a list: a word after it would be read as a folder, the
-// first message included); omp the same (--add-dir, repeatable). Codex: its sandbox
-// already reads everywhere, and --add-dir would make the folder writable.
+// first message included); omp and agy: --add-dir is repeatable. Codex: its
+// sandbox already reads everywhere, and --add-dir would make the folder writable.
 export function dirArgs(program: string, dirs: string[]): string[] {
-  return program === 'claude' || program === 'omp' ? dirs.flatMap(d => ['--add-dir', d]) : []
+  return program === 'claude' || program === 'omp' || program === 'agy' ? dirs.flatMap(d => ['--add-dir', d]) : []
 }
 
 // A task's working branch: the one it started with, else its project's now.
@@ -303,7 +303,7 @@ function workerModel(levels: (Prefs | undefined)[], program: string, named: read
   const at = Math.max(0, levels.findIndex(p => p?.model))
   const model = levels[at]?.model ?? ''
   const agent = levels.slice(at).find(p => p?.agent)?.agent
-  const ref = agent ? resolveAgent(agent, named) : undefined
+  const ref = agent ? resolveAgent(agent, named, WORKER_PROGRAMS) : undefined
   const setFor = ref && 'program' in ref ? ref.program : modelProgram(model)
   const other = levels.find(p => p?.models?.[program as Program])?.models?.[program as Program]
   return !other || !setFor || setFor === program ? model : other
@@ -320,7 +320,7 @@ export function workerPlan(t: Template, task: Pick<Task, 'type' | 'prefs'>, name
   if (!typeSteps(t, task.type).some(s => s.holder === 'worker')) return { reason: `Task type "${task.type}" has no worker step` }
   const agent = prefOf(t, task, 'agent')
   if (!agent) return { reason: 'No agent set: add prefs.agent to the template' }
-  const ref = resolveAgent(agent, named)
+  const ref = resolveAgent(agent, named, WORKER_PROGRAMS)
   if (!('program' in ref)) return { reason: 'reason' in ref ? ref.reason : agent }
   const model = workerModel([task.prefs, tt.prefs, t.prefs], ref.program, named)
   if (!validModel(ref.program, model)) return { reason: model ? `Invalid model "${model}"` : 'No model set: add prefs.model to the template (the model is always pinned)' }

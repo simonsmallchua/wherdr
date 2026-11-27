@@ -86,9 +86,14 @@ export const PREF_KEYS = ['agent', 'model', 'reviewAgent', 'reviewModel', 'revie
 // The prefs that hold one text (all but models).
 export type TextPref = typeof PREF_KEYS[number]
 
-// Agents the engine knows how to start with a pinned model and a first message.
+// Programs the engine can start as reviewers, and as workers.
 export const PROGRAMS = ['claude', 'codex', 'omp'] as const
 export type Program = typeof PROGRAMS[number]
+export const WORKER_PROGRAMS = [...PROGRAMS, 'agy'] as const
+export const AGY_WORKER_MODELS = [
+  { value: 'gemini-4-neon-medium', label: 'Neon Medium' },
+  { value: 'gemini-4-hydrogen-medium', label: 'Hydrogen Medium' },
+] as const
 // reviewModel: the worker's own model, in a new session.
 export const SAME_MODEL = 'same'
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]/-]{0,63}$/
@@ -256,7 +261,7 @@ export function checkPrefs(p: unknown, path: string, errs: WorkflowError[], name
     }
     else if (!isStr(v)) errs.push({ path: `${path}.${k}`, message: 'must be text' })
     else if (k === 'browser' && v !== 'relay') errs.push({ path: `${path}.browser`, message: 'must be "relay"' })
-    else if (AGENT_PREFS.includes(k)) { const r = resolveAgent(v as string, named); if ('reason' in r) errs.push({ path: `${path}.${k}`, message: r.reason }) }
+    else if (AGENT_PREFS.includes(k)) { const r = resolveAgent(v as string, named, k === 'agent' ? WORKER_PROGRAMS : PROGRAMS); if ('reason' in r) errs.push({ path: `${path}.${k}`, message: r.reason }) }
   }
 }
 const AGENT_PREFS = ['agent', 'reviewAgent', 'reviewFallbackAgent']
@@ -396,7 +401,7 @@ function checkFallback(t: Template, name: string, shared: Record<string, unknown
   if (!agent && !model) return
   const add = (path: string, message: string) => { if (!errs.some(e => e.path === path && e.message === message)) errs.push({ path, message }) }
   if (!agent || !model) return add(at(agent ? 'reviewFallbackAgent' : 'reviewFallbackModel'), 'reviewFallbackAgent and reviewFallbackModel go together')
-  const ref = resolveAgent(pick('agent'), named)
+  const ref = resolveAgent(pick('agent'), named, WORKER_PROGRAMS)
   const worker = { program: 'program' in ref ? ref.program : '', model: pick('model') }
   if (!worker.program || !worker.model) return
   const r = reviewerCheck(worker, agent, model, 'reviewFallbackModel', named)

@@ -54,6 +54,21 @@ const lastLine = (out: string) => out.trim().split('\n').pop()?.trim().slice(0, 
 
 const WAITS = { question: 'The agent asks a question', permission: 'The agent asks for a permission', auth: 'The agent is not logged in' } as const
 
+// agy reports its workspace trust dialog as blocked, like other permissions.
+// Identify only this exact menu in the current screen, and only for the worktree we made.
+function agyTrustKeys(screen: string, worktree: string) {
+  const rows = screen.split('\n').map(l => l.trim()).filter(Boolean)
+  // The CLI can draw its mode and model status bar below the dialog.
+  if (/^(accept-edits|auto|plan)( · .+)?$/.test(rows.at(-1) ?? '')) rows.pop()
+  const title = rows.lastIndexOf('Accessing workspace:')
+  const [yes, no, footer] = rows.slice(-3)
+  const matches = title >= 0 && rows[title + 1] === worktree
+    && rows.slice(title + 2, -3).join(' ') === 'Do you trust the contents of this project? Antigravity CLI requires permission to read, edit, and execute files here.'
+    && ((yes === '> Yes, I trust this folder' && no === 'No, exit') || (yes === 'Yes, I trust this folder' && no === '> No, exit'))
+    && footer === '↑/↓ Navigate · enter Confirm'
+  if (matches) return trustKeys(rows.slice(title).join('\n'), worktree)
+}
+
 // What each running agent waits for, from its terminal (wherdr.report label or
 // a permission prompt): its task waits with that kind, and works again once it is gone.
 const trusted = new Set<string>() // runs whose trust dialog the engine answered
@@ -66,23 +81,28 @@ export async function syncWaits(deps: PmLaunchDeps) {
   const tasks = await store.tasks()
   // Runs at another trust box (a folder added with --add-dir, WHR-648): the user's to answer, their task waits.
   const trustAsked = new Set<string>()
+  const trustedNow = new Set<string>()
   const asking = (r: Run) => tasks.some(t => t.run === r.id && t.waiting === TRUST_WAIT)
-  // A new agent stopped on the folder trust dialog of its own worktree (no status yet): "Yes".
+  // A new agent stopped on the folder trust dialog of its own worktree (no status yet; agy: blocked): "Yes".
   for (const run of runs.filter(r => r.terminal && r.state !== 'ended' && (Date.now() - r.startedAt < 10 * 60_000 || asking(r)))) {
     const term = terminals.find(x => x.address === run.terminal)
-    if (!term || term.state === 'finished' || term.status?.state) continue
-    const screen = String((await deps.call<{ text?: string }>('terminal.read', { terminal: run.terminal, lines: 40 }, 3000).catch(() => null))?.text || '')
-    const keys = trusted.has(run.id) ? undefined : trustKeys(screen, run.worktree)
-    if (!keys && asksTrust(screen)) trustAsked.add(run.id)
+    if (!term || term.state === 'finished') continue
+    const agy = run.program === 'agy'
+    if (agy ? run.role !== 'worker' || term.status?.state !== 'blocked' || trusted.has(run.id) : term.status?.state) continue
+    const screen = String((await deps.call<{ text?: string }>('terminal.read', { terminal: run.terminal, lines: agy ? 0 : 40 }, 3000).catch(() => null))?.text || '')
+    const keys = agy ? agyTrustKeys(screen, run.worktree) : trusted.has(run.id) ? undefined : trustKeys(screen, run.worktree)
+    if (!agy && !keys && asksTrust(screen)) trustAsked.add(run.id)
     if (!keys) continue
     trusted.add(run.id)
-    await deps.call('terminal.keys', { terminal: run.terminal, keys }, 10000).catch(() => {})
+    await deps.call('terminal.keys', { terminal: run.terminal, keys }, 10000)
+      .then(() => { if (agy) trustedNow.add(run.id) }, () => {})
     const task = await store.task(run.task)
     if (task) await store.logTask(task, 'engine', `trusted the task's worktree for the ${run.role} (${run.worktree})`)
   }
   for (const task of tasks) {
     const run = runs.find(r => r.id === task.run)
-    const term = run?.terminal && run.state !== 'ended' ? terminals.find(x => x.address === run.terminal) : undefined
+    // The blocked sample predates the keys we just sent for agy's trust menu.
+    const term = run?.terminal && run.state !== 'ended' && !trustedNow.has(run.id) ? terminals.find(x => x.address === run.terminal) : undefined
     if (!term || term.state === 'finished') continue
     if (task.state === 'working' && await refusedModel(deps, task, run!)) continue
     const kind = waitOf(term) ?? (trustAsked.has(run!.id) ? 'permission' : undefined)

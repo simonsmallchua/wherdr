@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { validateTaskInput, validateTemplate, type Template } from '../shared/pm/workflow'
-import { modelRefusal, workerPlan, type Task } from '../shared/pm/run'
+import { AGY_WORKER_MODELS, validateTaskInput, validateTemplate, type Template } from '../shared/pm/workflow'
+import { modelRefusal, reviewerPlan, workerPlan, type Task } from '../shared/pm/run'
 import { agentChangeRefusal } from '../shared/pm/stop'
 import { parseCommand } from '../shared/pm/coordinator'
 import { combineGuards, mayMerge } from '../shared/pm/guards'
@@ -143,6 +143,33 @@ describe('a model per program', () => {
     expect(agentChangeRefusal(stopped, 'worker')).toBeUndefined()
     expect(agentChangeRefusal({ ...stopped, state: 'working', stopped: undefined }, 'worker')).toContain('stop it first')
     expect(agentChangeRefusal(stopped, 'reviewer')).toContain('its worker does not hold')
+  })
+})
+
+describe('Antigravity worker prefs', () => {
+  it.each(AGY_WORKER_MODELS)('pins $label from a workflow or task without expanding it to an alias', ({ value: model }) => {
+    const prefs = { agent: 'agy', model }
+    const t = { ...template(), prefs }
+    expect(validateTemplate(t)).toEqual([])
+    expect(validateTemplate(t, [])).toEqual([])
+    expect(validateTaskInput({ type: 'simple', prefs })).toEqual([])
+    expect(workerPlan(t, { type: 'simple' } as Task)).toEqual({ program: 'agy', model })
+    expect(workerPlan(template(), { type: 'simple', prefs } as Task)).toEqual({ program: 'agy', model })
+    expect(workerPlan(t, { type: 'simple', prefs: { model: 'configured-custom-id' } } as Task)).toEqual({ program: 'agy', model: 'configured-custom-id' })
+  })
+
+  it('rejects explicit, inherited and fallback agy reviewers, but allows another reviewer for agy work', () => {
+    const model = AGY_WORKER_MODELS[0].value
+    const t = { ...template(), prefs: { agent: 'agy', model, reviewModel: 'same' } }
+    const forReview = (prefs?: Task['prefs']) => ({ type: 'simple', prefs }) as Task
+    const refusal = { reason: 'The engine cannot start "agy": claude, codex, omp or a named agent of Settings › Agents' }
+    expect(reviewerPlan(t, forReview())).toEqual(refusal)
+    expect(reviewerPlan(t, forReview({ reviewAgent: 'agy', reviewModel: AGY_WORKER_MODELS[1].value }))).toEqual(refusal)
+    const other = { reviewAgent: 'claude', reviewModel: 'opus' }
+    expect(reviewerPlan(t, forReview(other))).toEqual({ program: 'claude', model: 'opus' })
+    expect(reviewerPlan(t, forReview({ ...other, reviewFallbackAgent: 'agy', reviewFallbackModel: model }), 'Claude out of quota')).toEqual(refusal)
+    // Saved with the named agents known: agy is refused as the reviewer, not as the worker.
+    expect(paths(validateTemplate({ ...template(), prefs: { agent: 'agy', model, reviewAgent: 'agy' } }, []))).toEqual(['prefs.reviewAgent'])
   })
 })
 
