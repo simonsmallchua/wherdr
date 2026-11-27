@@ -3,15 +3,19 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { getQuery, readBody, setResponseStatus } from 'h3'
 import { nextTick } from 'vue'
 import ProjectsSettings from '~/components/ProjectsSettings.vue'
+import { appConfig, hiddenAgents } from '~/composables/useHerdr'
 import type { PmOverview, Project } from '#shared/pm/project'
-import { pick } from '../helpers/select'
+import type { Prefs } from '#shared/pm/workflow'
+import { pick, selectLabels, selectValue } from '../helpers/select'
 
 // A fake server: the same rules as server/utils/pmStore.ts, in memory.
 let state: PmOverview
+const savedPrefs = new Map<string, Prefs>()
 const calls: { url: string, body: Record<string, unknown> }[] = []
 const web = (): Project => ({ key: 'WEB', name: 'Web', machine: '', path: '/home/u/src/web', addedAt: 1, from: { template: 'vibe', version: 2 }, visibility: { value: 'public', at: 1, by: 'check' } })
 const reset = () => {
   state = { enabled: false, projects: [], templates: [{ id: 'vibe', version: 2 }] }
+  savedPrefs.clear()
   calls.length = 0
 }
 reset()
@@ -38,8 +42,10 @@ registerEndpoint('/api/pm/overview', async (event) => {
 })
 let guards: Record<string, unknown> = { protected: ['main'] } // as saved
 registerEndpoint('/api/pm/project', (event) => {
-  const inherited = state.projects.find(p => p.key === getQuery(event).key)?.workspace // a member runs its workspace's
-  return { project: state.projects[0], workflow: { id: 'web', steps: [], taskTypes: {}, guards, prefs: { agent: 'claude', model: 'sonnet' }, worktree: { share: [] } }, log: [], ...(inherited ? { inherited } : {}) }
+  const key = String(getQuery(event).key)
+  const inherited = state.projects.find(p => p.key === key)?.workspace // a member runs its workspace's
+  const prefs = savedPrefs.get(key) ?? { agent: 'claude', model: 'sonnet' }
+  return { project: state.projects[0], workflow: { id: 'web', steps: [], taskTypes: {}, guards, prefs, worktree: { share: [] } }, log: [], ...(inherited ? { inherited } : {}) }
 })
 registerEndpoint('/api/pm/branches', () => ({ branches: [], current: 'main', local: ['main'] })) // no origin
 // A member's overrides (shared/pm/workspace.ts): a field sent becomes its own; follow gives back the workspace's value.
@@ -56,7 +62,10 @@ let refuse = ''
 registerEndpoint('/api/pm/project-update', { method: 'POST', handler: async (event) => {
   const b = await readBody(event)
   calls.push({ url: '/api/pm/project-update', body: b })
-  if (!refuse) return edit(b, { ...own(b), ...(b.name !== undefined ? { name: b.name as string } : {}), ...(b.base !== undefined ? { base: b.base as string } : {}), ...(b.branchName !== undefined ? { branchName: b.branchName as string } : {}), ...(b.newKey ? { label: b.newKey as string } : {}) })
+  if (!refuse) {
+    if (b.prefs) savedPrefs.set(b.key, b.prefs)
+    return edit(b, { ...own(b), ...(b.name !== undefined ? { name: b.name as string } : {}), ...(b.base !== undefined ? { base: b.base as string } : {}), ...(b.branchName !== undefined ? { branchName: b.branchName as string } : {}), ...(b.newKey ? { label: b.newKey as string } : {}) })
+  }
   setResponseStatus(event, 400)
   return { error: refuse }
 } })
@@ -77,6 +86,9 @@ post('/api/pm/project-visibility', b => edit(b, { visibility: { value: b.value a
 const inSheet = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`)
 let mounted: { unmount: () => void } | null = null
 afterEach(() => { mounted?.unmount(); mounted = null; reset(); refuse = ''; guards = { protected: ['main'] }; newAgentOpen.value = false; newProjectOpen.value = false; gate = Promise.resolve(); down = false })
+const initialConfig = appConfig.value
+const initialHiddenAgents = hiddenAgents.value
+afterEach(() => { appConfig.value = initialConfig; hiddenAgents.value = initialHiddenAgents })
 
 // WHR-328: while the overview loads, no off switch and no empty list: skeletons,
 // the buttons disabled; a failed read shows its error and Try again.
@@ -239,6 +251,63 @@ it('the General tab saves by itself: typed text after a pause or on blur, a swit
   refuse = '' // fixed: saved, nothing left to send on close
   field('pm-branch-name').dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
   await vi.waitFor(() => expect(field('pm-branch-name').closest('.pm-field')!.querySelector('.form-error')).toBeNull())
+})
+
+it('offers Antigravity only for workers and saves its agent and model together', async () => {
+  state = { ...state, enabled: true, projects: [web()] }
+  appConfig.value = { ...appConfig.value, machines: undefined, kinds: ['claude', 'codex', 'agy'] }
+  hiddenAgents.value = []
+  const options = { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=general' }
+  let w = await mountSuspended(ProjectsSettings, options)
+  mounted = w
+  const modelField = () => document.body.querySelector<HTMLInputElement>('input[aria-label="Worker model"]')
+  await vi.waitFor(() => expect(modelField()?.value).toBe('sonnet'))
+  expect(selectLabels(w, 'pm-agent')).toContain('Antigravity')
+  expect(selectLabels(w, 'pm-review-agent')).not.toContain('Antigravity')
+  expect(selectLabels(w, 'pm-fallback-agent')).not.toContain('Antigravity')
+
+  const expectSave = async (agent: string, model: string) => {
+    await vi.waitFor(() => expect(calls.map(c => c.body)).toEqual([{
+      key: 'WEB', prefs: { agent, model, reviewAgent: '', reviewModel: '', reviewFallbackAgent: '', reviewFallbackModel: '' },
+    }]))
+    await vi.waitFor(() => expect(inSheet('pm-general')?.getAttribute('aria-busy')).toBe('false'))
+    calls.length = 0
+  }
+  await pick(w, 'pm-agent', 'agy')
+  await expectSave('agy', 'gemini-4-neon-medium')
+  expect(modelField()).toBeNull()
+  expect(selectLabels(w, 'pm-worker-model')).toEqual(['Neon Medium', 'Hydrogen Medium'])
+  await pick(w, 'pm-worker-model', 'gemini-4-hydrogen-medium')
+  await expectSave('agy', 'gemini-4-hydrogen-medium')
+
+  w.unmount()
+  mounted = null
+  appConfig.value = { ...appConfig.value, kinds: ['claude', 'codex'] }
+  w = await mountSuspended(ProjectsSettings, options)
+  mounted = w
+  await vi.waitFor(() => expect(inSheet('pm-worker-model')?.textContent).toContain('Hydrogen Medium'))
+  expect(selectLabels(w, 'pm-agent')).toContain('Antigravity') // still configured, no longer offered
+  expect(selectValue(w, 'pm-agent')).toBe('agy')
+  expect(selectValue(w, 'pm-worker-model')).toBe('gemini-4-hydrogen-medium')
+  expect(calls).toHaveLength(0)
+
+  await pick(w, 'pm-agent', 'codex')
+  await expectSave('codex', '')
+  expect(modelField()?.value).toBe('')
+  expect(selectLabels(w, 'pm-agent')).not.toContain('Antigravity')
+})
+
+it('keeps an explicitly configured Antigravity model that is not offered by the picker', async () => {
+  state = { ...state, enabled: true, projects: [web()] }
+  savedPrefs.set('WEB', { agent: 'agy', model: 'gemini-custom' })
+  const w = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=general' })
+  mounted = w
+  await vi.waitFor(() => expect(inSheet('pm-worker-model')?.textContent).toContain('gemini-custom'))
+  expect(selectValue(w, 'pm-worker-model')).toBe('gemini-custom')
+  expect(calls).toHaveLength(0)
+
+  inSheet('pm-delete-branch')!.click()
+  await vi.waitFor(() => expect(calls.map(c => c.body)).toEqual([{ key: 'WEB', deleteBranch: false }]))
 })
 
 it('a key saves only on blur, then stays in the field and the badge, and the shared coordinators are read again', async () => {

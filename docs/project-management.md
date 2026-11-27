@@ -259,6 +259,9 @@ its message under the field and keeps what you typed.
 - **Agents**: the worker and the reviewer its tasks start with, each with an
   optional model (empty: the agent's default), and the reviewer's optional
   **Fallback** (see [Reviewer fallback](#reviewer-fallback)).
+  For an Antigravity worker, choose **Antigravity** under **General › Worker**
+  and pick **Neon Medium** or **Hydrogen Medium**. See
+  [Worker and reviewer agents](#worker-and-reviewer-agents) for host requirements.
 - **Worktree setup**: what wherdr prepares in a new task's worktree before its
   worker first starts, so the worker does not rebuild it. Short help lines sit
   above its fields, laid out in two columns on a computer and one on the phone.
@@ -491,8 +494,8 @@ answered says *Replaced*.
 
 #### Worker and reviewer agents
 
-`agent` and `reviewAgent` (and `reviewFallbackAgent`) are `claude`, `codex` or
-`omp`: the programs the engine starts with a pinned model and a first message
+Workers and reviewers (including reviewer fallbacks) can use `claude`, `codex`
+or `omp`. The engine starts the program with a pinned model and a first message
 (`exec omp --model <model> '<message>'`; an omp model may be a fuzzy name or
 `provider/model`). An omp task's conversation is not taken up again after a
 restart (it starts a new agent with a handover note, as
@@ -503,12 +506,26 @@ fallback is never started because of an omp reviewer's quota. An omp agent on a
 login prompt opens no login incident (wherdr knows no credentials file for omp):
 its task waits for you like for any prompt.
 
+Antigravity is available for workers only, not for reviewers, reviewer
+fallbacks, coordinators or Alfred. In the workflow's `prefs`, set `agent` to
+`"agy"` and `model` to the exact CLI ID: `"gemini-4-neon-medium"` for
+**Neon Medium** or `"gemini-4-hydrogen-medium"` for **Hydrogen Medium**.
+The selected worker host must already have the native `agy` CLI installed
+and signed in. wherdr does not install it or manage its account.
+
+An Antigravity worker starts a fresh session rather than resuming its old
+conversation. When replacing a worker, the engine passes its normal handover
+note to the new session. The worker's conversation uses wherdr's existing
+Antigravity transcript integration.
+
 #### Reviewer fallback
 
 The workflow's `prefs` (template, task type or task, the nearest wins) say
 which agents a task uses: `agent` and `model` for the worker, `reviewAgent`
 and `reviewModel` for the reviewer (another model than the worker's, or
 `"same"`: a fresh session of the worker's model, with the worker's agent).
+`"same"` cannot select Antigravity as the reviewer; choose a supported review
+agent and model for an Antigravity worker.
 `reviewFallbackAgent` and `reviewFallbackModel`, always set together, name the
 reviewer to start instead when the review agent's account is out of quota on
 the task's machine. Any pair works, and nothing is picked for you:

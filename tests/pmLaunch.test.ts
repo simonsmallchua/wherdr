@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -6,7 +7,7 @@ import { createPmStore, type PmStore } from '../server/utils/pmStore'
 import { FETCH_BRANCH_SCRIPT, WORKTREE_SCRIPT, reconcileRuns, startTask, wherdrBase, type PmLaunchDeps } from '../server/utils/pmLaunch'
 import { uploadShot } from '../server/utils/pmBoard'
 import { agentLine, duplicateAgents, publicTask, reconcile, workerPlan, type Run, type Task } from '../shared/pm/run'
-import type { Template } from '../shared/pm/workflow'
+import { AGY_WORKER_MODELS, type Template } from '../shared/pm/workflow'
 import { wherdr } from '../shared/pm/examples'
 import { planSteps } from '../shared/pm/steps'
 import { dueText } from '../shared/pm/advance'
@@ -34,7 +35,7 @@ describe('worker plan and command line', () => {
     expect(workerPlan(template, task({ prefs: { model: 'haiku' } }))).toEqual({ program: 'claude', model: 'haiku' })
     expect(workerPlan(template, task({ type: 'talk' }))).toEqual({ reason: 'Task type "talk" has no worker step' })
     expect(workerPlan({ ...template, prefs: { agent: 'claude' } }, task())).toMatchObject({ reason: expect.stringMatching(/^No model set/) })
-    expect(workerPlan(template, task({ prefs: { agent: 'pi' } }))).toEqual({ reason: 'The engine cannot start "pi": claude, codex or omp' })
+    expect(workerPlan(template, task({ prefs: { agent: 'pi' } }))).toEqual({ reason: 'The engine cannot start "pi": claude, codex, omp or agy' })
     // omp starts with a pinned model too (a provider/model name is a valid model).
     expect(workerPlan(template, task({ prefs: { agent: 'omp', model: 'anthropic/claude-sonnet-5-5' } }))).toEqual({ program: 'omp', model: 'anthropic/claude-sonnet-5-5' })
     expect(workerPlan(template, task({ prefs: { model: 'x; rm -rf ~' } }))).toMatchObject({ reason: expect.stringMatching(/^Invalid model/) })
@@ -45,6 +46,12 @@ describe('worker plan and command line', () => {
     expect(agentLine('omp', 'anthropic/claude-sonnet-5-5', "/h/it's.md")).toBe(`exec omp '--model' 'anthropic/claude-sonnet-5-5' 'Read /h/it'\\''s.md and follow it.'`)
     expect(agentLine('omp', 'sonnet', '/h/i.md', { id: 's1' }, 'Then stop.')).toBe(`exec omp '--model' 'sonnet' 'Read /h/i.md and follow it. Then stop.'`)
     expect(agentLine('codex', 'gpt-5', "/h/it's.md")).toBe(`exec codex '-c' 'check_for_update_on_startup=false' '--model' 'gpt-5' 'Read /h/it'\\''s.md and follow it.'`)
+  })
+
+  it('passes agy its existing first message and quotes each context directory separately', () => {
+    expect(agentLine('agy', 'gemini-4-neon-medium', "/h/it's.md", { id: 'unused' }, 'Then stop.', ["/ctx/it's here", '/ctx/two'])).toBe(
+      `exec agy '--add-dir' '/ctx/it'\\''s here' '--add-dir' '/ctx/two' '--model' 'gemini-4-neon-medium' '--prompt-interactive' 'Read /h/it'\\''s.md and follow it. Then stop.'`,
+    )
   })
 })
 
@@ -85,7 +92,7 @@ let dir = '', n = 0
 beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-launch-')) })
 afterEach(() => fs.rm(dir, { recursive: true, force: true }))
 
-async function setup(opts: { installed?: string[], exits?: (number | null)[], template?: Template, screen?: string, tmpFreeKb?: number, exec?: (script: string) => string | undefined, fails?: (script: string) => number | undefined } = {}) {
+async function setup(opts: { installed?: string[], exits?: (number | null)[], template?: Template, screen?: string, tmpFreeKb?: number, exec?: (script: string) => string | undefined, fails?: (script: string) => number | undefined, launch?: (line: string) => { code?: number | null, screen: string } } = {}) {
   const store: PmStore = createPmStore(dir)
   await store.setEnabled(true)
   await store.saveTemplate(opts.template ?? template)
@@ -95,6 +102,7 @@ async function setup(opts: { installed?: string[], exits?: (number | null)[], te
   const runs: Record<string, unknown>[] = [], files: Record<string, string> = {}, execs: { script: string, args: string[] }[] = []
   const exits = [...(opts.exits ?? [])]
   const states: Record<string, number | null | undefined> = {}
+  const screens: Record<string, string> = {}
   const call = async (method: string, p: Record<string, unknown>) => {
     if (method === 'machine.exec') {
       const [, , script, , ...args] = p.argv as string[]
@@ -107,9 +115,18 @@ async function setup(opts: { installed?: string[], exits?: (number | null)[], te
       if (p.input) files[args[0]!] = Buffer.from(p.input as string, 'base64').toString()
       return { code: 0, stdout: Buffer.from(opts.exec?.(script!) ?? '').toString('base64') }
     }
-    if (method === 'terminal.run') { runs.push(p); const a = `${machine}/t${runs.length}`; states[a] = exits.shift(); return { address: a } }
+    if (method === 'terminal.run') {
+      runs.push(p)
+      const a = `${machine}/t${runs.length}`, result = opts.launch?.(p.line as string)
+      states[a] = result ? result.code : exits.shift()
+      if (result) screens[a] = result.screen
+      return { address: a }
+    }
     if (method === 'terminal.get') return states[p.terminal as string] === undefined ? { state: 'running' } : { state: 'finished', exit_code: states[p.terminal as string] }
-    if (method === 'terminal.read') return { text: opts.screen ?? 'claude: bad flag\n' }
+    if (method === 'terminal.read') {
+      const screen = screens[p.terminal as string] ?? opts.screen ?? 'claude: bad flag\n'
+      return { text: screen.split('\n').slice(-Number(p.lines)).join('\n') }
+    }
     throw new Error(`unexpected ${method}`)
   }
   const deps = {
@@ -117,6 +134,21 @@ async function setup(opts: { installed?: string[], exits?: (number | null)[], te
     panes: () => [], workspaces: () => [], settle: async () => {}, recent: async () => [], remember: async () => {}, launchWatchMs: 0,
   } as unknown as PmLaunchDeps
   return { store, deps, runs, files, machine, execs }
+}
+
+// Run the actual terminal launch payload with an agy that only lists models
+// and prints the argv of an interactive launch. It cannot use host credentials.
+async function fakeAgy(models: string) {
+  await fs.writeFile(path.join(dir, 'agy'), `#!/bin/sh
+if [ "$1" = models ]; then
+${models}
+fi
+printf '%s\\n' "$@"`, { mode: 0o700 })
+  return (line: string) => {
+    const result = spawnSync('/bin/sh', ['-c', line], { encoding: 'utf8', env: { HOME: dir, PATH: `${dir}:/usr/bin:/bin` } })
+    if (result.error) throw result.error
+    return { code: result.status === 0 ? undefined : result.status, screen: result.stderr || result.stdout }
+  }
 }
 
 describe('startTask', () => {
@@ -135,6 +167,23 @@ describe('startTask', () => {
     expect(files['/home/u/.wherdr/pm/tasks/WEB-1/instructions.md']).toMatch(/# WEB-1: Fix it[\s\S]*Small commits\.\nRun the tests\./)
     expect((await store.runs())[0]).toMatchObject({ id: t.run, state: 'running', terminal: expect.stringMatching(/\/t1$/) })
     await expect(startTask(deps, 'WEB-1')).rejects.toMatchObject({ code: 'busy' })
+  })
+
+  it.each(AGY_WORKER_MODELS)('launches $label natively on the selected machine, with the pinned model and first message', async ({ value: model }) => {
+    const catalogue = 'gemini-4-neon-medium\tGemini 4 Neon (Medium)\ngemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n'
+    const native = await fakeAgy(`printf '%s' '${catalogue}'; exit`)
+    const argv: string[] = []
+    const { store, deps, machine, runs } = await setup({
+      installed: ['agy'],
+      launch: (line) => { const result = native(line); argv.push(...result.screen.trimEnd().split('\n')); return result },
+    })
+    await store.saveTask({ ...(await store.task('WEB-1'))!, prefs: { agent: 'agy', model } })
+    const t = await startTask(deps, 'WEB-1', { on: machine })
+    expect(t).toMatchObject({ state: 'working', machine })
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({ on: machine, labels: { 'wherdr.task': 'WEB-1', 'wherdr.run': t.run, 'wherdr.role': 'worker' } })
+    expect(argv).toEqual(['--model', model, '--prompt-interactive', 'Read /home/u/.wherdr/pm/tasks/WEB-1/instructions.md and follow it.'])
+    expect((await store.runs())[0]).toMatchObject({ role: 'worker', program: 'agy', model, state: 'running', terminal: `${machine}/t1` })
   })
 
   it('a start waits behind a started task that touches the same files, unless the user starts it anyway; the engine starts it once they are free', async () => {
@@ -239,6 +288,34 @@ describe('startTask', () => {
     const { deps, runs, machine } = await setup({ installed: [] })
     expect(await startTask(deps, 'WEB-1')).toMatchObject({ state: 'waiting', waiting: `claude is not installed on ${machine}` })
     expect(runs).toHaveLength(0)
+  })
+
+  it('checks agy on the worker host and waits when it is not installed, without launching', async () => {
+    const { deps, runs, machine } = await setup({ template: { ...template, prefs: { agent: 'agy', model: 'gemini-4-neon-medium' } } })
+    expect(await startTask(deps, 'WEB-1')).toMatchObject({ state: 'waiting', waiting: `agy is not installed on ${machine}` })
+    expect(runs).toHaveLength(0)
+  })
+
+  it('does not exec agy when its catalogue lists only a prefix match for the configured model', async () => {
+    const model = 'gemini-4-neon-medium'
+    const native = await fakeAgy(`printf 'gemini-4-neon-medium-preview\\tGemini 4 Neon (Preview)\\n'; exit`)
+    const output: string[] = []
+    const { store, deps } = await setup({
+      installed: ['agy'], template: { ...template, prefs: { agent: 'agy', model } },
+      launch: (line) => { const result = native(line); output.push(result.screen); return result },
+    })
+    const error = `Antigravity model "${model}" is not available on this machine (agy models)`
+    expect(await startTask(deps, 'WEB-1')).toMatchObject({ state: 'waiting', waiting: `agy stopped right after starting (exit code 1). Last output:\n${error}` })
+    expect(output).toEqual([`${error}\n`, `${error}\n`])
+    expect((await store.runs()).map(r => [r.model, r.state])).toEqual([[model, 'ended'], [model, 'ended']])
+  })
+
+  it('forwards the actual agy startup error and trims its long model help', async () => {
+    const model = 'gemini-4-neon-medium'
+    const error = `error: invalid model selection (--model "${model}" --effort ""): model ${model} is not recognized as a known model or custom model in settings`
+    const native = await fakeAgy(`printf '%s\\n' '${error}' '' 'Available models:'\ni=0; while [ "$i" -lt 40 ]; do printf '  model-%s (Variant)\\n' "$i"; i=$((i + 1)); done\nexit 1`)
+    const { deps } = await setup({ installed: ['agy'], template: { ...template, prefs: { agent: 'agy', model } }, launch: native })
+    expect(await startTask(deps, 'WEB-1')).toMatchObject({ state: 'waiting', waiting: `agy stopped right after starting (exit code 1). Last output:\n${error}` })
   })
 
   it('an agent that stops on its login: the task waits for the login (the engine restarts it once back)', async () => {

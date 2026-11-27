@@ -304,7 +304,7 @@ describe('what a task waits for', () => {
     } finally { await fs.rm(dir, { recursive: true, force: true }) }
   })
 
-  it('syncWaits answers the trust dialog of the task\'s own worktree once, and no other dialog', async () => {
+  it.each(['claude', 'agy'])('syncWaits answers the %s trust dialog of the task\'s own worktree once, and no other dialog', async (program) => {
     const fs = await import('node:fs/promises'), os = await import('node:os'), path = await import('node:path')
     const { createPmStore } = await import('../server/utils/pmStore')
     const { syncWaits } = await import('../server/utils/pmMechanic')
@@ -314,25 +314,36 @@ describe('what a task waits for', () => {
       await store.setEnabled(true)
       await fs.writeFile(store.files.projects, JSON.stringify({ v: 1, projects: [{ key: 'CO', name: 'CO', machine: '', path: '/src', addedAt: 1 }] }))
       const t = await store.addTask({ project: 'CO', title: 'Fix', type: 'feature' })
-      const run = (id: string, terminal: string, worktree: string) => ({ id, task: t.id, role: 'worker' as const, program: 'claude', model: 'opus', machine: '', worktree, branch: 'b', instructions: '', terminal, attempt: 1, state: 'running' as const, startedAt: Date.now() })
-      await store.saveRun(run('r2', 'h/t4', '/home/u/.wherdr/pm/worktrees/CO-1'))
-      await store.saveRun(run('r3', 'h/t5', '/home/u/.wherdr/pm/worktrees/CO-9'))
-      await store.saveTask({ ...t, state: 'working', run: 'r2' })
-      const screen: Record<string, string> = {
-        'h/t4': 'Accessing workspace:\n /home/u/.wherdr/pm/worktrees/CO-1\n ❯ No, exit\n   Yes, I trust this folder',
-        'h/t5': 'Accessing workspace:\n /home/u/elsewhere\n ❯ No, exit\n   Yes, I trust this folder',
-      }
+      const worktree = '/home/u/.wherdr/pm/worktrees/CO-1'
+      const agy = program === 'agy'
+      const menu = (folder: string, footer = '↑/↓ Navigate · enter Confirm') => (agy
+        ? `Accessing workspace:\n\n${folder}\n\nDo you trust the contents of this project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n  ${footer}\n                 accept-edits · Gemini 4 Neon · medium`
+        : `Accessing workspace:\n ${folder}\n ❯ No, exit\n   Yes, I trust this folder`)
+      const cases = [
+        { terminal: 'h/t4', role: 'worker', status: agy ? 'blocked' : undefined, text: menu(worktree) },
+        { terminal: 'h/t5', role: 'worker', status: agy ? 'blocked' : undefined, text: menu(`${worktree}-other`) },
+        ...(agy ? [
+          { terminal: 'h/t6', role: 'worker', status: 'blocked', text: menu(worktree, 'Enter to confirm running the command') },
+          { terminal: 'h/t7', role: 'worker', status: undefined, text: menu(worktree) },
+          { terminal: 'h/t8', role: 'reviewer', status: 'blocked', text: menu(worktree) },
+          { terminal: 'h/t9', role: 'worker', status: 'blocked', text: `${menu(worktree)}\nApprove running this command?` },
+        ] as const : []),
+      ] as const
+      for (const { terminal, role } of cases)
+        await store.saveRun({ id: `${program}-${terminal.split('/')[1]}`, task: t.id, role, program, model: agy ? 'gemini-4-neon-medium' : 'opus', machine: '', worktree, branch: 'b', instructions: '', terminal, attempt: 1, state: 'running', startedAt: Date.now() })
+      await store.saveTask({ ...t, state: 'working', run: `${program}-t4` })
       const keys: unknown[] = []
-      const call = async (method: string, p: { terminal: string, keys?: string[] }) => {
-        if (method === 'terminal.list') return { terminals: [{ address: 'h/t4', status: null }, { address: 'h/t5', status: null }] }
-        if (method === 'terminal.read') return { text: screen[p.terminal] }
+      const call = async (method: string, p: { terminal: string, lines?: number, keys?: string[] }) => {
+        if (method === 'terminal.list') return { terminals: cases.map(c => ({ address: c.terminal, status: { state: c.terminal === 'h/t4' && keys.length ? 'working' : c.status } })) }
+        if (method === 'terminal.read') return { text: p.lines === (agy ? 0 : 30) ? cases.find(c => c.terminal === p.terminal)?.text : '' }
         if (method === 'terminal.keys') keys.push([p.terminal, p.keys])
         return {}
       }
       const deps = { store, call } as unknown as Parameters<typeof syncWaits>[0]
       await syncWaits(deps)
+      expect(await store.task(t.id)).toMatchObject({ state: 'working' })
       await syncWaits(deps)
-      expect(keys).toEqual([['h/t4', ['down', 'enter']]])
+      expect(keys).toEqual([['h/t4', agy ? ['enter'] : ['down', 'enter']]])
       expect((await store.task(t.id))!.log?.at(-1)?.text).toBe('trusted the task\'s worktree for the worker (/home/u/.wherdr/pm/worktrees/CO-1)')
     } finally { await fs.rm(dir, { recursive: true, force: true }) }
   })

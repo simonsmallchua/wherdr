@@ -20,7 +20,7 @@ import { PROJECT_COLORS, shownKey } from '#shared/pm/projectKey'
 import { ARCHIVE_DAYS, archiveDays } from '#shared/pm/archive'
 import { liftShared, type SharedField } from '#shared/pm/workspace'
 import type { LogEntry } from '#shared/pm/templateText'
-import { SETUP_TIMEOUT, checkSetup, isRelPath, type Prefs, type Template, type WorkflowError, type WorktreeSetup } from '#shared/pm/workflow'
+import { AGY_WORKER_MODELS, SETUP_TIMEOUT, checkSetup, isRelPath, type Prefs, type Template, type WorkflowError, type WorktreeSetup } from '#shared/pm/workflow'
 import { missingBaseNote, workflowBase } from '#shared/pm/run'
 import { STATE_EVENTS, type OnStateChange, type StateEvent } from '#shared/pm/onState'
 import ProjectWorkflow from '~/components/ProjectWorkflow.vue'
@@ -145,15 +145,18 @@ const send = async () => {
   loadTaskAgents()
 }
 const auto = useAutosave(send, invalid)
-const GROUP: Record<string, string> = { instrFiles: 'instrMode', color: 'key', agent: 'worker', model: 'worker', reviewAgent: 'reviewer', reviewModel: 'reviewer', reviewFallbackAgent: 'fallback', reviewFallbackModel: 'fallback', noShare: 'share', onStateCommand: 'onState', onStateEvents: 'onState' }
+const GROUP: Record<string, string> = { instrFiles: 'instrMode', color: 'key', reviewAgent: 'reviewer', reviewModel: 'reviewer', reviewFallbackAgent: 'fallback', reviewFallbackModel: 'fallback', noShare: 'share', onStateCommand: 'onState', onStateEvents: 'onState' }
 // The key is typed in keyInput and saved only on blur or Enter (commitKey): a
 // pause mid-rename would make a partial key a real rename and a former key for good.
 const keyInput = ref('')
 const commitKey = () => { form.key = keyInput.value }
-const TYPED = ['name', 'coordinatorName', 'branchName', 'commitMessage', 'onStateCommand', 'model', 'reviewModel', 'reviewFallbackModel', 'copy', 'share', 'lockfile', 'command', 'timeout', 'instrFiles']
+const TYPED = ['name', 'coordinatorName', 'branchName', 'commitMessage', 'onStateCommand', 'reviewModel', 'reviewFallbackModel', 'copy', 'share', 'lockfile', 'command', 'timeout', 'instrFiles']
 let filling = false
 for (const [o, keys] of [[form, Object.keys(form)], [setup, Object.keys(setup)], [instr, Object.keys(instr)]] as const)
-  for (const k of keys) watch(() => JSON.stringify((o as Record<string, unknown>)[k]), () => { if (!filling) auto.change(GROUP[k] ?? k, !TYPED.includes(k)) }, { flush: 'sync' })
+  for (const k of keys) {
+    if (o === form && (k === 'agent' || k === 'model')) continue // worker updates save the pair together
+    watch(() => JSON.stringify((o as Record<string, unknown>)[k]), () => { if (!filling) auto.change(GROUP[k] ?? k, !TYPED.includes(k)) }, { flush: 'sync' })
+  }
 onMounted(() => { load().catch((e) => { error.value = (e as Error).message }); loadCoordinators() })
 
 async function run(what: string, fn: () => Promise<unknown>) {
@@ -200,14 +203,41 @@ const visibilityItems = (v?: RepoVisibility) => [
 ]
 
 // The agents its tasks start with: the offered programs, or the workflow's default.
-const agentItems = computed(() => [
-  { label: tl('Default'), value: NONE },
-  ...[...new Set([...offerAgents().filter(k => k !== 'shell'), form.agent, form.reviewAgent, form.reviewFallbackAgent].filter(Boolean))].map(k => ({ label: kindLabel(k), value: k })),
-])
+const workerItems = computed(() => {
+  const offered = offerAgents().filter(k => k !== 'shell')
+  const configured = [form.agent, ...[form.reviewAgent, form.reviewFallbackAgent].filter(k => k !== 'agy')]
+  return [
+    { label: tl('Default'), value: NONE },
+    ...[...new Set([...offered, ...configured].filter(Boolean))].map(k => ({ label: tl(kindLabel(k)), value: k })),
+  ]
+})
+const reviewerItems = computed(() => workerItems.value.filter(k => k.value !== 'agy'))
 // The fallback has no default: none, or the agent the user picks.
-const fallbackItems = computed(() => [{ label: tl('None'), value: NONE }, ...agentItems.value.slice(1)])
-const agentModel = (k: 'agent' | 'reviewAgent' | 'reviewFallbackAgent') => computed({ get: () => orNone(form[k]), set: (v: string) => { form[k] = fromNone(v) } })
-const agent = agentModel('agent')
+const fallbackItems = computed(() => [{ label: tl('None'), value: NONE }, ...reviewerItems.value.slice(1)])
+const agyModelItems: { value: string, label: string }[] = AGY_WORKER_MODELS.map(({ value, label }) => ({ value, label: tl(label) }))
+const agent = computed({
+  get: () => orNone(form.agent),
+  set: (v: string) => {
+    const next = fromNone(v)
+    if (next === form.agent) return
+    if (next === 'agy') {
+      if (!AGY_WORKER_MODELS.some(m => m.value === form.model)) form.model = AGY_WORKER_MODELS[0].value
+    } else if (form.agent === 'agy') {
+      form.model = ''
+    }
+    form.agent = next
+    auto.change('worker', true)
+  },
+})
+const workerModel = computed({
+  get: () => form.model,
+  set: (v: string) => {
+    if (v === form.model) return
+    form.model = v
+    auto.change('worker', form.agent === 'agy')
+  },
+})
+const agentModel = (k: 'reviewAgent' | 'reviewFallbackAgent') => computed({ get: () => orNone(form[k]), set: (v: string) => { form[k] = fromNone(v) } })
 const reviewAgent = agentModel('reviewAgent')
 const fallbackAgent = agentModel('reviewFallbackAgent')
 // No working branch set: the branch its workflow opens PRs to, where tasks then start.
@@ -386,13 +416,14 @@ async function remove() {
             <div class="pm-cols">
               <span class="pm-col pm-agent">
                 <span class="field-label">{{ tl('Worker') }}<SavedMark :s="auto.state.worker" /></span>
-                <USelect v-model="agent" :items="agentItems" size="lg" class="w-full" :aria-label="tl('Worker agent')" data-testid="pm-agent" />
-                <UInput v-model="form.model" size="lg" class="w-full mono" :placeholder="tl('default model')" :aria-label="tl('Worker model')" maxlength="80" />
+                <USelect v-model="agent" :items="workerItems" size="lg" class="w-full" :aria-label="tl('Worker agent')" data-testid="pm-agent" />
+                <USelect v-if="form.agent === 'agy'" v-model="workerModel" :items="agyModelItems" size="lg" class="w-full" :placeholder="tl('default model')" :aria-label="tl('Worker model')" data-testid="pm-worker-model" />
+                <UInput v-else v-model="workerModel" size="lg" class="w-full mono" :placeholder="tl('default model')" :aria-label="tl('Worker model')" maxlength="80" />
                 <small v-if="auto.errors.worker" class="form-error pm-field-error" role="alert">{{ t(auto.errors.worker) }}</small>
               </span>
               <span class="pm-col pm-agent">
                 <span class="field-label">{{ tl('Reviewer') }}<SavedMark :s="auto.state.reviewer" /></span>
-                <USelect v-model="reviewAgent" :items="agentItems" size="lg" class="w-full" :aria-label="tl('Reviewer agent')" />
+                <USelect v-model="reviewAgent" :items="reviewerItems" size="lg" class="w-full" :aria-label="tl('Reviewer agent')" data-testid="pm-review-agent" />
                 <UInput v-model="form.reviewModel" size="lg" class="w-full mono" :placeholder="tl('default model')" :aria-label="tl('Reviewer model')" maxlength="80" />
                 <small v-if="auto.errors.reviewer" class="form-error pm-field-error" role="alert">{{ t(auto.errors.reviewer) }}</small>
               </span>

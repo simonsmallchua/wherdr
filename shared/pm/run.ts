@@ -2,7 +2,7 @@
 // wherdr.* labels on herdr-core, so the engine finds it again after a restart.
 import type { NeedsHuman } from './needsHuman'
 import type { Project } from './project'
-import { PROGRAMS, reviewerCheck, validModel, type ContextSpec, type Prefs, type Step, type Template, type Weight } from './workflow'
+import { WORKER_PROGRAMS, reviewerCheck, validModel, type ContextSpec, type Prefs, type Step, type Template, type Weight } from './workflow'
 import type { ContextFolder } from './context'
 import { fillBase, planSteps, type StepState } from './steps'
 import { needsShots, shotMode } from './shots'
@@ -219,16 +219,16 @@ const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 export function agentLine(program: string, model: string, instructions: string, session?: { id: string, resume?: string }, then?: string, dirs: string[] = []) {
   const own = program === 'claude' && session ? (session.resume ? ['--resume', session.id] : ['--session-id', session.id]) : []
   const first = own[0] === '--resume' ? session!.resume! : `Read ${instructions} and follow it.${then ? ` ${then}` : ''}`
-  return ['exec', program, ...(program === 'codex' ? CODEX_NO_UPDATE : []), ...dirArgs(program, dirs), '--model', model, ...own, first].map((s, i) => (i < 2 ? s : quote(s))).join(' ')
+  return ['exec', program, ...(program === 'codex' ? CODEX_NO_UPDATE : []), ...dirArgs(program, dirs), '--model', model, ...own, ...(program === 'agy' ? ['--prompt-interactive'] : []), first].map((s, i) => (i < 2 ? s : quote(s))).join(' ')
 }
 
 // How a program gets access to folders beside its worktree: the one place that
 // knows each program. Claude: one --add-dir per folder, each followed by an
 // option (the flag takes a list: a word after it would be read as a folder, the
-// first message included); omp the same (--add-dir, repeatable). Codex: its sandbox
-// already reads everywhere, and --add-dir would make the folder writable.
+// first message included); omp and agy: --add-dir is repeatable. Codex: its
+// sandbox already reads everywhere, and --add-dir would make the folder writable.
 export function dirArgs(program: string, dirs: string[]): string[] {
-  return program === 'claude' || program === 'omp' ? dirs.flatMap(d => ['--add-dir', d]) : []
+  return program === 'claude' || program === 'omp' || program === 'agy' ? dirs.flatMap(d => ['--add-dir', d]) : []
 }
 
 // A task's working branch: the one it started with, else its project's now.
@@ -277,7 +277,7 @@ export function workerPlan(t: Template, task: Task): { program: string, model: s
   if (!typeSteps(t, task.type).some(s => s.holder === 'worker')) return { reason: `Task type "${task.type}" has no worker step` }
   const pick = (k: 'agent' | 'model') => task.prefs?.[k] || tt.prefs?.[k] || t.prefs?.[k] || ''
   const program = pick('agent'), model = pick('model')
-  if (!(PROGRAMS as readonly string[]).includes(program)) return { reason: program ? `The engine cannot start "${program}": claude, codex or omp` : 'No agent set: add prefs.agent to the template' }
+  if (!(WORKER_PROGRAMS as readonly string[]).includes(program)) return { reason: program ? `The engine cannot start "${program}": claude, codex, omp or agy` : 'No agent set: add prefs.agent to the template' }
   if (!validModel(program, model)) return { reason: model ? `Invalid model "${model}"` : 'No model set: add prefs.model to the template (the model is always pinned)' }
   return { program, model }
 }

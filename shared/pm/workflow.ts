@@ -79,8 +79,13 @@ export interface Guards {
 export interface Prefs { agent?: string, model?: string, reviewAgent?: string, reviewModel?: string, reviewFallbackAgent?: string, reviewFallbackModel?: string, browser?: string }
 export const PREF_KEYS = ['agent', 'model', 'reviewAgent', 'reviewModel', 'reviewFallbackAgent', 'reviewFallbackModel', 'browser'] as const
 
-// Agents the engine knows how to start with a pinned model and a first message.
+// Programs the engine can start as reviewers, and as workers.
 export const PROGRAMS = ['claude', 'codex', 'omp'] as const
+export const WORKER_PROGRAMS = [...PROGRAMS, 'agy'] as const
+export const AGY_WORKER_MODELS = [
+  { value: 'gemini-4-neon-medium', label: 'Neon Medium' },
+  { value: 'gemini-4-hydrogen-medium', label: 'Hydrogen Medium' },
+] as const
 // reviewModel: the worker's own model, in a new session.
 export const SAME_MODEL = 'same'
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]/-]{0,63}$/
