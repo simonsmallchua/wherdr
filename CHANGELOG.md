@@ -19,6 +19,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Tailnet access retries automatically after a reboot.** While Tailscale starts, wherdr shows "Tailscale is not up yet" instead of the generic network refusal. The page reloads every three seconds so you can reconnect without refreshing manually.
 - **Reviewing: the keys no longer act behind a window open over the sheet.** With a task's file from *To review* (or a confirmation) open over *Tasks to review*, `A`, `R` and the arrows no longer approve, reject or move to another task behind it.
 
 ## [3.2.4] — 2026-12-15
