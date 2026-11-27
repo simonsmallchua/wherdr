@@ -20,6 +20,7 @@ import { coreCall } from './core'
 import { createCodexDaemonHistory } from './codexDaemon'
 import { createCodexDaemonRpc } from './codexDaemonRpc'
 import { createCorePreviews } from './corePreview'
+import { createCoreMetadata } from './coreMetadata'
 import { agentNotificationTitle, pushSend } from './push'
 import { machineOfPane } from './machines'
 import { createCodexStatus, dirWritable } from './codexStatus'
@@ -46,6 +47,10 @@ let coreSubtitles: ReturnType<typeof createCorePreviews> | null = null
 const corePreviews = () => coreSubtitles ||= createCorePreviews({
   reply: p => coreTranscriptsOf().latestReply(p),
   read: async address => (await hcCall<{ text?: string }>('terminal.read', { terminal: address }, 4000)).text || '',
+  wake: () => scheduleCorePoll(),
+})
+const coreMetadata = createCoreMetadata({
+  model: p => coreTranscriptsOf().sessionModel(p),
   wake: () => scheduleCorePoll(),
 })
 export const transcripts = {
@@ -174,6 +179,7 @@ export async function poll() {
   await coreScreens().enrich(state.panes).catch(() => {})
   void coreTranscriptsOf().observe(state.panes)
   corePreviews().apply(state.panes)
+  coreMetadata.apply(state.panes)
   const json = JSON.stringify(state)
   if (json !== stateJson) { stateJson = json; broadcastState() }
 }

@@ -6,6 +6,22 @@ import type { Pane } from '#shared/types'
 
 const pane: Pane = { id: 'w1:p1', workspace: 'w1', tab: 'w1:t1', tabLabel: null, agent: 'omp', name: 'build review', label: null, status: 'idle', title: '', cwd: '/', agentSession: null }
 afterEach(() => { herdrState.value = { ok: false, panes: [], workspaces: [] } })
+it('exposes current session metadata in the compact identity and updates its accessible label', async () => {
+  const current = { ...pane, agentRole: 'scout', model: { id: 'model-a', label: 'Model A' } }
+  herdrState.value = { ok: true, panes: [current], workspaces: [] }
+  const wrapper = await mountSuspended(PhoneIdentity, { props: { pane: current } })
+  try {
+    expect(wrapper.find('.phone-identity-meta').text()).toContain('Agent role: scout')
+    expect(wrapper.find('.phone-identity-meta').text()).toContain('Model: Model A')
+    expect(wrapper.find('.phone-identity').attributes('aria-label')).toContain('Agent role: scout')
+    await wrapper.setProps({ pane: { ...pane, model: { id: 'model-b', label: 'Model B' } } })
+    expect(wrapper.find('.phone-identity').attributes('aria-label')).toContain('Model: Model B')
+    expect(wrapper.find('.phone-identity').attributes('aria-label')).not.toContain('scout')
+    await wrapper.setProps({ pane })
+    expect(wrapper.find('.phone-identity-meta').text()).not.toContain('Model:')
+  } finally { wrapper.unmount() }
+})
+
 it('uses the pane name and the app state square in its two-line identity', async () => {
   herdrState.value = { ok: true, panes: [pane], workspaces: [] }
   const wrapper = await mountSuspended(PhoneIdentity, { props: { pane } })

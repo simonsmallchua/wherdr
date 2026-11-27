@@ -135,6 +135,8 @@ export interface Pane {
   task?: string
   // Its role on that task ('worker', 'reviewer'), from its wherdr.role label.
   role?: string
+  // The harness's own current agent role, not the task's worker/reviewer role.
+  agentRole?: string
   // Agent name shown by Herdr (`display_agent`), if it says more than the agent kind.
   displayAgent?: string
   // Pane without an agent: foreground command ("pnpm dev"), missing at the shell prompt.

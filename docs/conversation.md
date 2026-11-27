@@ -215,6 +215,13 @@ Claude Code, Codex, Devin, Antigravity and Hermes Agent terminals open in conver
   "Pasted text · N lines" card, sent to the agent as it is and shown the same way in the
   conversation, where it opens in full with Copy; long typed messages fold with Show more. The
   draft (text, quotes, attachments) is kept per agent, across reloads.
+- **Session role and model**: the header labels the harness role and actual model separately
+  when trustworthy session-specific readings are available. They update as the session changes;
+  an unknown value stays hidden rather than showing a configured default. The harness role is
+  distinct from a task's worker or reviewer role. Availability depends on the harness and its
+  session data.
+  omp's harness role is not currently available; OpenCode's model is omitted because its
+  session cannot be reliably matched to the pane.
 - **omp context**: in the header, after the state, a small gauge with the percentage of omp's
   context window and the estimated tokens (`68% · 136K`); select it for the window, the exact
   percentage and omp's status line (on a phone, the percentage alone, under the title, in place of the agent kind). The

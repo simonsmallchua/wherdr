@@ -1880,7 +1880,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, c
   const MODEL_WINDOW = 512 * 1024
   const MODEL_MAX_BYTES = 16 * 1024 * 1024
   const modelCache = new Map<string, { file: string, size: number, raw: ModelInfo | null, info: ModelInfo | null }>()
-  async function model(pane: TranscriptPane): Promise<ModelInfo | null> {
+  async function model(pane: TranscriptPane, exact = false): Promise<ModelInfo | null> {
     if (pane.agent === 'devin') {
       const loc = await locate(pane)
       return loc ? devin.model({ ...pane, agentSession: loc.session }) : null
@@ -1895,6 +1895,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, c
     }
     if (!pane.agent || !['claude', 'codex', 'omp'].includes(pane.agent)) return null
     const loc = await locate(pane)
+    if (exact && loc?.guessed) return null
     if (!loc) return null
     // A failed read (SSH dropped, timeout) says nothing about the model: keep
     // the last value of this file, or let the caller keep its own. Only a
@@ -2013,8 +2014,11 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, c
     askCache.delete(paneId)
     claudeAskCache.delete(paneId)
   }
+  // State metadata must never attribute a cwd/birth-time guess to a pane.
+  const sessionModel = (pane: TranscriptPane) => model(pane, true)
 
-  return { chat, preview, latestReply, image, forget, locate, model, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions }
+
+  return { chat, preview, latestReply, image, forget, locate, model, sessionModel, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions }
 }
 
 export type Transcripts = ReturnType<typeof createTranscripts>

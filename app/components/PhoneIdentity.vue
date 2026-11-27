@@ -25,6 +25,8 @@ const stateLabel = computed(() => disconnected.value
 const tone = computed(() => disconnected.value ? 'blocked' : statusKey(props.pane))
 const label = computed(() => [
   tl('Panes and tabs', 'Panneaux et onglets'), badge.value?.text, title.value, showKind.value ? kind.value : null, stateLabel.value,
+  props.pane.agentRole ? `${t('Agent role')}: ${props.pane.agentRole}` : null,
+  props.pane.model?.label ? `${t('Model')}: ${props.pane.model.label}` : null,
   context.value ? tl(`Context ${Math.round(context.value.pct)}%, about ${Math.round(context.value.estimated / 1000)}K tokens`, `Contexte ${Math.round(context.value.pct)} %, environ ${Math.round(context.value.estimated / 1000)}K tokens`) : null,
   ...(panes.value.length > 1 ? [`${t('Pane')} ${position.value}`] : []), props.workspace?.label, hostLabel.value,
 ].filter(Boolean).join(', '))
@@ -64,7 +66,7 @@ function tabStatus(e: typeof tabs.value[number]) {
   <button type="button" class="phone-identity" :aria-label="label" aria-haspopup="dialog" :aria-expanded="open" @click="open = true">
     <span class="phone-identity-copy" aria-hidden="true">
       <span class="phone-identity-title"><AlfredEmblem v-if="isAlfredPane(pane)" class="head-emblem" /><ProjectBadge v-if="badge" class="head-badge" :text="badge.text" :color="badge.color" />{{ title }}</span>
-      <span class="phone-identity-meta"><span v-if="stateLabel" class="pill" :class="tone"><i />{{ stateLabel }}</span><template v-if="showKind && !context"><span>·</span><span class="phone-identity-kind">{{ kind }}</span></template><template v-if="context"><span>·</span><OmpContext :pane="pane" variant="text" /></template></span>
+      <span class="phone-identity-meta"><span v-if="stateLabel" class="pill" :class="tone"><i />{{ stateLabel }}</span><template v-if="showKind && !context && !pane.agentRole && !pane.model?.label"><span>·</span><span class="phone-identity-kind">{{ kind }}</span></template><template v-if="context"><span>·</span><OmpContext :pane="pane" variant="text" /></template><SessionMetadata :pane="pane" /></span>
     </span>
     <UIcon v-if="paneNotificationsMuted(pane)" name="i-lucide-bell-off" mode="svg" class="phone-identity-muted" aria-hidden="true" />
     <!-- Drawn like the header's .icon-btn (terminal button): the whole identity stays the one tap target.
@@ -74,6 +76,7 @@ function tabStatus(e: typeof tabs.value[number]) {
   <AppSheet v-model:open="open" :title="tl('Panes and tabs', 'Panneaux et onglets')" hide-close>
     <div class="phone-identity-details">
       <p class="phone-identity-summary">{{ hostLabel }} · {{ workspace?.label || pane.workspace }}</p>
+      <SessionMetadata class="phone-session-details" :pane="pane" />
       <!-- A lone pane has no list to show it in: its full name and state stay readable here. -->
       <p v-if="panes.length <= 1" class="phone-identity-current">
         <span class="phone-identity-current-title">{{ title }}</span><span class="phone-identity-current-meta"><span v-if="stateLabel" class="pill" :class="tone"><i />{{ stateLabel }}</span><template v-if="showKind"> · {{ kind }}</template></span>
@@ -115,6 +118,7 @@ function tabStatus(e: typeof tabs.value[number]) {
    whole; short of room, the state is cut, never pushed under the chevron. */
 .phone-identity-meta > .pill { flex: 0 1 auto; min-width: 0; overflow: hidden; }
 .phone-identity-meta > * { flex: none; }
+.phone-identity-meta > .session-metadata { flex: 0 1 auto; }
 .phone-identity-meta .pill, .menu-sub .pill { font-size: 11px; }
 .phone-identity-position { flex: none; font: 500 .625rem/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); }
 .phone-identity-muted { width: 12px; height: 12px; flex: none; color: var(--muted); }
@@ -124,6 +128,7 @@ function tabStatus(e: typeof tabs.value[number]) {
 .phone-identity:active .phone-identity-toggle { background: var(--surface-3); }
 @media (hover: hover) { .phone-identity:hover .phone-identity-toggle { background: var(--surface-2); color: var(--text); } }
 .phone-identity-summary { margin: 0 8px 12px; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.phone-session-details { display: flex; margin: 0 8px 12px; white-space: normal; overflow-wrap: anywhere; flex-wrap: wrap; }
 .phone-identity-details .menu-text > span { overflow-wrap: anywhere; }
 .phone-identity-current { display: flex; flex-direction: column; gap: 3px; margin: -4px 8px 12px; }
 .phone-identity-current-title { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }

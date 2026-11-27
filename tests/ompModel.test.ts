@@ -96,6 +96,17 @@ describe('transcripts.model() for omp', () => {
     add({ type: 'message', timestamp: '2026-10-02T03:06:00.000Z', message: { role: 'assistant', model: 'claude-opus-5-5', content: [] } })
     expect(await createTranscripts({ home, herdr: async () => ({}) }).model(pane)).toMatchObject({ label: 'Opus 5.5', effort: 'xhigh' })
   })
+  it('does not attribute a newest-file guess to the pane model', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'hw-omp-model-'))
+    const dir = path.join(home, '.omp/agent/sessions/-work')
+    mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'session.jsonl')
+    writeFileSync(file, j({ type: 'model_change', model: 'provider/model-a' }) + '\n')
+    const tr = createTranscripts({ home, herdr: async () => ({}) })
+    const pane = { id: 'w1:p1', agent: 'omp', cwd: path.join(home, 'work'), agentSession: null }
+    expect((await tr.model(pane))?.id).toBe('provider/model-a')
+    expect(await tr.sessionModel(pane)).toBeNull()
+  })
 })
 
 describe('omp "auto" in the transcript', () => {
