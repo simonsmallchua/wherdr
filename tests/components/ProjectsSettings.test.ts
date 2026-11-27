@@ -274,20 +274,27 @@ it('offers Antigravity for workers and saves its agent and model together', asyn
   }
   await pick(w, 'pm-agent', 'agy')
   await expectSave('agy', 'gemini-4-neon-medium')
-  expect(modelField()).toBeNull()
-  expect(selectLabels(w, 'pm-worker-model')).toEqual(['Neon Medium', 'Hydrogen Medium'])
-  await pick(w, 'pm-worker-model', 'gemini-4-hydrogen-medium')
-  await expectSave('agy', 'gemini-4-hydrogen-medium')
+  const model = modelField()!
+  expect(model.value).toBe('gemini-4-neon-medium')
+  const exactModel = 'gemini-custom/Preview:medium'
+  model.value = 'gemini-custom'
+  model.dispatchEvent(new Event('input'))
+  model.value = exactModel
+  model.dispatchEvent(new Event('input'))
+  await nextTick()
+  expect(inSheet('pm-general')?.getAttribute('aria-busy')).toBe('false')
+  expect(calls).toHaveLength(0)
+  model.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+  await expectSave('agy', exactModel)
 
   w.unmount()
   mounted = null
   appConfig.value = { ...appConfig.value, kinds: ['claude', 'codex'] }
   w = await mountSuspended(ProjectsSettings, options)
   mounted = w
-  await vi.waitFor(() => expect(inSheet('pm-worker-model')?.textContent).toContain('Hydrogen Medium'))
+  await vi.waitFor(() => expect(modelField()?.value).toBe(exactModel))
   expect(selectLabels(w, 'pm-agent')).toContain('Antigravity') // still configured, no longer offered
   expect(selectValue(w, 'pm-agent')).toBe('agy')
-  expect(selectValue(w, 'pm-worker-model')).toBe('gemini-4-hydrogen-medium')
   expect(calls).toHaveLength(0)
 
   await pick(w, 'pm-agent', 'codex')
@@ -296,13 +303,12 @@ it('offers Antigravity for workers and saves its agent and model together', asyn
   expect(selectLabels(w, 'pm-agent')).not.toContain('Antigravity')
 })
 
-it('keeps an explicitly configured Antigravity model that is not offered by the picker', async () => {
+it('keeps an explicitly configured Antigravity model when another setting changes', async () => {
   state = { ...state, enabled: true, projects: [web()] }
   savedPrefs.set('WEB', { agent: 'agy', model: 'gemini-custom' })
   const w = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=general' })
   mounted = w
-  await vi.waitFor(() => expect(inSheet('pm-worker-model')?.textContent).toContain('gemini-custom'))
-  expect(selectValue(w, 'pm-worker-model')).toBe('gemini-custom')
+  await vi.waitFor(() => expect(document.body.querySelector<HTMLInputElement>('input[aria-label="Worker model"]')?.value).toBe('gemini-custom'))
   expect(calls).toHaveLength(0)
 
   inSheet('pm-delete-branch')!.click()

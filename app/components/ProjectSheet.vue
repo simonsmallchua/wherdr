@@ -246,7 +246,7 @@ const workerModel = computed({
   set: (v: string) => {
     if (v === form.model) return
     form.model = v
-    auto.change('worker', form.agent === 'agy')
+    auto.change('worker')
   },
 })
 function reviewerPicker(agentKey: 'reviewAgent' | 'reviewFallbackAgent', modelKey: 'reviewModel' | 'reviewFallbackModel', group: 'reviewer' | 'fallback') {
@@ -465,8 +465,7 @@ async function remove() {
               <span class="pm-col pm-agent">
                 <span class="field-label">{{ tl('Worker') }}<SavedMark :s="auto.state.worker" /></span>
                 <USelect v-model="agent" :items="workerItems" size="lg" class="w-full" :aria-label="tl('Worker agent')" data-testid="pm-agent" />
-                <USelect v-if="form.agent === 'agy'" v-model="workerModel" :items="agyModelItems" size="lg" class="w-full" :placeholder="tl('default model')" :aria-label="tl('Worker model')" data-testid="pm-worker-model" />
-                <UInput v-else v-model="workerModel" size="lg" class="w-full mono" :placeholder="tl('default model')" :aria-label="tl('Worker model')" maxlength="80" />
+                <UInput v-model="workerModel" size="lg" class="w-full mono" :placeholder="tl('default model')" :aria-label="tl('Worker model')" maxlength="80" />
                 <small v-if="auto.errors.worker" class="form-error pm-field-error" role="alert">{{ t(auto.errors.worker) }}</small>
               </span>
               <span class="pm-col pm-agent">

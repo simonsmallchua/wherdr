@@ -259,8 +259,11 @@ its message under the field and keeps what you typed.
 - **Agents**: the worker and the reviewer its tasks start with, each with an
   optional model (empty: the agent's default), and the reviewer's optional
   **Fallback** (see [Reviewer fallback](#reviewer-fallback)).
-  To use Antigravity, choose **Antigravity** in the project's **General** tab
-  under **Worker**, **Reviewer**, or **Fallback**, then pick **Neon Medium**
+  For an Antigravity worker, choose **Antigravity** under **General › Worker**
+  and type the exact model ID listed by `agy models` on the selected worker host.
+  The default is **Neon Medium** (`gemini-4-neon-medium`); **Hydrogen Medium**
+  (`gemini-4-hydrogen-medium`) is another example.
+  For **Reviewer** or **Fallback**, choose **Antigravity** and pick **Neon Medium**
   or **Hydrogen Medium**. See
   [Worker and reviewer agents](#worker-and-reviewer-agents) for host requirements.
 - **Worktree setup**: what wherdr prepares in a new task's worktree before its
@@ -510,8 +513,7 @@ its task waits for you like for any prompt.
 Antigravity is not a choice for project coordinators or Alfred. In the
 workflow's `prefs`, set `agent`, `reviewAgent`, or `reviewFallbackAgent`
 to `"agy"` and the corresponding `model`, `reviewModel`, or
-`reviewFallbackModel` to the exact CLI ID: `"gemini-4-neon-medium"` for
-**Neon Medium** or `"gemini-4-hydrogen-medium"` for **Hydrogen Medium**.
+`reviewFallbackModel` to the exact CLI ID listed by `agy models` on that host.
 The task's host must already have the native `agy` CLI installed and
 signed in. wherdr does not install it, manage its account, or silently switch
 to a different agent or model when the selected one cannot start.
