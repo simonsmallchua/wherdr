@@ -315,7 +315,14 @@ it('keeps an explicitly configured Antigravity model when another setting change
   await vi.waitFor(() => expect(calls.map(c => c.body)).toEqual([{ key: 'WEB', deleteBranch: false }]))
 })
 
-it('saves Antigravity reviewer and fallback agent/model pairs without carrying over a foreign model', async () => {
+const reviewModelInput = (id: 'pm-review-model' | 'pm-fallback-model') =>
+  document.body.querySelector<HTMLInputElement>(`input[data-testid="${id}"], [data-testid="${id}"] input`)
+const typeModel = (input: HTMLInputElement, value: string) => {
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+it('debounces exact Antigravity reviewer and fallback model IDs and clears them when the program changes', async () => {
   state = { ...state, enabled: true, projects: [web()] }
   appConfig.value = { ...appConfig.value, machines: undefined, kinds: ['claude', 'codex', 'agy'] }
   hiddenAgents.value = []
@@ -327,7 +334,7 @@ it('saves Antigravity reviewer and fallback agent/model pairs without carrying o
 
   const expectSave = async (change: Partial<Prefs>) => {
     prefs = { ...prefs, ...change }
-    await vi.waitFor(() => expect(calls.map(c => c.body)).toEqual([{ key: 'WEB', prefs }]))
+    await vi.waitFor(() => expect(calls.map(c => c.body)).toEqual([{ key: 'WEB', prefs }]), { timeout: 2000 })
     await vi.waitFor(() => expect(inSheet('pm-general')?.getAttribute('aria-busy')).toBe('false'))
     calls.length = 0
   }
@@ -336,28 +343,39 @@ it('saves Antigravity reviewer and fallback agent/model pairs without carrying o
 
   await pick(w, 'pm-review-agent', 'agy')
   await expectSave({ reviewAgent: 'agy', reviewModel: 'gemini-4-neon-medium' })
-  expect(inSheet('pm-review-model')?.getAttribute('aria-label')).toBe('Reviewer model')
-  expect(inSheet('pm-review-model')?.textContent).toContain('Neon Medium')
-  expect(selectLabels(w, 'pm-review-model')).toEqual(['Neon Medium', 'Hydrogen Medium'])
-  await pick(w, 'pm-review-model', 'gemini-4-hydrogen-medium')
-  await expectSave({ reviewModel: 'gemini-4-hydrogen-medium' })
+  const reviewerInput = reviewModelInput('pm-review-model')!
+  expect(reviewerInput.getAttribute('aria-label')).toBe('Reviewer model')
+  expect(reviewerInput.value).toBe('gemini-4-neon-medium')
+  const reviewerModel = 'gemini-custom/Review:medium'
+  typeModel(reviewerInput, 'gemini-custom')
+  typeModel(reviewerInput, reviewerModel)
+  await nextTick()
+  expect(inSheet('pm-general')?.getAttribute('aria-busy')).toBe('false')
+  expect(calls).toHaveLength(0)
+  await expectSave({ reviewModel: reviewerModel })
+  expect(reviewerInput.value).toBe(reviewerModel)
 
   await pick(w, 'pm-fallback-agent', 'agy')
   await expectSave({ reviewFallbackAgent: 'agy', reviewFallbackModel: 'gemini-4-neon-medium' })
-  expect(inSheet('pm-fallback-model')?.getAttribute('aria-label')).toBe('Reviewer fallback model')
-  expect(inSheet('pm-fallback-model')?.textContent).toContain('Neon Medium')
-  expect(selectLabels(w, 'pm-fallback-model')).toEqual(['Neon Medium', 'Hydrogen Medium'])
-  await pick(w, 'pm-fallback-model', 'gemini-4-hydrogen-medium')
-  await expectSave({ reviewFallbackModel: 'gemini-4-hydrogen-medium' })
+  const fallbackInput = reviewModelInput('pm-fallback-model')!
+  expect(fallbackInput.getAttribute('aria-label')).toBe('Reviewer fallback model')
+  expect(fallbackInput.value).toBe('gemini-4-neon-medium')
+  const fallbackModel = 'gemini-custom/Fallback:high'
+  typeModel(fallbackInput, 'gemini-custom')
+  typeModel(fallbackInput, fallbackModel)
+  await nextTick()
+  expect(inSheet('pm-general')?.getAttribute('aria-busy')).toBe('false')
+  expect(calls).toHaveLength(0)
+  await expectSave({ reviewFallbackModel: fallbackModel })
+  expect(fallbackInput.value).toBe(fallbackModel)
 
   await pick(w, 'pm-fallback-agent', 'codex')
   expect(calls).toHaveLength(0)
-  const fallbackInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Reviewer fallback model"]')!
+  const codexFallbackInput = reviewModelInput('pm-fallback-model')!
   expect(inSheet('pm-general')?.textContent).toContain('Set a model for the reviewer fallback.')
-  expect(fallbackInput.value).toBe('')
-  fallbackInput.value = 'gpt-5'
-  fallbackInput.dispatchEvent(new Event('input', { bubbles: true }))
-  fallbackInput.dispatchEvent(new Event('focusout', { bubbles: true }))
+  expect(codexFallbackInput.value).toBe('')
+  typeModel(codexFallbackInput, 'gpt-5')
+  codexFallbackInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
   await expectSave({ reviewFallbackAgent: 'codex', reviewFallbackModel: 'gpt-5' })
 
   await pick(w, 'pm-fallback-agent', 'agy')
@@ -367,10 +385,10 @@ it('saves Antigravity reviewer and fallback agent/model pairs without carrying o
 
   await pick(w, 'pm-review-agent', 'codex')
   await expectSave({ reviewAgent: 'codex', reviewModel: '' })
-  expect(document.body.querySelector<HTMLInputElement>('input[aria-label="Reviewer model"]')?.value).toBe('')
+  expect(reviewModelInput('pm-review-model')?.value).toBe('')
 })
 
-it('keeps configured Antigravity review models and only defaults to a different model when needed', async () => {
+it('keeps configured Antigravity review models, defaults away from the worker model, and saves typed same', async () => {
   state = { ...state, enabled: true, projects: [web()] }
   appConfig.value = { ...appConfig.value, machines: undefined, kinds: ['claude', 'agy'] }
   hiddenAgents.value = []
@@ -378,19 +396,23 @@ it('keeps configured Antigravity review models and only defaults to a different 
   savedPrefs.set('WEB', { ...worker, reviewAgent: 'agy', reviewModel: 'gemini-4-hydrogen-medium', reviewFallbackAgent: 'claude', reviewFallbackModel: 'sonnet' })
   const w = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=general' })
   mounted = w
-  await vi.waitFor(() => expect(inSheet('pm-review-model')?.textContent).toContain('Hydrogen Medium'))
+  await vi.waitFor(() => expect(reviewModelInput('pm-review-model')?.value).toBe('gemini-4-hydrogen-medium'))
   expect(calls).toHaveLength(0)
 
   await pick(w, 'pm-fallback-agent', 'agy')
   const prefs = { ...worker, reviewAgent: 'agy', reviewModel: 'gemini-4-hydrogen-medium', reviewFallbackAgent: 'agy', reviewFallbackModel: 'gemini-4-hydrogen-medium' }
   await vi.waitFor(() => expect(calls.map(c => c.body)).toEqual([{ key: 'WEB', prefs }]))
   await vi.waitFor(() => expect(inSheet('pm-general')?.getAttribute('aria-busy')).toBe('false'))
-  expect(inSheet('pm-fallback-model')?.textContent).toContain('Hydrogen Medium')
-  expect(selectLabels(w, 'pm-fallback-model')).toEqual(['Neon Medium', 'Hydrogen Medium', 'Same as worker'])
+  expect(reviewModelInput('pm-fallback-model')?.value).toBe('gemini-4-hydrogen-medium')
 
-  await pick(w, 'pm-fallback-model', 'same')
-  await vi.waitFor(() => expect(calls.map(c => c.body)).toEqual([{ key: 'WEB', prefs }, { key: 'WEB', prefs: { ...prefs, reviewFallbackModel: 'same' } }]))
-  expect(inSheet('pm-fallback-model')?.textContent).toContain('Same as worker')
+  typeModel(reviewModelInput('pm-review-model')!, 'same')
+  typeModel(reviewModelInput('pm-fallback-model')!, 'same')
+  await vi.waitFor(() => expect(calls.map(c => c.body)).toEqual([
+    { key: 'WEB', prefs },
+    { key: 'WEB', prefs: { ...prefs, reviewModel: 'same', reviewFallbackModel: 'same' } },
+  ]), { timeout: 2000 })
+  expect(reviewModelInput('pm-review-model')?.value).toBe('same')
+  expect(reviewModelInput('pm-fallback-model')?.value).toBe('same')
 })
 
 it('a key saves only on blur, then stays in the field and the badge, and the shared coordinators are read again', async () => {

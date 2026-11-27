@@ -225,7 +225,6 @@ const reviewerItems = computed(() => {
 })
 // The fallback has no default: none, or the agent the user picks.
 const fallbackItems = computed(() => [{ label: tl('None'), value: NONE }, ...reviewerItems.value.slice(1)])
-const agyModelItems: { value: string, label: string }[] = AGY_MODELS.map(({ value, label }) => ({ value, label: tl(label) }))
 const isAgyModel = (v: string) => AGY_MODELS.some(m => m.value === v)
 const agent = computed({
   get: () => orNone(form.agent),
@@ -278,16 +277,13 @@ function reviewerPicker(agentKey: 'reviewAgent' | 'reviewFallbackAgent', modelKe
     set: (v: string) => {
       if (v === form[modelKey]) return
       form[modelKey] = v
-      auto.change(group, form[agentKey] === 'agy')
+      auto.change(group)
     },
   })
-  const modelItems = computed(() => form.agent === 'agy' || model.value === SAME_MODEL
-    ? [...agyModelItems, { value: SAME_MODEL, label: tl('Same as worker') }]
-    : agyModelItems)
-  return { agent, model, modelItems }
+  return { agent, model }
 }
-const { agent: reviewAgent, model: reviewModel, modelItems: reviewModelItems } = reviewerPicker('reviewAgent', 'reviewModel', 'reviewer')
-const { agent: fallbackAgent, model: fallbackModel, modelItems: fallbackModelItems } = reviewerPicker('reviewFallbackAgent', 'reviewFallbackModel', 'fallback')
+const { agent: reviewAgent, model: reviewModel } = reviewerPicker('reviewAgent', 'reviewModel', 'reviewer')
+const { agent: fallbackAgent, model: fallbackModel } = reviewerPicker('reviewFallbackAgent', 'reviewFallbackModel', 'fallback')
 // No working branch set: the branch its workflow opens PRs to, where tasks then start.
 const fromWorkflow = computed(() => (form.base ? undefined : Object.keys(workflow.value?.taskTypes ?? {}).map(k => workflowBase(workflow.value, k)).find(Boolean)))
 const base = computed({ get: () => orNone(form.base), set: (v: string) => { form.base = fromNone(String(v)) } })
@@ -471,15 +467,13 @@ async function remove() {
               <span class="pm-col pm-agent">
                 <span class="field-label">{{ tl('Reviewer') }}<SavedMark :s="auto.state.reviewer" /></span>
                 <USelect v-model="reviewAgent" :items="reviewerItems" size="lg" class="w-full" :aria-label="tl('Reviewer agent')" data-testid="pm-review-agent" />
-                <USelect v-if="form.reviewAgent === 'agy'" v-model="reviewModel" :items="reviewModelItems" size="lg" class="w-full" :placeholder="tl('Choose a model')" :aria-label="tl('Reviewer model')" data-testid="pm-review-model" />
-                <UInput v-else v-model="reviewModel" size="lg" class="w-full mono" :placeholder="tl('default model')" :aria-label="tl('Reviewer model')" maxlength="80" />
+                <UInput v-model="reviewModel" size="lg" class="w-full mono" :placeholder="tl(form.reviewAgent === 'agy' ? 'model, or same' : 'default model')" :aria-label="tl('Reviewer model')" maxlength="80" data-testid="pm-review-model" />
                 <small v-if="auto.errors.reviewer" class="form-error pm-field-error" role="alert">{{ t(auto.errors.reviewer) }}</small>
               </span>
               <span class="pm-col pm-agent">
                 <span class="field-label">{{ tl('Fallback') }}<SavedMark :s="auto.state.fallback" /></span>
                 <USelect v-model="fallbackAgent" :items="fallbackItems" size="lg" class="w-full" :aria-label="tl('Reviewer fallback agent')" data-testid="pm-fallback-agent" />
-                <USelect v-if="form.reviewFallbackAgent === 'agy'" v-model="fallbackModel" :items="fallbackModelItems" size="lg" class="w-full" :placeholder="tl('Choose a model')" :aria-label="tl('Reviewer fallback model')" data-testid="pm-fallback-model" />
-                <UInput v-else v-model="fallbackModel" size="lg" class="w-full mono" :placeholder="tl('model, or same')" :aria-label="tl('Reviewer fallback model')" maxlength="80" />
+                <UInput v-model="fallbackModel" size="lg" class="w-full mono" :placeholder="tl('model, or same')" :aria-label="tl('Reviewer fallback model')" maxlength="80" data-testid="pm-fallback-model" />
                 <small v-if="auto.errors.fallback" class="form-error pm-field-error" role="alert">{{ t(auto.errors.fallback) }}</small>
               </span>
             </div>

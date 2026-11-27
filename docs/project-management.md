@@ -259,12 +259,11 @@ its message under the field and keeps what you typed.
 - **Agents**: the worker and the reviewer its tasks start with, each with an
   optional model (empty: the agent's default), and the reviewer's optional
   **Fallback** (see [Reviewer fallback](#reviewer-fallback)).
-  For an Antigravity worker, choose **Antigravity** under **General › Worker**
-  and type the exact model ID listed by `agy models` on the selected worker host.
-  The default is **Neon Medium** (`gemini-4-neon-medium`); **Hydrogen Medium**
-  (`gemini-4-hydrogen-medium`) is another example.
-  For **Reviewer** or **Fallback**, choose **Antigravity** and pick **Neon Medium**
-  or **Hydrogen Medium**. See
+  Under **General › Worker**, **Reviewer**, or **Fallback**, choose
+  **Antigravity** and type the exact model ID listed by `agy models` on the
+  host that will run the agent. **Neon Medium** (`gemini-4-neon-medium`) is
+  the worker default; **Hydrogen Medium** (`gemini-4-hydrogen-medium`) is
+  another example. See
   [Worker and reviewer agents](#worker-and-reviewer-agents) for host requirements.
 - **Worktree setup**: what wherdr prepares in a new task's worktree before its
   worker first starts, so the worker does not rebuild it. Short help lines sit
