@@ -21,6 +21,7 @@ import { coreCall } from './core'
 import { createCodexDaemonHistory } from './codexDaemon'
 import { createCodexDaemonRpc } from './codexDaemonRpc'
 import { createCorePreviews } from './corePreview'
+import { createCoreMetadata } from './coreMetadata'
 import { agentNotificationTitle, pushSend } from './push'
 import { machineOfPane } from './machines'
 import { createCodexStatus, dirWritable } from './codexStatus'
@@ -48,6 +49,10 @@ const corePreviews = () => coreSubtitles ||= createCorePreviews({
   reply: p => coreTranscriptsOf().latestReply(p),
   read: async address => (await hcCall<{ text?: string }>('terminal.read', { terminal: address }, 4000)).text || '',
   viewed: isViewed,
+  wake: () => scheduleCorePoll(),
+})
+const coreMetadata = createCoreMetadata({
+  model: p => coreTranscriptsOf().sessionModel(p),
   wake: () => scheduleCorePoll(),
 })
 export const transcripts = {
@@ -196,6 +201,7 @@ export async function poll() {
   notifyScreenQuestions(coreStatus)
   void coreTranscriptsOf().observe(state.panes)
   corePreviews().apply(state.panes)
+  coreMetadata.apply(state.panes)
   // A task's question or permission gone from its agent leaves Tasks to review now (pmMechanic.ts).
   if (state.ok !== false) { const panes = state.panes; void import('./pmMechanic').then(m => m.clearGoneWaits(pmStore(), panes)).catch(() => {}) }
   const json = JSON.stringify(state)

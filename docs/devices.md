@@ -18,6 +18,11 @@
   15 %). On a phone, a split opens the tab's plan with the panes, which is a summary: no resizing
   there. Move of tabs is not available yet; renaming a tab named in herdr-app's layout stays in
   herdr-app.
+- **Session identity**: the header shows the harness role and actual model when they can be
+  attributed to that session. Unknown values are omitted; these are not task worker/reviewer
+  roles or configured defaults.
+  omp's harness role and OpenCode's model are currently unavailable: OpenCode's session
+  cannot be reliably matched to the pane.
 - **Composer under the terminal**: an agent's terminal keeps the message field below it.
   The sidebar can be resized, or collapsed to a narrow rail (search, new agent, settings and
   state counters) with the button next to Settings; the choice is kept on the device.
@@ -61,6 +66,8 @@
   and panes go and what stays open; if the structure changes while it is open and the close would
   now take more, the updated confirmation is shown again. Long names ellipsize; multiple panes
   show their position, never 1/1.
+  When available, the second line also shows the session's agent role and actual model; it may
+  truncate on a narrow screen, and the identity sheet shows the full values.
   Options keeps the conversation, the agent and its tools: Terminal/Conversation, search,
   notifications, browse files, keep after restart, take control, reconnect and settings.
 - **Terminal function keys** start closed. The square chevron button above Send shows or hides

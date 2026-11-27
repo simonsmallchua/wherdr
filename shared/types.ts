@@ -149,6 +149,8 @@ export interface Pane {
   role?: string
   // A task agent's wait (its wherdr.report label or a permission prompt): its task's wait clears as soon as it goes (pmMechanic.ts clearGoneWaits).
   wait?: 'question' | 'permission' | 'auth'
+  // The harness's own current agent role, not the task's worker/reviewer role.
+  agentRole?: string
   // Agent name shown by Herdr (`display_agent`), if it says more than the agent kind.
   displayAgent?: string
   // Pane without an agent: foreground command ("pnpm dev"), missing at the shell prompt.

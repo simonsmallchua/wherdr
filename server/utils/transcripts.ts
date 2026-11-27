@@ -2558,7 +2558,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   const MODEL_WINDOW = 512 * 1024
   const MODEL_MAX_BYTES = 16 * 1024 * 1024
   const modelCache = new Map<string, { file: string, size: number, raw: ModelInfo | null, info: ModelInfo | null, stamp?: number }>()
-  async function model(pane: TranscriptPane): Promise<ModelInfo | null> {
+  async function model(pane: TranscriptPane, exact = false): Promise<ModelInfo | null> {
     if (pane.agent === 'devin') {
       const loc = await locate(pane)
       return loc ? devin.model({ ...pane, agentSession: loc.session }) : null
@@ -2573,6 +2573,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     }
     if (!pane.agent || !['claude', 'codex', 'omp', 'cmd'].includes(pane.agent)) return null
     const loc = await locate(pane)
+    if (exact && loc?.guessed) return null
     if (!loc) return null
     const kind = transcriptKind(loc.file) || pane.agent
     const c = modelCache.get(pane.id)
@@ -2726,8 +2727,11 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     askCache.delete(paneId)
     claudeAskCache.delete(paneId)
   }
+  // State metadata must never attribute a cwd/birth-time guess to a pane.
+  const sessionModel = (pane: TranscriptPane) => model(pane, true)
 
-  return { chat, preview, latestReply, image, forget, locate, model, jobs, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions, current, live }
+
+  return { chat, preview, latestReply, image, forget, locate, model, sessionModel, jobs, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions, current, live }
 }
 
 export type Transcripts = ReturnType<typeof createTranscripts>
