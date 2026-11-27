@@ -80,7 +80,7 @@ export async function syncWaits(deps: PmLaunchDeps) {
     const term = terminals.find(x => x.address === run.terminal)
     if (!term || term.state === 'finished' || trusted.has(run.id)) continue
     const agy = run.program === 'agy'
-    if (agy ? run.role !== 'worker' || term.status?.state !== 'blocked' : term.status?.state) continue
+    if (agy ? (run.role !== 'worker' && run.role !== 'reviewer') || term.status?.state !== 'blocked' : term.status?.state) continue
     const screen = String((await deps.call<{ text?: string }>('terminal.read', { terminal: run.terminal, lines: agy ? 0 : 30 }, 3000).catch(() => null))?.text || '')
     const keys = agy ? agyTrustKeys(screen, run.worktree) : trustKeys(screen, run.worktree)
     if (!keys) continue

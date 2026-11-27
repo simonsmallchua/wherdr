@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AGY_WORKER_MODELS, validateTaskInput, validateTemplate, type Template } from '../shared/pm/workflow'
+import { AGY_MODELS, validateTaskInput, validateTemplate, type Template } from '../shared/pm/workflow'
 import { reviewerPlan, workerPlan, type Task } from '../shared/pm/run'
 import { combineGuards, mayMerge } from '../shared/pm/guards'
 
@@ -99,27 +99,32 @@ describe('validateTemplate', () => {
   })
 })
 
-describe('Antigravity worker prefs', () => {
-  it.each(AGY_WORKER_MODELS)('pins $label from a workflow or task without expanding it to an alias', ({ value: model }) => {
+describe('Antigravity workflow prefs', () => {
+  const task = (prefs?: Task['prefs']) => ({ type: 'simple', prefs }) as Task
+
+  it.each(AGY_MODELS)('pins $label for a worker from a workflow or task without expanding it to an alias', ({ value: model }) => {
     const prefs = { agent: 'agy', model }
     const t = { ...template(), prefs }
     expect(validateTemplate(t)).toEqual([])
     expect(validateTaskInput({ type: 'simple', prefs })).toEqual([])
-    expect(workerPlan(t, { type: 'simple' } as Task)).toEqual({ program: 'agy', model })
-    expect(workerPlan(template(), { type: 'simple', prefs } as Task)).toEqual({ program: 'agy', model })
-    expect(workerPlan(t, { type: 'simple', prefs: { model: 'configured-custom-id' } } as Task)).toEqual({ program: 'agy', model: 'configured-custom-id' })
+    expect(workerPlan(t, task())).toEqual({ program: 'agy', model })
+    expect(workerPlan(template(), task(prefs))).toEqual({ program: 'agy', model })
+    expect(workerPlan(t, task({ model: 'configured-custom-id' }))).toEqual({ program: 'agy', model: 'configured-custom-id' })
   })
 
-  it('rejects explicit, inherited and fallback agy reviewers, but allows another reviewer for agy work', () => {
-    const model = AGY_WORKER_MODELS[0].value
-    const t = { ...template(), prefs: { agent: 'agy', model, reviewModel: 'same' } }
-    const forReview = (prefs?: Task['prefs']) => ({ type: 'simple', prefs }) as Task
-    const refusal = { reason: 'The engine cannot start "agy": claude, codex or omp' }
-    expect(reviewerPlan(t, forReview())).toEqual(refusal)
-    expect(reviewerPlan(t, forReview({ reviewAgent: 'agy', reviewModel: AGY_WORKER_MODELS[1].value }))).toEqual(refusal)
-    const other = { reviewAgent: 'claude', reviewModel: 'opus' }
-    expect(reviewerPlan(t, forReview(other))).toEqual({ program: 'claude', model: 'opus' })
-    expect(reviewerPlan(t, forReview({ ...other, reviewFallbackAgent: 'agy', reviewFallbackModel: model }), 'Claude out of quota')).toEqual(refusal)
+  it.each(AGY_MODELS)('pins $label for an explicit Antigravity reviewer', ({ value: model }) => {
+    const t = { ...template(), prefs: { agent: 'claude', model: 'sonnet', reviewAgent: 'agy', reviewModel: model } }
+    expect(reviewerPlan(t, task())).toEqual({ program: 'agy', model })
+    expect(reviewerPlan(t, task({ reviewModel: 'same' }))).toEqual({ reason: 'reviewModel "same" needs the worker\'s agent (claude)' })
+  })
+
+  it('inherits Antigravity from the worker without changing the same-model rule', () => {
+    const [neon, hydrogen] = AGY_MODELS
+    const t = { ...template(), prefs: { agent: 'agy', model: neon.value, reviewModel: 'same' } }
+    expect(reviewerPlan(t, task())).toEqual({ program: 'agy', model: neon.value })
+    expect(reviewerPlan(t, task({ reviewModel: hydrogen.value }))).toEqual({ program: 'agy', model: hydrogen.value })
+    expect(reviewerPlan(t, task({ reviewModel: neon.value }))).toEqual({ reason: `The reviewer must use another model than the worker (${neon.value}), or set reviewModel to "same"` })
+    expect(reviewerPlan(t, task({ reviewAgent: 'claude', reviewModel: 'opus' }))).toEqual({ program: 'claude', model: 'opus' })
   })
 })
 

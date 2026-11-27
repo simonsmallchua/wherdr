@@ -79,10 +79,13 @@ export interface Guards {
 export interface Prefs { agent?: string, model?: string, reviewAgent?: string, reviewModel?: string, reviewFallbackAgent?: string, reviewFallbackModel?: string, browser?: string }
 export const PREF_KEYS = ['agent', 'model', 'reviewAgent', 'reviewModel', 'reviewFallbackAgent', 'reviewFallbackModel', 'browser'] as const
 
-// Programs the engine can start as reviewers, and as workers.
-export const PROGRAMS = ['claude', 'codex', 'omp'] as const
-export const WORKER_PROGRAMS = [...PROGRAMS, 'agy'] as const
-export const AGY_WORKER_MODELS = [
+// Programs the engine can start as workers or reviewers.
+export const PROGRAMS = ['claude', 'codex', 'omp', 'agy'] as const
+const PROGRAM_LIST = `${PROGRAMS.slice(0, -1).join(', ')} or ${PROGRAMS.at(-1)}`
+export const programStartError = (program: string) => (PROGRAMS as readonly string[]).includes(program)
+  ? undefined : `The engine cannot start "${program}": ${PROGRAM_LIST}`
+
+export const AGY_MODELS = [
   { value: 'gemini-4-neon-medium', label: 'Neon Medium' },
   { value: 'gemini-4-hydrogen-medium', label: 'Hydrogen Medium' },
 ] as const
@@ -98,7 +101,8 @@ export const validModel = (program: string | undefined, model: string) => MODEL_
 // worker's, or "same" with the worker's agent. Returns the reason it cannot run.
 export function reviewerCheck(worker: { program: string, model: string }, program: string, asked: string, field: 'reviewModel' | 'reviewFallbackModel'): { program: string, model: string } | { reason: string } {
   const same = asked === SAME_MODEL, model = same ? worker.model : asked
-  if (!(PROGRAMS as readonly string[]).includes(program)) return { reason: `The engine cannot start "${program}": claude, codex or omp` }
+  const reason = programStartError(program)
+  if (reason) return { reason }
   if (same && program !== worker.program) return { reason: `${field} "${SAME_MODEL}" needs the worker's agent (${worker.program})` }
   if (!validModel(program, model)) return { reason: model ? `Invalid review model "${model}"` : `No review model set: add prefs.${field} to the template` }
   if (!same && model === worker.model) return { reason: `The reviewer must use another model than the worker (${model}), or set ${field} to "${SAME_MODEL}"` }

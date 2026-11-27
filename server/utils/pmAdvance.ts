@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { DONE_CMD, READ_SEP, appendLine, dueText, parseRead, reviewFile, runFiles, runsNow, signalEvent, signalKept } from '../../shared/pm/advance'
 import { onEvent, type PlannedStep } from '../../shared/pm/steps'
 import { followedBranch } from '../../shared/pm/branchName'
-import { LABEL, agentEnv, agentLine, duplicateAgents, prefOf, programName, quotaOut, reviewerPlan, runLabels, taskPlan, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
+import { LABEL, agentEnv, duplicateAgents, prefOf, programName, quotaOut, reviewerPlan, runLabels, taskPlan, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { accountOut } from '../../shared/pm/pace'
 import { codexError } from '../../shared/codexError'
 import { codexLimitReset } from './quotas'
@@ -16,8 +16,8 @@ import type { Quotas } from '../../shared/types'
 import { reviewAccount, reviewCap, reviewTurn, reviewerOut, runningReviews } from '../../shared/pm/reviewQueue'
 import { policyIn, readPolicies } from './pacingPolicies'
 import { showIds } from '../../shared/pm/projectKey'
-import { PATH_SETUP, launchFailure } from './coreCreate'
-import { WRITE_SCRIPT, contextFolders, exec, linkSkills, oneStart, prepareTmp, runOn, unconfirmed, workspaceFiles, type PmLaunchDeps } from './pmLaunch'
+import { launchFailure } from './coreCreate'
+import { WRITE_SCRIPT, contextFolders, exec, linkSkills, oneStart, prepareTmp, runOn, taskAgentLine, unconfirmed, workspaceFiles, type PmLaunchDeps } from './pmLaunch'
 import { contextSection } from '../../shared/pm/context'
 import { HerdrError } from './herdr'
 import { startAction } from './pmBoard'
@@ -344,7 +344,7 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: strin
   try {
     address = (await deps.call<{ address: string }>('terminal.run', {
       cwd: worker.worktree, ...(on ? { on } : {}), no_parent: true, wait: false, env: agentEnv(worker.worktree),
-      labels: runLabels(await store.install(), run), line: `${PATH_SETUP}; ${agentLine(plan.program, plan.model, files.review, undefined, said, ctx.folders.map(f => f.dir))}`,
+      labels: runLabels(await store.install(), run), line: taskAgentLine(run, said ? { then: said } : undefined),
     }, 30000)).address
   } catch (e) {
     // Unconfirmed: it may run anyway; the watchdog finds it by its labels, or ends the run (staleStarts).
@@ -354,7 +354,7 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: strin
   }
   run = { ...run, terminal: address, state: 'running', startedAt: Date.now() }
   await store.saveRun(run)
-  const failed = await launchFailure(deps, address, deps.launchWatchMs ?? 5000)
+  const failed = await launchFailure(deps, address, deps.launchWatchMs ?? 5000, run.program === 'agy')
   if (!failed) return
   await store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
   await waitFor(deps, task.id, `The reviewer (${plan.program}) stopped right after starting (exit code ${failed.code}). Last output:\n${failed.lines || '(none)'}`)

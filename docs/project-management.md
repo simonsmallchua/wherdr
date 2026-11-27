@@ -259,8 +259,9 @@ its message under the field and keeps what you typed.
 - **Agents**: the worker and the reviewer its tasks start with, each with an
   optional model (empty: the agent's default), and the reviewer's optional
   **Fallback** (see [Reviewer fallback](#reviewer-fallback)).
-  For an Antigravity worker, choose **Antigravity** under **General › Worker**
-  and pick **Neon Medium** or **Hydrogen Medium**. See
+  To use Antigravity, choose **Antigravity** in the project's **General** tab
+  under **Worker**, **Reviewer**, or **Fallback**, then pick **Neon Medium**
+  or **Hydrogen Medium**. See
   [Worker and reviewer agents](#worker-and-reviewer-agents) for host requirements.
 - **Worktree setup**: what wherdr prepares in a new task's worktree before its
   worker first starts, so the worker does not rebuild it. Short help lines sit
@@ -494,8 +495,8 @@ answered says *Replaced*.
 
 #### Worker and reviewer agents
 
-Workers and reviewers (including reviewer fallbacks) can use `claude`, `codex`
-or `omp`. The engine starts the program with a pinned model and a first message
+Workers, reviewers and reviewer fallbacks can use `claude`, `codex`, `omp`
+or `agy` (Antigravity). The engine starts the program with a pinned model and a first message
 (`exec omp --model <model> '<message>'`; an omp model may be a fuzzy name or
 `provider/model`). An omp task's conversation is not taken up again after a
 restart (it starts a new agent with a handover note, as
@@ -506,12 +507,14 @@ fallback is never started because of an omp reviewer's quota. An omp agent on a
 login prompt opens no login incident (wherdr knows no credentials file for omp):
 its task waits for you like for any prompt.
 
-Antigravity is available for workers only, not for reviewers, reviewer
-fallbacks, coordinators or Alfred. In the workflow's `prefs`, set `agent` to
-`"agy"` and `model` to the exact CLI ID: `"gemini-4-neon-medium"` for
+Antigravity is not a choice for project coordinators or Alfred. In the
+workflow's `prefs`, set `agent`, `reviewAgent`, or `reviewFallbackAgent`
+to `"agy"` and the corresponding `model`, `reviewModel`, or
+`reviewFallbackModel` to the exact CLI ID: `"gemini-4-neon-medium"` for
 **Neon Medium** or `"gemini-4-hydrogen-medium"` for **Hydrogen Medium**.
-The selected worker host must already have the native `agy` CLI installed
-and signed in. wherdr does not install it or manage its account.
+The task's host must already have the native `agy` CLI installed and
+signed in. wherdr does not install it, manage its account, or silently switch
+to a different agent or model when the selected one cannot start.
 
 An Antigravity worker starts a fresh session rather than resuming its old
 conversation. When replacing a worker, the engine passes its normal handover
@@ -524,11 +527,8 @@ The workflow's `prefs` (template, task type or task, the nearest wins) say
 which agents a task uses: `agent` and `model` for the worker, `reviewAgent`
 and `reviewModel` for the reviewer (another model than the worker's, or
 `"same"`: a fresh session of the worker's model, with the worker's agent).
-`"same"` cannot select Antigravity as the reviewer; choose a supported review
-agent and model for an Antigravity worker.
 `reviewFallbackAgent` and `reviewFallbackModel`, always set together, name the
-reviewer to start instead when the review agent's account is out of quota on
-the task's machine. Any pair works, and nothing is picked for you:
+reviewer to start instead on the limits below. Nothing is picked for you:
 
 ```json
 { "agent": "claude", "model": "claude-opus-5-5",
@@ -536,10 +536,11 @@ the task's machine. Any pair works, and nothing is picked for you:
   "reviewFallbackAgent": "claude", "reviewFallbackModel": "same" }
 ```
 
-or a Claude reviewer with a Codex fallback:
-`"reviewModel": "claude-sonnet-5-5", "reviewFallbackAgent": "codex", "reviewFallbackModel": "gpt-6.1-sol"`.
-The fallback follows the reviewer's rules; saving refuses one that breaks them,
-or one of the two prefs without the other.
+or a Codex reviewer with an Antigravity fallback:
+`"reviewFallbackAgent": "agy", "reviewFallbackModel": "gemini-4-neon-medium"`.
+The fallback follows the reviewer's model rules, including `"same"`, which
+requires the worker's agent. Saving refuses an invalid combination or one of
+the two fallback prefs without the other.
 
 A task that drives the omp browser relay (the user's own Chrome) sets
 `"browser": "relay"` the same way. Before it starts, the machine check also
@@ -547,20 +548,27 @@ verifies that the relay's native host is registered in Chrome (any channel), Chr
 (an omp update can unregister it), the start is refused as a machine problem,
 "browser relay: …", not asked as a question to the agent.
 
-Before it starts a reviewer, wherdr reads the review agent's account (the
-reading of the home screen and pacing): at its limit and not yet reset, its
-5-hour window at 90 % or more, or held by its [pace](quotas.md#pace), the
-fallback reviews instead. A reviewer that hits its limit during a review (an
-*account limit* [incident](#why-agents-are-gone)) is replaced at once by the
-fallback, which reviews from the start. So is a Codex reviewer that stays open
-on its *You've hit your usage limit* message, even when the quota reading shows
-no numbers: its account counts as out until the reset time the message gives,
-and the reviews waiting on it, or a new round, go to the fallback until then. Each switch is in the task's log
+Before starting a review or a new round, wherdr checks why the primary reviewer
+cannot take it, in this order: a detected Codex usage-limit screen whose reset
+has not passed, an account limit in the quota reading that has not yet reset,
+the current 5-hour window at 90% or more, then a [pace](quotas.md#pace) hold.
+The configured fallback reviews instead.
+
+During a review, an *account limit* [incident](#why-agents-are-gone) or a
+Codex reviewer idle on its *You've hit your usage limit* screen triggers a
+handover at once. The fallback reviews from the start. The Codex screen
+counts even when the quota reading has no numbers: the account is out until
+the reset time on the screen (or for one hour if no time is shown).
+
+These switches are not a general response to an unavailable reviewer or a
+missing CLI. wherdr does not observe Antigravity account quota, so a primary
+Antigravity reviewer does not trigger quota-based fallback.
+
+Each switch is in the task's log
 (*review: Codex out of quota until 14:52, reviewed by claude claude-opus-5-5*)
 and on the review step of the task sheet's Plan. The next review uses the
-review agent again once its quota is back. Leave both out (as in the example
-templates) for no fallback: nothing changes, the review waits for the review
-agent.
+primary reviewer again once it can take reviews. Leave both prefs out
+(as in the example templates) for no fallback.
 
 #### Review queue and re-reviews
 

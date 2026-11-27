@@ -3,7 +3,7 @@ import { company, github } from '../shared/pm/examples'
 import { reviewSwitch, reviewerPlan, type Task } from '../shared/pm/run'
 import { initialState, onEvent, planSteps, type Effect, type StepEvent, type StepState } from '../shared/pm/steps'
 import { advise, blocking, parseFindings, weight, type Finding, type Round } from '../shared/pm/verdict'
-import { validateTemplate, type Template } from '../shared/pm/workflow'
+import { AGY_MODELS, validateTemplate, type Template } from '../shared/pm/workflow'
 import { accountOut } from '../shared/pm/pace'
 
 const f = (id: string, severity: Finding['severity'], more: Partial<Finding> = {}): Finding => ({ id, severity, title: `${id} title`, proof: `${id} proof`, ...more })
@@ -172,7 +172,7 @@ describe('reviewer plan', () => {
   })
   it('omp works and reviews; a reviewer of an unknown engine is refused', () => {
     expect(reviewerPlan(company, task({ reviewAgent: 'omp', reviewModel: 'openai/gpt-5.5' }))).toEqual({ program: 'omp', model: 'openai/gpt-5.5' })
-    expect(reviewerPlan(company, task({ reviewAgent: 'pi', reviewModel: 'x' }))).toEqual({ reason: 'The engine cannot start "pi": claude, codex or omp' })
+    expect(reviewerPlan(company, task({ reviewAgent: 'pi', reviewModel: 'x' }))).toEqual({ reason: 'The engine cannot start "pi": claude, codex, omp or agy' })
     const omp = { ...company, prefs: { agent: 'omp', model: 'sonnet', reviewModel: 'same' } }
     expect(reviewerPlan(omp, task())).toEqual({ program: 'omp', model: 'sonnet' })
     // omp has no quota reading: the fallback is not asked for it, and its name reads plainly if it ever is.
@@ -189,6 +189,19 @@ describe('reviewer plan', () => {
     const claudeFirst = task({ reviewFallbackAgent: 'codex', reviewFallbackModel: 'gpt-6.1-sol' })
     expect(reviewerPlan(company, claudeFirst, 'Claude out of quota until 09:10')).toEqual({ program: 'codex', model: 'gpt-6.1-sol', switched: 'Claude out of quota until 09:10' })
   })
+  it('selects an Antigravity fallback only when needed, taking each pref from the nearest level', () => {
+    const [neon, hydrogen] = AGY_MODELS
+    const t: Template = {
+      ...company,
+      prefs: { ...company.prefs, reviewAgent: 'codex', reviewModel: 'gpt-6.1-sol', reviewFallbackAgent: 'claude', reviewFallbackModel: 'opus' },
+      taskTypes: { feature: { ...company.taskTypes.feature!, prefs: { reviewFallbackAgent: 'agy', reviewFallbackModel: neon.value } } },
+    }
+    expect(reviewerPlan(t, task())).toEqual({ program: 'codex', model: 'gpt-6.1-sol' })
+    expect(reviewerPlan(t, task(), out)).toEqual({ program: 'agy', model: neon.value, switched: out })
+    expect(reviewerPlan(t, task({ reviewFallbackModel: hydrogen.value }), out)).toEqual({ program: 'agy', model: hydrogen.value, switched: out })
+    expect(reviewerPlan(t, task({ reviewFallbackAgent: 'omp' }), out)).toEqual({ program: 'omp', model: neon.value, switched: out })
+    expect(reviewerPlan(t, task({ reviewModel: 'same' }), out)).toEqual({ reason: 'reviewModel "same" needs the worker\'s agent (claude)' })
+  })
   it('reads the review agent\'s account on the machine: limit reached, or an expired reading that does not count', () => {
     const now = new Date(2026, 10, 10, 13, 0).getTime(), resetsAt = new Date(2026, 10, 10, 14, 52).getTime()
     const q = (at: number) => ({ claude: null, codex: { at, five: null, week: null, limited: { resetsAt } } })
@@ -198,7 +211,10 @@ describe('reviewer plan', () => {
   })
   it('no fallback set: the review agent, as before; an invalid one says why', () => {
     expect(reviewerPlan(company, task({ reviewAgent: 'codex', reviewModel: 'gpt-6.1-sol' }), out)).toEqual({ program: 'codex', model: 'gpt-6.1-sol' })
-    expect(reviewerPlan(company, task({ reviewFallbackAgent: 'claude' }), out)).toEqual({ reason: 'reviewFallbackAgent and reviewFallbackModel go together' })
+    const agentOnly = task({ reviewFallbackAgent: 'agy' })
+    expect(reviewerPlan(company, agentOnly)).toEqual({ program: 'claude', model: 'opus' })
+    expect(reviewerPlan(company, agentOnly, out)).toEqual({ reason: 'reviewFallbackAgent and reviewFallbackModel go together' })
+    expect(reviewerPlan(company, task({ reviewFallbackModel: AGY_MODELS[0].value }), out)).toEqual({ reason: 'reviewFallbackAgent and reviewFallbackModel go together' })
     expect(reviewerPlan(company, task({ reviewFallbackAgent: 'claude', reviewFallbackModel: 'sonnet' }), out)).toEqual({ reason: 'The reviewer must use another model than the worker (sonnet), or set reviewFallbackModel to "same"' })
   })
   it('the task sheet shows the last start when the fallback took it', () => {
@@ -210,8 +226,11 @@ describe('reviewer plan', () => {
     const errors = (prefs: Template['prefs']) => validateTemplate({ ...company, prefs: { ...company.prefs, ...prefs } })
     expect(errors({ reviewFallbackAgent: 'claude', reviewFallbackModel: 'same' })).toEqual([])
     expect(errors({ reviewFallbackAgent: 'codex', reviewFallbackModel: 'gpt-6.1-sol' })).toEqual([])
+    expect(errors({ reviewFallbackAgent: 'agy', reviewFallbackModel: AGY_MODELS[0].value })).toEqual([])
+    expect(errors({ agent: 'agy', model: AGY_MODELS[1].value, reviewFallbackAgent: 'agy', reviewFallbackModel: 'same' })).toEqual([])
+    expect(errors({ reviewFallbackAgent: 'agy' })).toContainEqual({ path: 'prefs.reviewFallbackAgent', message: 'reviewFallbackAgent and reviewFallbackModel go together' })
     expect(errors({ reviewFallbackModel: 'opus' })).toContainEqual({ path: 'prefs.reviewFallbackModel', message: 'reviewFallbackAgent and reviewFallbackModel go together' })
     expect(errors({ reviewFallbackAgent: 'codex', reviewFallbackModel: 'same' })).toContainEqual({ path: 'prefs.reviewFallbackModel', message: 'reviewFallbackModel "same" needs the worker\'s agent (claude) (task type feature)' })
-    expect(errors({ reviewFallbackAgent: 'gemini', reviewFallbackModel: 'pro' })).toContainEqual(expect.objectContaining({ path: 'prefs.reviewFallbackAgent' }))
+    expect(errors({ reviewFallbackAgent: 'gemini', reviewFallbackModel: 'pro' })).toContainEqual({ path: 'prefs.reviewFallbackAgent', message: 'The engine cannot start "gemini": claude, codex, omp or agy (task type feature)' })
   })
 })

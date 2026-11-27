@@ -304,7 +304,7 @@ describe('what a task waits for', () => {
     } finally { await fs.rm(dir, { recursive: true, force: true }) }
   })
 
-  it.each(['claude', 'agy'])('syncWaits answers the %s trust dialog of the task\'s own worktree once, and no other dialog', async (program) => {
+  it.each([['claude', 'worker'], ['agy', 'worker'], ['agy', 'reviewer']] as const)('syncWaits answers the %s %s trust dialog of the task\'s own worktree once, and no other dialog', async (program, role) => {
     const fs = await import('node:fs/promises'), os = await import('node:os'), path = await import('node:path')
     const { createPmStore } = await import('../server/utils/pmStore')
     const { syncWaits } = await import('../server/utils/pmMechanic')
@@ -320,18 +320,17 @@ describe('what a task waits for', () => {
         ? `Accessing workspace:\n\n${folder}\n\nDo you trust the contents of this project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n  ${footer}\n                 accept-edits · Gemini 4 Neon · medium`
         : `Accessing workspace:\n ${folder}\n ❯ No, exit\n   Yes, I trust this folder`)
       const cases = [
-        { terminal: 'h/t4', role: 'worker', status: agy ? 'blocked' : undefined, text: menu(worktree) },
-        { terminal: 'h/t5', role: 'worker', status: agy ? 'blocked' : undefined, text: menu(`${worktree}-other`) },
+        { terminal: 'h/t4', status: agy ? 'blocked' : undefined, text: menu(worktree) },
+        { terminal: 'h/t5', status: agy ? 'blocked' : undefined, text: menu(`${worktree}-other`) },
         ...(agy ? [
-          { terminal: 'h/t6', role: 'worker', status: 'blocked', text: menu(worktree, 'Enter to confirm running the command') },
-          { terminal: 'h/t7', role: 'worker', status: undefined, text: menu(worktree) },
-          { terminal: 'h/t8', role: 'reviewer', status: 'blocked', text: menu(worktree) },
-          { terminal: 'h/t9', role: 'worker', status: 'blocked', text: `${menu(worktree)}\nApprove running this command?` },
+          { terminal: 'h/t6', status: 'blocked', text: menu(worktree, 'Enter to confirm running the command') },
+          { terminal: 'h/t7', status: undefined, text: menu(worktree) },
+          { terminal: 'h/t9', status: 'blocked', text: `${menu(worktree)}\nApprove running this command?` },
         ] as const : []),
       ] as const
-      for (const { terminal, role } of cases)
-        await store.saveRun({ id: `${program}-${terminal.split('/')[1]}`, task: t.id, role, program, model: agy ? 'gemini-4-neon-medium' : 'opus', machine: '', worktree, branch: 'b', instructions: '', terminal, attempt: 1, state: 'running', startedAt: Date.now() })
-      await store.saveTask({ ...t, state: 'working', run: `${program}-t4` })
+      for (const { terminal } of cases)
+        await store.saveRun({ id: `${program}-${role}-${terminal.split('/')[1]}`, task: t.id, role, program, model: agy ? 'gemini-4-neon-medium' : 'opus', machine: '', worktree, branch: 'b', instructions: '', terminal, attempt: 1, state: 'running', startedAt: Date.now() })
+      await store.saveTask({ ...t, state: 'working', run: `${program}-${role}-t4` })
       const keys: unknown[] = []
       const call = async (method: string, p: { terminal: string, lines?: number, keys?: string[] }) => {
         if (method === 'terminal.list') return { terminals: cases.map(c => ({ address: c.terminal, status: { state: c.terminal === 'h/t4' && keys.length ? 'working' : c.status } })) }
@@ -344,7 +343,7 @@ describe('what a task waits for', () => {
       expect(await store.task(t.id)).toMatchObject({ state: 'working' })
       await syncWaits(deps)
       expect(keys).toEqual([['h/t4', agy ? ['enter'] : ['down', 'enter']]])
-      expect((await store.task(t.id))!.log?.at(-1)?.text).toBe('trusted the task\'s worktree for the worker (/home/u/.wherdr/pm/worktrees/CO-1)')
+      expect((await store.task(t.id))!.log?.at(-1)?.text).toBe(`trusted the task's worktree for the ${role} (${worktree})`)
     } finally { await fs.rm(dir, { recursive: true, force: true }) }
   })
 })

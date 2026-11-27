@@ -20,7 +20,7 @@ import { PROJECT_COLORS, shownKey } from '#shared/pm/projectKey'
 import { ARCHIVE_DAYS, archiveDays } from '#shared/pm/archive'
 import { liftShared, type SharedField } from '#shared/pm/workspace'
 import type { LogEntry } from '#shared/pm/templateText'
-import { AGY_WORKER_MODELS, SETUP_TIMEOUT, checkSetup, isRelPath, type Prefs, type Template, type WorkflowError, type WorktreeSetup } from '#shared/pm/workflow'
+import { AGY_MODELS, SAME_MODEL, SETUP_TIMEOUT, checkSetup, isRelPath, type Prefs, type Template, type WorkflowError, type WorktreeSetup } from '#shared/pm/workflow'
 import { missingBaseNote, workflowBase } from '#shared/pm/run'
 import { STATE_EVENTS, type OnStateChange, type StateEvent } from '#shared/pm/onState'
 import ProjectWorkflow from '~/components/ProjectWorkflow.vue'
@@ -48,6 +48,8 @@ const loaded = ref(false)
 const error = ref('')
 const busy = ref('')
 const form = reactive({ name: '', coordinatorName: '', key: '', color: '', base: '', branchName: '', commitMessage: '', onStateCommand: '', onStateEvents: ['done'] as string[], archiveAfter: '', deleteBranch: true, agent: '', model: '', reviewAgent: '', reviewModel: '', reviewFallbackAgent: '', reviewFallbackModel: '', reach: {} as Record<string, string> })
+// A new non-Antigravity fallback needs its own model before replacing Antigravity.
+let fallbackFromAgy = false
 const others = computed(() => (props.projects ?? []).filter(x => x.key !== p.value.key))
 // The sheet's latest copy of the project (a save answers before the prop follows).
 const last = shallowRef(props.project)
@@ -67,6 +69,7 @@ async function load(x = p.value) {
   fillInstr(x)
   sentWas = snap(fields())
   filling = false
+  fallbackFromAgy = false
   keyInput.value = form.key
   loaded.value = true
 }
@@ -106,6 +109,7 @@ const invalid = (): Record<string, string> => {
   const out = Object.fromEntries(errs.map(e => [e.path.replace('worktree.', ''), tl(`${e.message[0]!.toUpperCase()}${e.message.slice(1)}.`)]))
   const files = instr.instrMode === 'files' ? paths(instr.instrFiles) : []
   if (files.length > 10 || !files.every(isRelPath)) out.instrFiles = tl('Up to 10 paths under the workspace\'s root (no *, no .., not absolute).')
+  if (fallbackFromAgy && form.reviewFallbackAgent && !form.reviewFallbackModel.trim()) out.fallback = tl('Set a model for the reviewer fallback.')
   return out
 }
 
@@ -137,6 +141,7 @@ const send = async () => {
   const changed = Object.fromEntries(Object.entries(fields()).filter(([k, v]) => JSON.stringify(v) !== sentWas[k]))
   const r = await api<{ project: Project }>('/api/pm/project-update', { key: was.key, ...changed, ...(color && color !== was.color ? { color } : {}), ...(key.toUpperCase() !== shownKey(was) ? { newKey: key } : {}) })
   sentWas = { ...sentWas, ...snap(changed) }
+  if ((changed.prefs as Prefs | undefined)?.reviewFallbackAgent === form.reviewFallbackAgent) fallbackFromAgy = false
   // The form keeps what was typed; the shared lists that show its key, color and agents are read again.
   last.value = r.project
   emit('changed')
@@ -145,16 +150,17 @@ const send = async () => {
   loadTaskAgents()
 }
 const auto = useAutosave(send, invalid)
-const GROUP: Record<string, string> = { instrFiles: 'instrMode', color: 'key', reviewAgent: 'reviewer', reviewModel: 'reviewer', reviewFallbackAgent: 'fallback', reviewFallbackModel: 'fallback', noShare: 'share', onStateCommand: 'onState', onStateEvents: 'onState' }
+const GROUP: Record<string, string> = { instrFiles: 'instrMode', color: 'key', noShare: 'share', onStateCommand: 'onState', onStateEvents: 'onState' }
 // The key is typed in keyInput and saved only on blur or Enter (commitKey): a
 // pause mid-rename would make a partial key a real rename and a former key for good.
 const keyInput = ref('')
 const commitKey = () => { form.key = keyInput.value }
-const TYPED = ['name', 'coordinatorName', 'branchName', 'commitMessage', 'onStateCommand', 'reviewModel', 'reviewFallbackModel', 'copy', 'share', 'lockfile', 'command', 'timeout', 'instrFiles']
+const TYPED = ['name', 'coordinatorName', 'branchName', 'commitMessage', 'onStateCommand', 'copy', 'share', 'lockfile', 'command', 'timeout', 'instrFiles']
+const AGENT_FIELDS = ['agent', 'model', 'reviewAgent', 'reviewModel', 'reviewFallbackAgent', 'reviewFallbackModel']
 let filling = false
 for (const [o, keys] of [[form, Object.keys(form)], [setup, Object.keys(setup)], [instr, Object.keys(instr)]] as const)
   for (const k of keys) {
-    if (o === form && (k === 'agent' || k === 'model')) continue // worker updates save the pair together
+    if (o === form && AGENT_FIELDS.includes(k)) continue // the agent setters save model and agent together
     watch(() => JSON.stringify((o as Record<string, unknown>)[k]), () => { if (!filling) auto.change(GROUP[k] ?? k, !TYPED.includes(k)) }, { flush: 'sync' })
   }
 onMounted(() => { load().catch((e) => { error.value = (e as Error).message }); loadCoordinators() })
@@ -211,17 +217,23 @@ const workerItems = computed(() => {
     ...[...new Set([...offered, ...configured].filter(Boolean))].map(k => ({ label: tl(kindLabel(k)), value: k })),
   ]
 })
-const reviewerItems = computed(() => workerItems.value.filter(k => k.value !== 'agy'))
+const reviewerItems = computed(() => {
+  const items = workerItems.value
+  return (form.reviewAgent === 'agy' || form.reviewFallbackAgent === 'agy') && !items.some(k => k.value === 'agy')
+    ? [...items, { label: tl(kindLabel('agy')), value: 'agy' }]
+    : items
+})
 // The fallback has no default: none, or the agent the user picks.
 const fallbackItems = computed(() => [{ label: tl('None'), value: NONE }, ...reviewerItems.value.slice(1)])
-const agyModelItems: { value: string, label: string }[] = AGY_WORKER_MODELS.map(({ value, label }) => ({ value, label: tl(label) }))
+const agyModelItems: { value: string, label: string }[] = AGY_MODELS.map(({ value, label }) => ({ value, label: tl(label) }))
+const isAgyModel = (v: string) => AGY_MODELS.some(m => m.value === v)
 const agent = computed({
   get: () => orNone(form.agent),
   set: (v: string) => {
     const next = fromNone(v)
     if (next === form.agent) return
     if (next === 'agy') {
-      if (!AGY_WORKER_MODELS.some(m => m.value === form.model)) form.model = AGY_WORKER_MODELS[0].value
+      if (!isAgyModel(form.model)) form.model = AGY_MODELS[0].value
     } else if (form.agent === 'agy') {
       form.model = ''
     }
@@ -237,9 +249,45 @@ const workerModel = computed({
     auto.change('worker', form.agent === 'agy')
   },
 })
-const agentModel = (k: 'reviewAgent' | 'reviewFallbackAgent') => computed({ get: () => orNone(form[k]), set: (v: string) => { form[k] = fromNone(v) } })
-const reviewAgent = agentModel('reviewAgent')
-const fallbackAgent = agentModel('reviewFallbackAgent')
+function reviewerPicker(agentKey: 'reviewAgent' | 'reviewFallbackAgent', modelKey: 'reviewModel' | 'reviewFallbackModel', group: 'reviewer' | 'fallback') {
+  const agent = computed({
+    get: () => orNone(form[agentKey]),
+    set: (v: string) => {
+      const next = fromNone(v)
+      const previous = form[agentKey]
+      if (next === previous) return
+      if (next === 'agy') {
+        const configured = form[modelKey]
+        if (!isAgyModel(configured) && !(configured === SAME_MODEL && form.agent === 'agy'))
+          form[modelKey] = AGY_MODELS.find(m => m.value !== form.model)!.value
+      } else if (previous === 'agy' || (group === 'fallback' && !next && fallbackFromAgy)) {
+        form[modelKey] = ''
+      }
+      // Leaving Antigravity for another fallback needs a new model before saving.
+      // Leaving it for None clears the pair in this same save.
+      if (group === 'fallback') {
+        if (!next || next === 'agy') fallbackFromAgy = false
+        else if (previous === 'agy') fallbackFromAgy = true
+      }
+      form[agentKey] = next
+      auto.change(group, true)
+    },
+  })
+  const model = computed({
+    get: () => form[modelKey],
+    set: (v: string) => {
+      if (v === form[modelKey]) return
+      form[modelKey] = v
+      auto.change(group, form[agentKey] === 'agy')
+    },
+  })
+  const modelItems = computed(() => form.agent === 'agy' || model.value === SAME_MODEL
+    ? [...agyModelItems, { value: SAME_MODEL, label: tl('Same as worker') }]
+    : agyModelItems)
+  return { agent, model, modelItems }
+}
+const { agent: reviewAgent, model: reviewModel, modelItems: reviewModelItems } = reviewerPicker('reviewAgent', 'reviewModel', 'reviewer')
+const { agent: fallbackAgent, model: fallbackModel, modelItems: fallbackModelItems } = reviewerPicker('reviewFallbackAgent', 'reviewFallbackModel', 'fallback')
 // No working branch set: the branch its workflow opens PRs to, where tasks then start.
 const fromWorkflow = computed(() => (form.base ? undefined : Object.keys(workflow.value?.taskTypes ?? {}).map(k => workflowBase(workflow.value, k)).find(Boolean)))
 const base = computed({ get: () => orNone(form.base), set: (v: string) => { form.base = fromNone(String(v)) } })
@@ -424,13 +472,15 @@ async function remove() {
               <span class="pm-col pm-agent">
                 <span class="field-label">{{ tl('Reviewer') }}<SavedMark :s="auto.state.reviewer" /></span>
                 <USelect v-model="reviewAgent" :items="reviewerItems" size="lg" class="w-full" :aria-label="tl('Reviewer agent')" data-testid="pm-review-agent" />
-                <UInput v-model="form.reviewModel" size="lg" class="w-full mono" :placeholder="tl('default model')" :aria-label="tl('Reviewer model')" maxlength="80" />
+                <USelect v-if="form.reviewAgent === 'agy'" v-model="reviewModel" :items="reviewModelItems" size="lg" class="w-full" :placeholder="tl('Choose a model')" :aria-label="tl('Reviewer model')" data-testid="pm-review-model" />
+                <UInput v-else v-model="reviewModel" size="lg" class="w-full mono" :placeholder="tl('default model')" :aria-label="tl('Reviewer model')" maxlength="80" />
                 <small v-if="auto.errors.reviewer" class="form-error pm-field-error" role="alert">{{ t(auto.errors.reviewer) }}</small>
               </span>
               <span class="pm-col pm-agent">
                 <span class="field-label">{{ tl('Fallback') }}<SavedMark :s="auto.state.fallback" /></span>
                 <USelect v-model="fallbackAgent" :items="fallbackItems" size="lg" class="w-full" :aria-label="tl('Reviewer fallback agent')" data-testid="pm-fallback-agent" />
-                <UInput v-model="form.reviewFallbackModel" size="lg" class="w-full mono" :placeholder="tl('model, or same')" :aria-label="tl('Reviewer fallback model')" maxlength="80" />
+                <USelect v-if="form.reviewFallbackAgent === 'agy'" v-model="fallbackModel" :items="fallbackModelItems" size="lg" class="w-full" :placeholder="tl('Choose a model')" :aria-label="tl('Reviewer fallback model')" data-testid="pm-fallback-model" />
+                <UInput v-else v-model="fallbackModel" size="lg" class="w-full mono" :placeholder="tl('model, or same')" :aria-label="tl('Reviewer fallback model')" maxlength="80" />
                 <small v-if="auto.errors.fallback" class="form-error pm-field-error" role="alert">{{ t(auto.errors.fallback) }}</small>
               </span>
             </div>

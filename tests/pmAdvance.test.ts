@@ -2,9 +2,10 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { DONE_CMD, READ_SEP, chainState, dueText, parseRead, proofsOf, runsNow, signalEvent, signalKept, type SignalRead } from '../shared/pm/advance'
-import { SIGNAL_READ_SCRIPT } from '../server/utils/pmAdvance'
+import { SIGNAL_READ_SCRIPT, advanceTick } from '../server/utils/pmAdvance'
+import { createPmStore } from '../server/utils/pmStore'
 import { initialState, onEvent, planSteps, type StepEvent, type StepState } from '../shared/pm/steps'
 import { company, github, vibe, common } from '../shared/pm/examples'
 import type { Template } from '../shared/pm/workflow'
@@ -286,6 +287,67 @@ describe('advanceTick (store and a fake herdr-core)', () => {
     finally { await fs.rm(dir, { recursive: true, force: true }) }
   })
 
+  it.each(['exact match', 'prefix only', 'startup error'])('starts the native Antigravity reviewer with an exact model or reports the failure (%s)', async (scenario) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-advance-'))
+    try {
+      const store = createPmStore(dir)
+      const model = 'gemini-4-neon-medium', instructions = '/h/.wherdr/pm/tasks/CO-1/instructions.md'
+      const error = scenario === 'prefix only' ? `Antigravity model "${model}" is not available on this machine (agy models)` : 'error: invalid model selection'
+      const bin = path.join(dir, '.local/bin')
+      await fs.mkdir(bin, { recursive: true })
+      // Only the launch line's user PATH can find this fake, which prints its exact argv.
+      await fs.writeFile(path.join(bin, 'agy'), `#!/bin/sh
+if [ "$1" = models ]; then
+  printf '%s\\tGemini 4 Neon (Medium)\\n' "$AGY_MODEL"
+  exit
+fi
+if [ -n "$AGY_LAUNCH_ERROR" ]; then
+  printf '%s\\n' "$AGY_LAUNCH_ERROR" 'Available models:' >&2
+  i=0; while [ "$i" -lt 40 ]; do printf '  model-%s\\n' "$i" >&2; i=$((i + 1)); done
+  exit 1
+fi
+printf '%s\\n' "$@"`, { mode: 0o700 })
+      await store.setEnabled(true)
+      await store.saveTemplate({ ...github, prefs: { ...github.prefs, reviewAgent: 'agy', reviewModel: model } })
+      await store.addProject({ key: 'CO', machine: '', path: '/src', template: 'github' }, async (_m, p) => p)
+      const t = await store.addTask({ project: 'CO', title: 'Fix', type: 'simple' })
+      const at = planSteps(github, { type: 'simple' }).findIndex(s => s.id === 'review')
+      await store.saveRun({ id: 'w1', task: t.id, role: 'worker', program: 'claude', model: 'sonnet', machine: '', worktree: '/w', branch: 'task/CO-1', instructions, attempt: 1, state: 'ended', startedAt: 1 })
+      await store.saveTask({ ...t, state: 'working', run: 'w1', step: { at, started: true, since: 5, proofs: {}, rounds: {} } })
+      const launches: Record<string, unknown>[] = []
+      let exitCode = 0, stdout = '', stderr = ''
+      const call = async (method: string, p: Record<string, unknown>) => {
+        if (method === 'terminal.list') return { terminals: [] }
+        if (method === 'terminal.run') {
+          launches.push(p)
+          const result = spawnSync('/bin/sh', ['-c', p.line as string], { encoding: 'utf8', env: {
+            HOME: dir, PATH: '/usr/bin:/bin', AGY_MODEL: scenario === 'prefix only' ? `${model}-preview` : model,
+            AGY_LAUNCH_ERROR: scenario === 'startup error' ? error : '',
+          } })
+          if (result.error) throw result.error
+          exitCode = result.status ?? 1
+          stdout = result.stdout
+          stderr = result.stderr
+          return { address: 'h/r1' }
+        }
+        if (method === 'terminal.get') return exitCode ? { state: 'finished', exit_code: exitCode } : { state: 'running' }
+        if (method === 'terminal.read') return { text: stderr.trimEnd().split('\n').slice(-(p.lines as number)).join('\n') }
+        return method === 'machine.exec' ? { code: 0, stdout: '' } : {}
+      }
+      await advanceTick({ store, call, machines: () => [{ key: '', local: true, label: 'host' }], launchWatchMs: 0 } as unknown as Parameters<typeof advanceTick>[0])
+      expect(launches).toEqual([expect.objectContaining({ cwd: '/w', labels: expect.objectContaining({ 'wherdr.role': 'reviewer' }) })])
+      const started = scenario === 'exact match'
+      expect((await store.runs()).find(r => r.role === 'reviewer')).toMatchObject({ program: 'agy', model, state: started ? 'running' : 'ended' })
+      if (started) {
+        expect(stdout.trimEnd().split('\n')).toEqual(['--model', model, '--prompt-interactive', 'Read /h/.wherdr/pm/tasks/CO-1/review.md and follow it.'])
+        expect(await store.task(t.id)).toMatchObject({ state: 'working' })
+      } else {
+        expect(stdout).toBe('')
+        expect(await store.task(t.id)).toMatchObject({ state: 'waiting', waiting: `The reviewer (agy) stopped right after starting (exit code 1). Last output:\n${error}` })
+      }
+    } finally { await fs.rm(dir, { recursive: true, force: true }) }
+  })
+
   it('a reviewer that hits its account limit mid-review: the fallback takes the review over from the start', async () => {
     const { createPmStore } = await import('../server/utils/pmStore')
     const { advanceTick } = await import('../server/utils/pmAdvance')
@@ -323,14 +385,15 @@ describe('advanceTick (store and a fake herdr-core)', () => {
     finally { await fs.rm(dir, { recursive: true, force: true }) }
   })
 
-  it('a Codex reviewer idle on its usage-limit message, the reading empty: its review and the waiting ones go to the fallback', async () => {
+  it.each(['claude', 'agy'])('a Codex reviewer idle on its usage-limit message, the reading empty: its review and the waiting ones go to %s', async (fallback) => {
     const { createPmStore } = await import('../server/utils/pmStore')
     const { advanceTick, SCREEN_OUT } = await import('../server/utils/pmAdvance')
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-advance-'))
     try {
       const store = createPmStore(dir)
       await store.setEnabled(true)
-      await store.saveTemplate({ ...github, prefs: { ...github.prefs, reviewAgent: 'codex', reviewModel: 'gpt-6.1-sol', reviewFallbackAgent: 'claude', reviewFallbackModel: 'same' } })
+      const model = fallback === 'agy' ? 'gemini-4-hydrogen-medium' : 'sonnet'
+      await store.saveTemplate({ ...github, prefs: { ...github.prefs, reviewAgent: 'codex', reviewModel: 'gpt-6.1-sol', reviewFallbackAgent: fallback, reviewFallbackModel: fallback === 'agy' ? model : 'same' } })
       await store.addProject({ key: 'CO', machine: '', path: '/src', template: 'github' }, async (_m, p) => p)
       const at = planSteps(github, { type: 'simple' }).findIndex(s => s.id === 'review')
       const install = await store.install(), labels: Record<string, Record<string, string>> = {}
@@ -361,8 +424,13 @@ describe('advanceTick (store and a fake herdr-core)', () => {
       expect(calls.some(([m, p]) => m === 'terminal.kill' && p.terminal === 'h/r1')).toBe(true)
       expect((await store.runs()).find(r => r.id === 'r1')).toMatchObject({ state: 'ended', endedBy: 'lost' })
       const started = calls.filter(([m]) => m === 'terminal.run').map(([, p]) => p)
-      expect(started.map(p => [p.cwd, p.line])).toEqual([['/w1', expect.stringContaining(`exec claude '--model' 'sonnet'`)], ['/w2', expect.stringContaining(`exec claude '--model' 'sonnet'`)]])
-      expect((await store.task('CO-2'))!.log?.map(l => l.text)).toContain('review: Codex out of quota until 23:59, reviewed by claude sonnet')
+      expect(started.map(p => p.cwd)).toEqual(['/w1', '/w2'])
+      for (const [i, p] of started.entries()) {
+        const native = fallback === 'agy' ? ` '--prompt-interactive'` : ''
+        expect(p.line).toContain(`exec ${fallback} '--model' '${model}'${native} 'Read /h/.wherdr/pm/tasks/CO-${i + 1}/review.md and follow it.'`)
+        if (fallback === 'agy') expect(p.line).toContain('agy_models=$(agy models)')
+      }
+      expect((await store.task('CO-2'))!.log?.map(l => l.text)).toContain(`review: Codex out of quota until 23:59, reviewed by ${fallback} ${model}`)
     }
     finally { SCREEN_OUT.clear(); await fs.rm(dir, { recursive: true, force: true }) }
   })

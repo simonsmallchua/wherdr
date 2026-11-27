@@ -2,7 +2,7 @@
 // wherdr.* labels on herdr-core, so the engine finds it again after a restart.
 import type { NeedsHuman } from './needsHuman'
 import type { Project } from './project'
-import { WORKER_PROGRAMS, reviewerCheck, validModel, type ContextSpec, type Prefs, type Step, type Template, type Weight } from './workflow'
+import { programStartError, reviewerCheck, validModel, type ContextSpec, type Prefs, type Step, type Template, type Weight } from './workflow'
 import type { ContextFolder } from './context'
 import { fillBase, planSteps, type StepState } from './steps'
 import { needsShots, shotMode } from './shots'
@@ -133,7 +133,7 @@ export interface Run {
   id: string
   task: string
   role: 'worker' | 'reviewer'
-  program: string // claude, codex or omp
+  program: string // the engine's worker or reviewer program
   model: string // pinned at launch
   machine: string // herdr-core machine key, '' = the wherdr host
   worktree: string
@@ -180,7 +180,6 @@ export function trustKeys(screen: string, folder: string): string[] | undefined 
 // A running agent stopped on its login prompt (Claude's /login, Codex's sign in again): the account's login expired.
 export const isLoginPrompt = (text: string) => /please run \/login|login reached its time limit|oauth token has expired|log out and sign in again/i.test(text)
 export const isAuthFailure = (text: string) => /not logged in|log ?in again|please (run )?\/?login|authenticat|unauthori[sz]ed|invalid api key|\b401\b/i.test(text)
-export { PROGRAMS, SAME_MODEL } from './workflow'
 
 export const runLabels = (install: string, run: Run) =>
   ({ [LABEL.install]: install, [LABEL.task]: run.task, [LABEL.run]: run.id, [LABEL.role]: run.role })
@@ -277,7 +276,9 @@ export function workerPlan(t: Template, task: Task): { program: string, model: s
   if (!typeSteps(t, task.type).some(s => s.holder === 'worker')) return { reason: `Task type "${task.type}" has no worker step` }
   const pick = (k: 'agent' | 'model') => task.prefs?.[k] || tt.prefs?.[k] || t.prefs?.[k] || ''
   const program = pick('agent'), model = pick('model')
-  if (!(WORKER_PROGRAMS as readonly string[]).includes(program)) return { reason: program ? `The engine cannot start "${program}": claude, codex, omp or agy` : 'No agent set: add prefs.agent to the template' }
+  if (!program) return { reason: 'No agent set: add prefs.agent to the template' }
+  const reason = programStartError(program)
+  if (reason) return { reason }
   if (!validModel(program, model)) return { reason: model ? `Invalid model "${model}"` : 'No model set: add prefs.model to the template (the model is always pinned)' }
   return { program, model }
 }

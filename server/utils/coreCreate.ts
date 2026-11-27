@@ -125,16 +125,16 @@ interface CoreFacts { state?: string, exit_code?: number | null, signal?: string
 
 // An agent that ends with a failure within a couple of seconds did not start: say so with
 // the exit code and the last lines it printed, rather than leaving a dead entry to find.
-export async function launchFailure(deps: CoreAdminDeps, address: string, ms: number, agyWorker = false): Promise<{ code: string, lines: string } | null> {
+export async function launchFailure(deps: CoreAdminDeps, address: string, ms: number, agy = false): Promise<{ code: string, lines: string } | null> {
   const end = Date.now() + ms
   do {
     const t = await deps.call<CoreFacts>('terminal.get', { terminal: address }, 3000).catch(() => null)
     if (t?.state === 'finished') {
       if (t.exit_code === 0) return null
       // agy can put a long model list or usage text after its startup error.
-      const out = await deps.call<{ text?: string }>('terminal.read', { terminal: address, lines: agyWorker ? 200 : 20 }, 3000).catch(() => null)
+      const out = await deps.call<{ text?: string }>('terminal.read', { terminal: address, lines: agy ? 200 : 20 }, 3000).catch(() => null)
       const rows = String(out?.text || '').split('\n').map(l => l.trimEnd()).filter(Boolean)
-      const help = agyWorker ? rows.findIndex(l => /^\s*(?:Available models:|Usage:)/i.test(l)) : -1
+      const help = agy ? rows.findIndex(l => /^\s*(?:Available models:|Usage:)/i.test(l)) : -1
       const last = help > 0 ? help : rows.length
       const lines = rows.slice(Math.max(0, last - 8), last).join('\n')
       return { code: t.exit_code == null ? String(t.signal || t.reason || '?') : String(t.exit_code), lines }

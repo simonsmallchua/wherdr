@@ -7,7 +7,7 @@ import { createPmStore, type PmStore } from '../server/utils/pmStore'
 import { FETCH_BRANCH_SCRIPT, WORKTREE_SCRIPT, reconcileRuns, startTask, wherdrBase, type PmLaunchDeps } from '../server/utils/pmLaunch'
 import { uploadShot } from '../server/utils/pmBoard'
 import { agentLine, duplicateAgents, publicTask, reconcile, workerPlan, type Run, type Task } from '../shared/pm/run'
-import { AGY_WORKER_MODELS, type Template } from '../shared/pm/workflow'
+import { AGY_MODELS, type Template } from '../shared/pm/workflow'
 import { wherdr } from '../shared/pm/examples'
 import { planSteps } from '../shared/pm/steps'
 import { dueText } from '../shared/pm/advance'
@@ -169,7 +169,7 @@ describe('startTask', () => {
     await expect(startTask(deps, 'WEB-1')).rejects.toMatchObject({ code: 'busy' })
   })
 
-  it.each(AGY_WORKER_MODELS)('launches $label natively on the selected machine, with the pinned model and first message', async ({ value: model }) => {
+  it.each(AGY_MODELS)('launches $label natively on the selected machine, with the pinned model and first message', async ({ value: model }) => {
     const catalogue = 'gemini-4-neon-medium\tGemini 4 Neon (Medium)\ngemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n'
     const native = await fakeAgy(`printf '%s' '${catalogue}'; exit`)
     const argv: string[] = []
