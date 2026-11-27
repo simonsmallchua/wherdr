@@ -52,8 +52,23 @@ export async function releaseIdle(deps: PmLaunchDeps, now = Date.now()) {
     idle.set(task.id, since)
     const due = releaseDue(since, now, talkOf(mine.map(r => r.terminal), now), mine.some(r => roomWanted(tasks, r.machine)))
     if (!due) continue
-    // Committed work is never left unpushed: pushed first, or its agents stay (tried again in 10 minutes).
+    // A pending plan sign-off keeps the reporting worker, even when room is short.
     const worker = mine.filter(r => r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+    if (worker && task.step?.yourTurn?.reason === 'user' &&
+      terminals.some(t => t.address === worker.terminal && t.state !== 'finished')) {
+      const { task: fresh, plan } = await load(deps, task.id)
+      const { at, since: entered } = task.step
+      const step = plan[at], previous = plan[at - 1], next = plan[at + 1]
+      const planApproval = fresh.state === 'working' && fresh.step?.yourTurn?.reason === 'user' &&
+        step?.id === 'read' && step.userLabel === 'Approve plan' && step.ends === 'user' && !step.action &&
+        (!step.holder || step.holder === 'none') && previous?.holder === 'worker' && previous.ends === 'report' &&
+        next?.id === 'done' && !next.ends && at + 2 === plan.length
+      if (!waitsForUser(fresh) || fresh.step?.at !== at || fresh.step?.since !== entered || planApproval) {
+        idle.delete(task.id)
+        continue
+      }
+    }
+    // Committed work is never left unpushed: pushed first, or its agents stay (tried again in 10 minutes).
     const push = worker ? await pushLeft(deps, worker) : {}
     if (push.error) {
       idle.set(task.id, now)

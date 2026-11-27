@@ -390,6 +390,12 @@ or none), how it ends (a report, a verdict, you, or an action) and, for an
 action, what it does: land on a branch, push, open a PR, merge a GitHub or
 Bitbucket PR, check that a branch was merged, or watch a pipeline, with its
 branch, merge method and required checks.
+
+A plan-only workflow can keep its worker running for feedback. The pending manual
+step must have `id: read`, `ends: user` and `userLabel: Approve plan`, immediately
+after a step with `holder: worker` and `ends: report` and immediately before the
+terminal `done` step. See [what stays running while you wait](#agents-of-a-task-that-waits-for-you).
+
 Landing merges the target into the task first (a conflict goes back to the
 agent), then pushes it to the target on `origin`. In a repository without
 `origin` it moves the local target branch instead (made when missing), unless
@@ -1856,6 +1862,12 @@ agent again (you send it back, a merge finds a conflict, CI goes red, new
 commits need a review), wherdr starts the worker or the reviewer again in the
 same worktree, with a note on where the work stands. The task's log says when
 its agents were ended and started again.
+
+The exception is the [plan approval workflow](#workflow): while its *Approve
+plan* step is pending, wherdr keeps the existing worker through both idle and
+memory-pressure release, so *Send back* can use the same conversation. This
+does not protect the worker from an explicit stop, a crash or a restart, and
+normal cleanup after approval still applies.
 
 An agent you talk to stays: your last message to one of the task's agents
 (from its chat or its terminal) keeps them for 30 minutes after it instead of

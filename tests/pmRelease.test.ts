@@ -6,7 +6,9 @@ import { createPmStore } from '../server/utils/pmStore'
 import { startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
 import { releaseIdle, wakeReleased } from '../server/utils/pmRelease'
 import { chatPolled, forgetTalk, userWrote } from '../server/utils/pmTalk'
-import { advanceTick } from '../server/utils/pmAdvance'
+import { advanceTick, SIGNAL_READ_SCRIPT } from '../server/utils/pmAdvance'
+import { cardById, userSendBack, userStep } from '../server/utils/pmBoard'
+import { WORKTREE_PROBE_SCRIPT } from '../server/utils/pmCleanup'
 import { mechanicTick, noteIdle } from '../server/utils/pmMechanic'
 import { forgetMemory } from '../server/utils/pmMemory'
 import { askAgentFix } from '../server/utils/pmFix'
@@ -14,13 +16,15 @@ import { FIX_QUIET_MS, RELEASE_IDLE_MS, RELEASE_TALK_MS, ROOM_WAKE_MS, agentBack
 import { cardStatus } from '../shared/pm/board'
 import { initialState, onEvent, planSteps, type PlannedStep } from '../shared/pm/steps'
 import { wherdr } from '../shared/pm/examples'
-import type { Run, Task } from '../shared/pm/run'
+import { LABEL, type Run, type Task } from '../shared/pm/run'
+import type { Template } from '../shared/pm/workflow'
 
 const task = (over: Partial<Task> = {}): Task => ({
   id: 'WH-1', project: 'WH', title: 'Fix it', description: '', type: 'simple', state: 'working', createdAt: 0,
   step: { ...initialState(), started: true, at: 1, since: 5, told: 5 }, ...over,
 })
 const yourTurn = (t = task()) => ({ ...t, step: { ...t.step!, at: 4, yourTurn: { reason: 'action' as const, badge: 'Merge: guarded' } } })
+const roomHold = 'Waits for room (Home first): standard (≈3.4 GB) fits nowhere — m1: 1.0 GB free'
 
 describe('the release rules', () => {
   it('counts idle time only while the task waits for the user and no agent works', () => {
@@ -46,10 +50,9 @@ describe('the release rules', () => {
     // A task waiting to start needs the memory: the grace is cut, the plain 10 minutes apply.
     expect(releaseDue(idle, RELEASE_IDLE_MS, { at: said, open: true }, true)).toBe('cut')
     expect(releaseDue(idle, RELEASE_IDLE_MS - 1, { open: true }, true)).toBe(false)
-    const room = 'Waits for room (Home first): standard (≈3.4 GB) fits nowhere — m1: 1.0 GB free'
-    expect(roomWanted([{ state: 'todo', held: room }], 'm1')).toBe(true)
-    expect(roomWanted([{ state: 'todo', held: room, machine: 'm2' }], 'm1')).toBe(false)
-    expect(roomWanted([{ state: 'todo', held: 'paused by the pace' }, { state: 'working', held: room }], 'm1')).toBe(false)
+    expect(roomWanted([{ state: 'todo', held: roomHold }], 'm1')).toBe(true)
+    expect(roomWanted([{ state: 'todo', held: roomHold, machine: 'm2' }], 'm1')).toBe(false)
+    expect(roomWanted([{ state: 'todo', held: 'paused by the pace' }, { state: 'working', held: roomHold }], 'm1')).toBe(false)
   })
 
   it('work handed to the agent takes the task out of Your turn until it is in', () => {
@@ -105,35 +108,49 @@ describe('release and restart on the server', () => {
   beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-release-')) })
   afterEach(() => fs.rm(dir, { recursive: true, force: true }))
 
-  async function setup() {
+  async function setup(workflow = wherdr, project = 'WH') {
     const store = createPmStore(dir)
     await store.setEnabled(true)
-    await store.saveTemplate(wherdr)
-    await store.addProject({ key: 'WH', machine: 'm1', path: '/home/u/wh', template: 'wherdr' }, async (_m, p) => p)
-    await store.addTask({ project: 'WH', title: 'Fix it', type: 'simple' })
+    await store.saveTemplate(workflow)
+    await store.addProject({ key: project, machine: 'm1', path: '/home/u/wh', template: workflow.id }, async (_m, p) => p)
+    const { id } = await store.addTask({ project, title: 'Fix it', type: 'simple' })
     const calls: [string, Record<string, unknown>][] = [], files: Record<string, string> = {}
+    const terminals = new Map<string, Record<string, string>>()
     const call = async (method: string, p: Record<string, unknown>) => {
       calls.push([method, p])
       if (method === 'machine.exec') {
         const [, , script, , ...args] = p.argv as string[]
+        if (script === SIGNAL_READ_SCRIPT) return { code: 0, stdout: Buffer.from(['', '', 'The plan is ready.'].join(`\n${args.at(-1)}\n`)).toString('base64') }
+        if (script === WORKTREE_PROBE_SCRIPT) return { code: 0, stdout: Buffer.from('1 1 0 0').toString('base64') }
         if (script!.includes('command -v')) return { code: 0, stdout: Buffer.from('claude').toString('base64') }
         if (script!.includes('$HOME')) return { code: 0, stdout: Buffer.from('/home/u').toString('base64') }
         if (p.input) files[args[0]!] = Buffer.from(p.input as string, 'base64').toString()
         return { code: 0, stdout: '' }
       }
-      if (method === 'terminal.run') return { address: `m1/t${calls.filter(c => c[0] === 'terminal.run').length}` }
-      if (method === 'terminal.list') return { terminals: [{ address: 'm1/t1', labels: {}, state: 'running', status: { state: 'idle' } }] }
+      if (method === 'terminal.run') {
+        const address = `m1/${project === 'WH' ? '' : `${project.toLowerCase()}-`}t${calls.filter(c => c[0] === 'terminal.run').length}`
+        terminals.set(address, { ...p.labels as Record<string, string> })
+        return { address }
+      }
+      if (method === 'terminal.list') return { terminals: [...terminals].map(([address, labels]) => ({ address, labels: { ...labels }, state: 'running', status: { state: 'idle' } })) }
+      if (method === 'terminal.kill') terminals.delete(String(p.terminal))
+      if (method === 'terminal.label') Object.assign(terminals.get(String(p.terminal)) ?? {}, p.labels)
       if (['terminal.get', 'terminal.kill', 'terminal.label', 'terminal.send'].includes(method)) return { state: 'running' }
       throw new Error(`unexpected ${method}`)
     }
     const deps = { call, store, machines: () => [{ key: 'm1', label: 'm1', local: false, status: 'online' }], launchWatchMs: 0 } as unknown as PmLaunchDeps
-    await startTask(deps, 'WH-1')
-    await store.saveTask(yourTurn((await store.task('WH-1'))!))
-    return { store, calls, files, deps }
+    await startTask(deps, id)
+    return { store, calls, files, deps, id, terminals }
+  }
+
+  async function setupWaiting() {
+    const f = await setup()
+    await f.store.saveTask(yourTurn((await f.store.task(f.id))!))
+    return f
   }
 
   it('ends the idle agents of a task waiting for the user, then starts the worker again on a send-back', async () => {
-    const { store, calls, files, deps } = await setup()
+    const { store, calls, files, deps } = await setupWaiting()
 
     expect(await releaseIdle(deps, 0)).toEqual([])
     // The user wrote to it, then its conversation stays open: kept.
@@ -170,7 +187,7 @@ describe('release and restart on the server', () => {
   })
 
   it('opening a released worker starts it again with its conversation, saying so', async () => {
-    const { store, calls, deps } = await setup()
+    const { store, calls, deps } = await setupWaiting()
     await releaseIdle(deps, 0)
     await expect(wakeReleased(deps, 'WH-1')).rejects.toThrow('not released')
     expect(await releaseIdle(deps, RELEASE_IDLE_MS)).toEqual(['WH-1'])
@@ -185,7 +202,7 @@ describe('release and restart on the server', () => {
   })
 
   it('a step timeout in Your turn goes once its agent is seen working, even if it was never seen idle', async () => {
-    const { store, deps } = await setup()
+    const { store, deps } = await setupWaiting()
     const [plan, runs] = [planSteps(wherdr, { type: 'simple' }), await store.runs()]
     const work = plan.findIndex(x => x.id === 'work')
     const late = { ...(await store.task('WH-1'))!, state: 'working' as const, step: { ...task().step!, at: work, since: 5, told: 5, deadline: 6, yourTurn: { reason: 'timeout' as const, badge: 'Check work: over 3h' } } }
@@ -197,6 +214,85 @@ describe('release and restart on the server', () => {
     expect(back.step).toMatchObject({ yourTurn: undefined })
     expect(back.step!.deadline).toBeGreaterThan(100)
     expect(back.log!.at(-1)).toMatchObject({ by: 'engine', text: 'back to work: the worker is working again' })
+  })
+
+  async function setupApproval(project: string, step: string, userLabel: string, pressure: boolean) {
+    const workflow: Template = {
+      id: 'plan-review', prefs: wherdr.prefs, taskTypes: { simple: { steps: [
+        { id: 'todo' },
+        { id: 'work', column: 'Working', holder: 'worker', ends: 'report', instructions: 'Write a plan.', evidence: ['report'] },
+        { id: step, column: 'Review', ends: 'user', userLabel },
+        { id: 'done' },
+      ] } },
+    }
+    const f = await setup(workflow, project)
+    const [worker] = await f.store.runs()
+    const terminal = worker!.terminal!, at = Date.now()
+    const report = async (now: number) => {
+      f.terminals.get(terminal)![LABEL.report] = 'done'
+      await advanceTick(f.deps, now)
+      expect((await cardById(f.store, [], f.id)).card).toMatchObject({ step, userLabel })
+      expect((await f.store.task(f.id))!.workReports?.at(-1)).toEqual({ step: 'work', text: 'The plan is ready.' })
+    }
+    await report(at)
+    if (pressure) {
+      const queued = await f.store.addTask({ project, title: 'Needs memory', type: 'simple' })
+      await f.store.saveTask({ ...queued, machine: 'm1', held: roomHold })
+    }
+    return { ...f, worker: worker!, terminal, at, report }
+  }
+
+  it.each([
+    { mode: 'ordinary idle release', project: 'PLAN', pressure: false },
+    { mode: 'room-pressure release', project: 'PRESS', pressure: true },
+  ])('keeps the plan approval worker through $mode until approval', async ({ project, pressure }) => {
+    const { store, calls, deps, id, terminals, worker, terminal, at, report } = await setupApproval(project, 'read', 'Approve plan', pressure)
+    if (pressure) userWrote(terminal, at)
+    try {
+      expect(await releaseIdle(deps, at)).toEqual([])
+      const later = at + RELEASE_IDLE_MS + 1
+      expect(await releaseIdle(deps, later)).toEqual([])
+      expect(calls.filter(([method]) => method === 'terminal.kill')).toEqual([])
+      expect(terminals.has(terminal)).toBe(true)
+      expect(await store.runs()).toMatchObject([{ id: worker.id, terminal, state: 'running' }])
+      expect((await cardById(store, [], id)).card).toMatchObject({ step: 'read', userLabel: 'Approve plan' })
+
+      if (!pressure) {
+        await userSendBack(store, id, 'Compare the alternatives.')
+        await advanceTick(deps, later + 1)
+        expect(calls.filter(([method]) => method === 'terminal.send')).toEqual([
+          ['terminal.send', { terminal, text: expect.stringContaining('Compare the alternatives.') }],
+        ])
+        await report(later + 2)
+      }
+      expect(await userStep(deps, id)).toMatchObject({ step: { done: true } })
+      expect((await cardById(store, [], id)).card).toMatchObject({ phase: 'done' })
+      await advanceTick(deps, later + 3)
+      expect(calls.filter(([method]) => method === 'terminal.run')).toHaveLength(1)
+      expect(calls.filter(([method]) => method === 'terminal.kill')).toEqual([['terminal.kill', { terminal }]])
+      expect(terminals.has(terminal)).toBe(false)
+      expect(await store.runs()).toMatchObject([{ id: worker.id, state: 'ended', endedBy: 'exit' }])
+      await expect.poll(async () => (await store.task(id))?.cleanup).toEqual({ done: true })
+    } finally {
+      forgetTalk(terminal)
+    }
+  })
+
+  it.each([
+    { name: 'a generic read step', project: 'READ', step: 'read', label: 'Mark as read', pressure: false },
+    { name: 'an unrelated wait', project: 'WAIT', step: 'review', label: 'Approve plan', pressure: true },
+  ])('still releases the worker at $name', async ({ project, step, label, pressure }) => {
+    const { store, calls, deps, id, worker, terminal, at } = await setupApproval(project, step, label, pressure)
+    if (pressure) userWrote(terminal, at)
+    try {
+      expect(await releaseIdle(deps, at)).toEqual([])
+      expect(await releaseIdle(deps, at + RELEASE_IDLE_MS + 1)).toEqual([id])
+      expect(calls.filter(([method]) => method === 'terminal.kill')).toEqual([['terminal.kill', { terminal }]])
+      expect(await store.runs()).toMatchObject([{ id: worker.id, state: 'ended', endedBy: 'released' }])
+      if (pressure) expect((await store.task(id))!.log?.map(e => e.text).join('\n')).toContain('kept after your last message cut short')
+    } finally {
+      forgetTalk(terminal)
+    }
   })
 })
 
