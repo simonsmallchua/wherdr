@@ -78,7 +78,13 @@ describe('automations', () => {
 
 describe('the engine', () => {
   let dir = '', store: ReturnType<typeof createPmStore>
-  const deps = () => ({ store }) as unknown as CoreAdminDeps & { store: typeof store }
+  const deps = () => ({
+    store,
+    machines: () => [{ key: '', label: 'host', local: true }, { key: 'b', label: 'machine-b', local: false, status: 'offline' }],
+    call: async (method: string) => method === 'machine.list'
+      ? { machines: [{ name: 'machine-b', state: 'disconnected' }] }
+      : { code: 0, stdout: Buffer.from('MemTotal: 33554432 kB\nMemAvailable: 25165824 kB').toString('base64') },
+  }) as unknown as CoreAdminDeps & { store: typeof store }
   const save = (list: Automation[]) => store.changeAutomations('CO', f => ({ file: { ...f, automations: list }, out: 0 }))
   beforeEach(async () => {
     started.length = 0
@@ -115,6 +121,17 @@ describe('the engine', () => {
     expect(await automationTick(deps(), at(5, 11))).toEqual([])
     expect(await fireAutomation(deps(), 'CO', 'clean', at(5, 12))).toMatchObject({ by: 'user', task: 'CO-1' })
     expect((await store.task('CO-1'))!.origin).toBe('automation')
+  })
+
+  it('queues both scheduled and manual starts when offline Home cannot fall back', async () => {
+    await store.updateProject('CO', { machines: ['b'], clones: { b: '/src' }, preferredMachine: 'b', offlineFallback: false }, async () => {})
+    await save([auto({ id: 'clean', name: 'Clean', schedule: 'daily 04:17', last: at(4, 5) })])
+    const hold = 'Waits for machine-b (offline)'
+    expect(await automationTick(deps(), at(5, 10))).toEqual(['CO-1'])
+    expect((await store.automations('CO')).automations[0]).toMatchObject({ firings: [{ task: 'CO-1', error: hold, held: true }] })
+    expect(await fireAutomation(deps(), 'CO', 'clean', at(5, 12))).toMatchObject({ task: 'CO-2', error: hold, held: true })
+    expect((await store.tasks()).map(t => [t.state, t.held])).toEqual([['todo', hold], ['todo', hold]])
+    expect(started).toEqual([])
   })
 
   it('fires on an event of another task; run now fires one that is off', async () => {

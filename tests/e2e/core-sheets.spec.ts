@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { startCore } from './core'
@@ -11,6 +11,11 @@ import { wherdr } from '../../shared/pm/examples'
 // them out, so this cannot be a component test.
 const LONG = 'a-rather-long-name-without-any-space-to-check-that-it-wraps-or-shrinks'
 const SHOTS = ['0123456789a1.png', '0123456789a2.png', '0123456789a3.png']
+const HOST = 'Fixture workstation'
+const BUILDER = 'fixture-build-node-for-projects'
+const BUILDER_KEY = Buffer.from(BUILDER).toString('hex')
+const PROJECT_PATH = `/workspace/${LONG}/${LONG}`
+const CLONE_PATH = `/workspace/clone/${LONG}`
 
 // What breaks the rule: an element past the sheet body's edges, a box that scrolls
 // sideways, a box inside the body that scrolls on its own. The phone's row of
@@ -56,6 +61,19 @@ const pinned = (page: Page) => page.evaluate(() => {
   return { scrolls: body.scrollHeight > body.clientHeight, middle: gap((body.scrollHeight - body.clientHeight) / 2), end: gap(body.scrollHeight), padding: getComputedStyle(body).paddingBottom }
 })
 
+// The switch's drawn track is shorter than its hit area. Verify every corner
+// of the central 44 px square really reaches the control.
+const hit44 = async (control: Locator) => {
+  await control.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await expect.poll(() => control.evaluate(el => {
+    const { x, y, width, height } = el.getBoundingClientRect()
+    return [-21.1, 21.1].flatMap(dx => [-21.1, 21.1].flatMap(dy => {
+      const target = document.elementFromPoint(x + width / 2 + dx, y + height / 2 + dy)
+      return el.contains(target) ? [] : [`${el.getAttribute('data-testid') ?? el.getAttribute('role')} (${x},${y}, ${width}×${height}) missed (${dx},${dy}): ${target?.outerHTML.slice(0, 160)}`]
+    }))
+  })).toEqual([])
+}
+
 test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browser }, info) => {
   // Three made-up screenshots: two of a computer, one of a phone.
   const shot = async (width: number, height: number, hue: number) => {
@@ -66,13 +84,20 @@ test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browse
     return png
   }
   const images = [await shot(1440, 900, 260), await shot(1440, 900, 180), await shot(390, 844, 30)]
-  const core = await startCore(() => undefined, async (data) => {
+  const core = await startCore(({ method, params }) => {
+    if (method === 'machine.list') return { machines: [{ name: BUILDER, state: 'connected' }] }
+    if (method === 'machine.exec' && params?.argv?.[2]?.includes('[ -d "$1" ] || exit 5')) {
+      const path = params.on === BUILDER ? CLONE_PATH : params.on === undefined ? PROJECT_PATH : undefined
+      return { code: params.argv[4] === path && params.argv[5] === '' && params.argv[6] === '' ? 0 : 3, stdout: '' }
+    }
+  }, async (data) => {
+    await writeFile(join(data, 'machine-label.txt'), HOST)
     const dir = join(data, 'projects')
     const json = (file: string, v: unknown) => writeFile(join(dir, file), JSON.stringify(v))
     for (const d of ['templates', 'tasks', 'runs', 'shots/WH-3']) await mkdir(join(dir, d), { recursive: true })
     await json('pm.json', { v: 1, enabled: true })
     await json('projects.json', { v: 1, projects: [
-      { key: 'WH', name: `Project ${LONG}`, machine: '', path: `/workspace/${LONG}/${LONG}`, template: 'wherdr', base: `feature/${LONG}`, addedAt: 1 },
+      { key: 'WH', name: `Project ${LONG}`, machine: '', path: PROJECT_PATH, machines: [BUILDER_KEY], clones: { [BUILDER_KEY]: CLONE_PATH }, template: 'wherdr', base: `feature/${LONG}`, addedAt: 1 },
     ] })
     await json('templates/wherdr.json', { ...wherdr, prefs: { agent: 'claude', model: `model-${LONG}`, reviewAgent: 'codex', reviewModel: `model-${LONG}` } })
     await Promise.all(SHOTS.map((f, i) => writeFile(join(dir, 'shots/WH-3', f), images[i]!)))
@@ -91,6 +116,39 @@ test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browse
     await core.open(p, '/#/settings?section=projects&project=WH&tab=general')
     await expect(p.locator('[data-testid="pm-setup-copy"], .sheet-form .settings-hint').first()).toBeVisible() // loaded
     await expect(p.getByTestId('pm-save')).toHaveCount(0) // every field saves by itself
+    const home = p.getByTestId('pm-home-machine')
+    const fallback = p.getByTestId('pm-offline-fallback')
+    const anchor = p.getByTestId('pm-machine-anchor')
+    const clone = p.getByTestId('pm-machine').filter({ hasText: BUILDER })
+    const placement = async (machine: string, on: boolean) => {
+      await expect(home).toHaveText(machine)
+      await expect(fallback).toHaveAttribute('aria-checked', String(on))
+      await expect((machine === HOST ? anchor : clone).getByTestId('pm-machine-home')).toBeVisible()
+      await expect(p.getByTestId('pm-machine-home')).toHaveCount(1)
+      await expect(anchor).toContainText(PROJECT_PATH)
+      await expect(clone).toContainText(CLONE_PATH)
+    }
+    // Both devices change both settings. The desktop starts with the values
+    // the phone saved, then switches them back through the same controls.
+    const desktop = size === 'desktop'
+    const activate = (control: Locator) => desktop ? control.click() : control.tap()
+    await placement(desktop ? BUILDER : HOST, !desktop)
+    await hit44(home)
+    await hit44(fallback)
+    await activate(home)
+    const choice = p.getByRole('option', { name: desktop ? HOST : BUILDER, exact: true })
+    await expect(choice).toBeVisible()
+    if (!desktop) await hit44(choice)
+    await expect.poll(() => p.getByRole('listbox').evaluate(el => {
+      const r = el.getBoundingClientRect()
+      return r.left >= 0 && r.right <= window.innerWidth
+    })).toBe(true)
+    await activate(choice)
+    await expect(home).toHaveText(desktop ? HOST : BUILDER)
+    await activate(fallback)
+    await placement(desktop ? HOST : BUILDER, desktop)
+    await p.reload()
+    await placement(desktop ? HOST : BUILDER, desktop)
     expect(await overflows(p)).toEqual([])
     await wide(p, size)
     expect(await bottom(p)).toEqual({ band: 0, clipped: false })

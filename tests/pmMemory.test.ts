@@ -83,7 +83,7 @@ describe('the memory hold', () => {
       expect(await memoryHold()).toBeUndefined()
       // herdr-core says it went offline since the last reading: nothing starts there.
       const gone = { ...deps, call: async (m: string) => (m === 'machine.list' ? { machines: [{ name: 'box', state: 'disconnected' }] } : call(m)) }
-      expect(await placeFor(gone as never, next)).toMatchObject({ hold: expect.stringContaining('box: offline') })
+      expect(await placeFor(gone as never, next)).toEqual({ hold: 'Waits for box (offline)', waitFor: 'm1' })
 
       // Memory back, a wake's held task still holds to its autopilot: over atOnce it waits, with why; off, the hold goes.
       const held = await store.saveTask({ ...(await store.addTask({ project: 'BB', title: 'Held', type: 'simple' })), autopilot: true, held: 'Waits for memory on box' })
