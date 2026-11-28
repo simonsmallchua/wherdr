@@ -116,8 +116,10 @@ test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browse
     await core.open(p, '/#/settings?section=projects&project=WH&tab=general')
     await expect(p.locator('[data-testid="pm-setup-copy"], .sheet-form .settings-hint').first()).toBeVisible() // loaded
     await expect(p.getByTestId('pm-save')).toHaveCount(0) // every field saves by itself
+    const machines = p.getByTestId('pm-machines')
+    const homeScope = 'Applies to new tasks only.'
     const homes = p.getByTestId('pm-set-home')
-    const fallback = p.getByTestId('pm-offline-fallback')
+    const fallback = machines.getByTestId('pm-offline-fallback')
     const anchor = p.getByTestId('pm-machine-anchor')
     const clone = p.getByTestId('pm-machine').filter({ hasText: BUILDER })
     const hostHome = anchor.getByTestId('pm-set-home')
@@ -128,6 +130,7 @@ test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browse
       await expect(current).toBeDisabled()
       await expect(current.getByTestId('pm-machine-home')).toBeVisible()
       await expect(alternate).toHaveAccessibleName(`Make ${hostIsHome ? BUILDER : HOST} Home`)
+      await expect(alternate).toHaveAccessibleDescription(homeScope)
       await expect(alternate).toBeEnabled()
       await expect(alternate).toHaveText(/^home$/i)
       await expect(alternate.getByTestId('pm-machine-home')).toHaveCount(0)
@@ -140,6 +143,17 @@ test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browse
     const desktop = size === 'desktop'
     const activate = (control: Locator) => desktop ? control.click() : control.tap()
     await placement(true, true)
+    await expect(machines.getByText(/applies to new tasks only/i)).toHaveCount(0)
+    await expect(fallback).toHaveAccessibleName('Offline fallback')
+    const [pickerBox, strategyBox, labelBox, switchBox] = await Promise.all([
+      machines.getByTestId('pm-placement').boundingBox(),
+      machines.getByTestId('pm-strategy').boundingBox(),
+      machines.getByText('Offline fallback', { exact: true }).boundingBox(),
+      fallback.boundingBox(),
+    ])
+    const placementBottom = Math.max(pickerBox!.y + pickerBox!.height, strategyBox!.y + strategyBox!.height)
+    expect(Math.min(labelBox!.y, switchBox!.y)).toBeGreaterThanOrEqual(placementBottom)
+    expect(switchBox!.x).toBeGreaterThanOrEqual(labelBox!.x + labelBox!.width)
     await hit44(fallback)
     // Both devices take Home to the clone and back to the original host.
     for (const [control, label, hostIsHome] of [[cloneHome, BUILDER, false], [hostHome, HOST, true]] as const) {
@@ -149,7 +163,9 @@ test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browse
       await hit44(control)
       if (desktop) {
         await control.hover()
-        await expect(p.locator('[data-slot="text"]').filter({ hasText: `Make ${label} Home` })).toBeVisible()
+        const tooltip = p.locator('[data-slot="text"]').filter({ hasText: `Make ${label} Home` })
+        await expect(tooltip).toBeVisible()
+        await expect(tooltip).toHaveText(`Make ${label} Home. ${homeScope}`)
       }
       await activate(control)
       await expect(control.getByTestId('pm-machine-home')).toBeVisible()

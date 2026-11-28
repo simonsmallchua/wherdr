@@ -125,8 +125,8 @@ unpublished work, sessions, and credentials stay where they are. Coordinators
 still use their original machine and folder; if that machine is offline, wherdr
 does not start a second coordinator elsewhere.
 
-**Offline fallback** is on by default, including for existing projects. If Home
-(or the machine explicitly requested for a new task) is offline, a new task can
+**Offline fallback**, after **Placement**, is on by default, including for existing projects.
+If Home (or the machine explicitly requested for a new task) is offline, a new task can
 start on another enabled, online, ready machine when placement allows it. If no
 alternate passes the readiness checks (including repository identity), it waits.
 Turn fallback off to wait for the preferred machine instead. This setting does
