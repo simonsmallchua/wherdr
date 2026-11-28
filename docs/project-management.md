@@ -312,9 +312,11 @@ its message under the field and keeps what you typed.
   information only: a later change to the template, or its deletion, does not
   reach the project.
 - **Machines**: the machines its tasks may run on. The first is the project's
-  original machine and folder. Use [Home machine and Offline fallback](machines.md#choose-a-projects-home-machine)
-  to choose where new work prefers to start and what happens when that machine is
-  offline. *Add a machine* picks one of the connected
+  original machine and folder. Click the **Home** button with the house beside
+  a machine's name to make it the preferred Home for new work; the current
+  Home is highlighted. Use
+  [Offline fallback](machines.md#choose-a-projects-home-machine) to choose what
+  happens when that machine is offline. *Add a machine* picks one of the connected
   machines and takes the path of the repository's clone there (`~/project`); once
   saved, wherdr runs that machine's readiness check (see *Start on…* under
   [Board](#board)) and shows *Ready* or what is missing. Each machine shows its

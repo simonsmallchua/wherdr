@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { mountSuspended as mountNuxt, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { getQuery, readBody, setResponseStatus } from 'h3'
 import { nextTick } from 'vue'
 import ProjectsSettings from '~/components/ProjectsSettings.vue'
@@ -8,6 +8,10 @@ import { NONE } from '~/utils/selectNone'
 import type { PmOverview, Project } from '#shared/pm/project'
 import type { Prefs } from '#shared/pm/workflow'
 import { pick, selectLabels, selectValue } from '../helpers/select'
+
+// These isolated mounts don't have UApp's tooltip provider.
+const mountSuspended = (component: typeof ProjectsSettings, options: { props: { active: boolean }, route?: string }) =>
+  mountNuxt(component, { ...options, global: { stubs: { UTooltip: { template: '<slot />' } } } })
 
 // A fake server: the same rules as server/utils/pmStore.ts, in memory.
 let state: PmOverview

@@ -9,8 +9,10 @@ import type { Project } from '#shared/pm/project'
 import { machineNow, type MachineView } from '#shared/pm/placement'
 import { WEIGHT_DEFAULTS, type Weight } from '#shared/pm/weight'
 import type { MachineInfo } from '#shared/types'
-import { NONE } from '~/utils/selectNone'
-import { pick, select, selectLabels, selectValue } from '../helpers/select'
+import { pick, selectLabels } from '../helpers/select'
+
+const homeButton = 'button[data-testid="pm-set-home"]'
+const homeBadge = '[data-testid="pm-machine-home"]'
 
 const posts: [string, Record<string, unknown>][] = []
 let updateError = ''
@@ -27,14 +29,17 @@ let live: unknown = { machines: [], next: null }
 registerEndpoint('/api/pm/project-machines', () => live)
 
 const m = (key: string, label: string, status: MachineInfo['status'] = 'online') => ({ key, label, local: !key, status, error: null }) as MachineInfo
+const mountMachines = (project: Project, workspace?: string) => mountSuspended(ProjectMachines, {
+  props: { project, workspace }, global: { stubs: { UTooltip: { template: '<slot />' } } },
+})
 let w: Awaited<ReturnType<typeof mountSuspended>> | null = null
 afterEach(() => { w?.unmount(); w = null; posts.length = 0; updateError = ''; live = { machines: [], next: null } })
 
 it('adds a connected machine with its clone, shows its check, and removes one', async () => {
   herdrState.value = { ok: true, workspaces: [], panes: [], machines: [m('', 'Host'), m('a', 'Laptop'), m('b', 'Builder'), m('c', 'Away', 'offline')] }
   const project = { key: 'WEB', name: 'Web', machine: '', path: '~/project', machines: ['', 'a'], clones: { a: '~/web' } } as Project
-  const b = w = await mountSuspended(ProjectMachines, { props: { project } })
-  expect(b.text()).toContain('Host Home')
+  const b = w = await mountMachines(project)
+  expect(b.get('[data-testid="pm-machine-anchor"]').get(homeButton).get(homeBadge).text()).toMatch(/^home$/i)
   await vi.waitFor(() => expect(b.find('[data-testid="pm-machine-memory"]').text()).toBe('pressure normal, ≈8.3 GB available of 18.0 GB'))
   expect(b.findAll('[data-testid="pm-machine-ready"]').map(x => x.text())).toEqual(['Not checked yet'])
   await b.setProps({ ready: { a: '' } })
@@ -65,62 +70,84 @@ it('adds a connected machine with its clone, shows its check, and removes one', 
   expect(b.findAll('[data-testid="pm-machine-paused"]').map(x => x.text())).toEqual(['Paused for this project: no new task starts here'])
 })
 
-it('offers enabled project folders, keeps the offline Home selected, and moves only its badge after a save', async () => {
+it('offers Home on eligible rows, keeps an offline Home, and moves only the badge after a save', async () => {
   herdrState.value = { ok: true, workspaces: [], panes: [], machines: [
     m('', 'Host', 'offline'), m('a', 'Laptop'), m('b', 'Builder', 'offline'), m('c', 'Paused'),
     m('d', 'No folder'), { ...m('e', 'Session'), session: 'named' }, m('f', 'Not configured'), m('g', 'Connecting', 'connecting'),
   ] }
   const project: Project = { key: 'WEB', name: 'Web', machine: '', path: '~/project', addedAt: 1, machines: ['a', 'b', 'c', 'd', 'e', 'g'],
     clones: { a: '~/web', b: '~/offline-web', c: '~/paused-web', e: '~/session-web', g: '~/connecting-web' }, paused: ['c'], preferredMachine: 'b' }
-  const b = w = await mountSuspended(ProjectMachines, { props: { project } })
-  const badge = '[data-testid="pm-machine-home"]'
+  const b = w = await mountMachines(project)
+  const clone = (label: string) => b.findAll('[data-testid="pm-machine"]').find(row => row.text().startsWith(label))!
   const anchor = b.get('[data-testid="pm-machine-anchor"]')
-  const [laptop, builder] = b.findAll('[data-testid="pm-machine"]')
-  expect(selectLabels(b, 'pm-home-machine')).toEqual(['Host', 'Laptop', 'Builder (offline)'])
-  expect(select(b, 'pm-home-machine').props('items')).toContainEqual({ label: 'Builder (offline)', value: 'b', disabled: true })
-  expect(selectValue(b, 'pm-home-machine')).toBe('b')
-  expect(builder!.find(badge).exists()).toBe(true)
-  expect(anchor.find(badge).exists()).toBe(false)
+  const laptop = clone('Laptop')
+  const builder = clone('Builder')
+  expect(b.findAll(homeButton)).toHaveLength(7)
+  expect(anchor.get(homeButton).attributes('aria-label')).toBe('Make Host Home')
+  expect(anchor.get(homeButton).attributes('disabled')).toBeUndefined()
+  expect(laptop.get(homeButton).attributes('aria-label')).toBe('Make Laptop Home')
+  expect(laptop.get(homeButton).attributes('disabled')).toBeUndefined()
+  expect(builder.get(homeButton).attributes('aria-label')).toBe('Home: Builder')
+  expect(builder.get(homeButton).attributes('disabled')).toBeDefined()
+  expect(builder.get(homeButton).get(homeBadge).text()).toMatch(/^home$/i)
+  expect(b.findAll(homeBadge)).toHaveLength(1)
+  for (const label of ['Paused', 'No folder', 'Session', 'Connecting']) {
+    const control = clone(label).get(homeButton)
+    expect(control.attributes('aria-label')).toBe(`Make ${label} Home`)
+    expect(control.attributes('disabled')).toBeDefined()
+  }
 
   updateError = 'This folder does not exist'
-  await pick(b, 'pm-home-machine', 'a')
+  await laptop.get(homeButton).trigger('click')
   await vi.waitFor(() => expect(b.get('[role="alert"]').text()).toBe(updateError))
-  expect(selectValue(b, 'pm-home-machine')).toBe('b')
+  expect(builder.get(homeButton).find(homeBadge).exists()).toBe(true)
+  expect(laptop.get(homeButton).find(homeBadge).exists()).toBe(false)
   expect(b.emitted('changed')).toBeUndefined()
   updateError = ''
-  await pick(b, 'pm-home-machine', 'a')
+  await laptop.get(homeButton).trigger('click')
   await vi.waitFor(() => expect(b.emitted('changed')).toHaveLength(1))
   expect(posts).toEqual([
     ['update', { key: 'WEB', preferredMachine: 'a' }],
     ['update', { key: 'WEB', preferredMachine: 'a' }],
   ])
   await b.setProps({ project: { ...project, preferredMachine: 'a' } })
-  expect(selectValue(b, 'pm-home-machine')).toBe('a')
-  expect(laptop!.find(badge).exists()).toBe(true)
-  expect(builder!.find(badge).exists()).toBe(false)
+  expect(laptop.get(homeButton).attributes('aria-label')).toBe('Home: Laptop')
+  expect(laptop.get(homeButton).attributes('disabled')).toBeDefined()
+  expect(laptop.get(homeButton).find(homeBadge).exists()).toBe(true)
+  expect(builder.get(homeButton).attributes('aria-label')).toBe('Make Builder Home')
+  expect(builder.get(homeButton).attributes('disabled')).toBeDefined()
+  expect(builder.get(homeButton).find(homeBadge).exists()).toBe(false)
   expect(anchor.text()).toContain('~/project')
   expect(anchor.find('[data-testid="pm-machine-remove"]').exists()).toBe(false)
-  expect(laptop!.text()).toContain('~/web')
-  expect(laptop!.find('[data-testid="pm-machine-remove"]').exists()).toBe(true)
-  expect(builder!.text()).toContain('~/offline-web')
-  expect(builder!.find('[data-testid="pm-machine-check"]').exists()).toBe(true)
+  expect(laptop.text()).toContain('~/web')
+  expect(laptop.find('[data-testid="pm-machine-remove"]').exists()).toBe(true)
+  expect(builder.text()).toContain('~/offline-web')
+  expect(builder.find('[data-testid="pm-machine-check"]').exists()).toBe(true)
 
-  await pick(b, 'pm-home-machine', NONE)
+  await anchor.get(homeButton).trigger('click')
   await vi.waitFor(() => expect(b.emitted('changed')).toHaveLength(2))
   expect(posts[2]).toEqual(['update', { key: 'WEB', preferredMachine: '' }])
   await b.setProps({ project: { ...project, preferredMachine: '' } })
-  expect(anchor.find(badge).exists()).toBe(true)
-  expect(b.findAll(badge)).toHaveLength(1)
+  expect(anchor.get(homeButton).attributes('aria-label')).toBe('Home: Host')
+  expect(anchor.get(homeButton).attributes('disabled')).toBeDefined()
+  expect(anchor.get(homeButton).find(homeBadge).exists()).toBe(true)
+  expect(laptop.get(homeButton).attributes('aria-label')).toBe('Make Laptop Home')
+  expect(laptop.get(homeButton).attributes('disabled')).toBeUndefined()
+  expect(b.findAll(homeBadge)).toHaveLength(1)
 })
 
 it('explains when no eligible Home can replace the saved one', async () => {
   herdrState.value = { ok: true, workspaces: [], panes: [], machines: [m('', 'Host'), m('a', 'Anchor'), m('b', 'Away', 'offline')] }
   const project: Project = { key: 'WEB', name: 'Web', machine: 'a', path: '~/project', addedAt: 1,
     machines: ['b'], clones: { b: '~/remote-web' }, paused: ['a'], preferredMachine: 'b' }
-  const b = w = await mountSuspended(ProjectMachines, { props: { project } })
-  expect(selectValue(b, 'pm-home-machine')).toBe('b')
-  expect(selectLabels(b, 'pm-home-machine')).toEqual(['Away (offline)'])
-  expect(select(b, 'pm-home-machine').props('disabled')).toBe(true)
+  const b = w = await mountMachines(project)
+  const anchor = b.get('[data-testid="pm-machine-anchor"]').get(homeButton)
+  const away = b.get('[data-testid="pm-machine"]').get(homeButton)
+  expect(anchor.attributes('aria-label')).toBe('Make Anchor Home')
+  expect(anchor.attributes('disabled')).toBeDefined()
+  expect(away.attributes('aria-label')).toBe('Home: Away')
+  expect(away.attributes('disabled')).toBeDefined()
+  expect(away.find(homeBadge).exists()).toBe(true)
   expect(b.get('[data-testid="pm-home-unavailable"]').text()).toContain('No eligible Home machine')
   expect(selectLabels(b, 'pm-machine-pick')).toEqual(['Host'])
 })
@@ -128,11 +155,12 @@ it('explains when no eligible Home can replace the saved one', async () => {
 it('defaults offline fallback on and lets a member override it or follow its workspace again', async () => {
   herdrState.value = { ok: true, workspaces: [], panes: [], machines: [m('', 'Host')] }
   const project: Project = { key: 'WEB', name: 'Web', machine: '', path: '~/project', addedAt: 1, workspace: 'ROOT' }
-  const b = w = await mountSuspended(ProjectMachines, { props: { project, workspace: 'Workspace' } })
+  const b = w = await mountMachines(project, 'Workspace')
   const toggle = b.get('[data-testid="pm-offline-fallback"]')
   const follow = b.get('[data-testid="pm-follow-offlineFallback"]')
   expect(toggle.attributes('aria-checked')).toBe('true')
   expect(follow.text()).toBe('From Workspace')
+  expect(b.find('[data-testid="pm-home-unavailable"]').exists()).toBe(false) // the current Home is still eligible
   await toggle.trigger('click')
   await vi.waitFor(() => expect(b.emitted('changed')).toHaveLength(1))
   expect(posts[0]).toEqual(['update', { key: 'WEB', offlineFallback: false }])
@@ -167,7 +195,7 @@ it('shows each machine live: full, paused, offline and free, and where the next 
     ].map(v => machineNow({ ...v, label: v.key || 'Host' })),
     next: { task: 'WEB-7', title: 'Fix the header', weight: 'heavy', on: 'b' },
   }
-  const b = w = await mountSuspended(ProjectMachines, { props: { project } })
+  const b = w = await mountMachines(project)
   await vi.waitFor(() => expect(b.findAll('[data-testid="machine-takes"]')).toHaveLength(4))
   const takes = b.findAll('[data-testid="machine-takes"]').map(x => x.text())
   expect(takes).toEqual([
