@@ -21,6 +21,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Antigravity's icon** uses the official product mark in pickers and conversations instead of a generic orbit.
 - **Keep the worker while a plan awaits approval.** For the [plan approval workflow convention](docs/project-management.md#agents-of-a-task-that-waits-for-you), neither the idle timer nor memory pressure releases the worker, so *Send back* can return to the same conversation. Explicit stops, crashes or restarts, and normal cleanup after approval are unchanged.
 - **Tailnet access retries automatically after a reboot.** While Tailscale starts, wherdr shows "Tailscale is not up yet" instead of the generic network refusal. The page reloads every three seconds so you can reconnect without refreshing manually.
 - **Reviewing: the keys no longer act behind a window open over the sheet.** With a task's file from *To review* (or a confirmation) open over *Tasks to review*, `A`, `R` and the arrows no longer approve, reject or move to another task behind it.

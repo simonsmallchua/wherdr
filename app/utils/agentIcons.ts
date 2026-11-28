@@ -8,7 +8,7 @@ export const AGENT_ICON: Record<string, string> = {
   opencode: 'i-lucide-code-xml',
   kimi: 'i-lucide-moon-star',
   cmd: 'i-lucide-square-terminal',
-  agy: 'i-lucide-orbit',
+  agy: 'i-herdr-antigravity',
   hermes: 'i-lucide-feather',
 }
 

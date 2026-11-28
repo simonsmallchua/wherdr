@@ -7,6 +7,7 @@ describe('agentIcon', () => {
     expect(agentIcon('claude')).toBe('i-herdr-claude-code')
     expect(agentIcon('codex')).toBe('i-herdr-codex')
     expect(agentIcon('omp')).toBe('i-herdr-omp')
+    expect(agentIcon('agy')).toBe('i-herdr-antigravity')
   })
 
   it('has no logo for unknown agents, terminals or inherited keys', () => {
