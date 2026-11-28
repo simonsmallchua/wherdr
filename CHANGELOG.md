@@ -45,6 +45,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Antigravity's icon** uses the official product mark in pickers and conversations instead of a generic orbit.
 - **Keep the worker while a plan awaits approval.** For the [plan approval workflow convention](docs/project-management.md#agents-of-a-task-that-waits-for-you), neither the idle timer nor memory pressure releases the worker, so *Send back* can return to the same conversation. Explicit stops, crashes or restarts, and normal cleanup after approval are unchanged.
 - **Tailnet access retries automatically after a reboot.** While Tailscale starts, wherdr shows "Tailscale is not up yet" instead of the generic network refusal. The page reloads every three seconds so you can reconnect without refreshing manually.
 - **A line of a report file can no longer break the engine's read of a worker's or reviewer's end signal.** The read cut the output of one script at a fixed separator line, so a report holding that line shifted every section after it and a reviewer's valid verdict was refused. Each read now draws its own random separator.
