@@ -34,6 +34,14 @@ const eligibleHomes = computed(() => configured.value.filter(k => {
 }))
 const canChooseHome = computed(() => eligibleHomes.value.length > 0)
 const homeLabel = (k: string) => home.value === k ? tl(`Home: ${labelOf(k)}`) : tl(`Make ${labelOf(k)} Home`)
+const homeScope = tl('Applies to new tasks only.', 'S’applique uniquement aux nouvelles tâches.')
+const homeTip = ref<string>()
+function setHomeTip(k: string, open: boolean) {
+  if (open) homeTip.value = k
+  else if (homeTip.value === k) homeTip.value = undefined
+}
+const fallbackLabel = tl('Offline fallback', 'Repli hors ligne')
+const fallbackHint = tl('If Home or the requested machine is offline, try another eligible machine instead of waiting.', 'Si la machine Home ou la machine demandée est hors ligne, essayer une autre machine admissible plutôt que d’attendre.')
 const selectSize = { base: 'min-h-[44px] min-w-[44px]', item: 'min-h-[44px] items-center' }
 const machineMenu = { ...selectSize, content: 'w-max min-w-(--reka-select-trigger-width) max-w-[calc(100vw-2rem)]', itemLabel: 'whitespace-normal wrap-anywhere' }
 onMounted(loadMemory)
@@ -134,8 +142,13 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
     <div v-for="(k, i) in configured" :key="k" class="pm-machine" :data-testid="i === 0 ? 'pm-machine-anchor' : 'pm-machine'">
       <span class="pm-machine-heading">
         <span class="pm-machine-name">{{ labelOf(k) }}</span>
-        <UTooltip :text="homeLabel(k)">
-          <span class="pm-home-trigger">
+        <UTooltip
+          :text="`${homeLabel(k)}. ${homeScope}`"
+          :ui="{ content: 'h-auto min-h-6 max-w-[min(20rem,calc(100vw-2rem))]', text: 'overflow-visible text-clip whitespace-normal wrap-anywhere' }"
+          :open="homeTip === k"
+          @update:open="setHomeTip(k, $event)"
+        >
+          <span class="pm-home-trigger" @focusin="($event.target as HTMLElement).matches(':focus-visible') && setHomeTip(k, true)" @focusout="setHomeTip(k, false)">
             <UButton
               type="button"
               color="neutral"
@@ -144,6 +157,7 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
               icon="i-lucide-house"
               class="pm-home-button"
               :aria-label="homeLabel(k)"
+              :aria-description="homeScope"
               :aria-pressed="home === k"
               :disabled="busy !== '' || home === k || !eligibleHomes.includes(k)"
               data-testid="pm-set-home"
@@ -177,10 +191,6 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
     </form>
     <small class="muted">{{ tl('Tasks may start on these machines, each in its own clone of the repository.') }}</small>
     <small v-if="!canChooseHome" class="muted" data-testid="pm-home-unavailable">{{ tl('No eligible Home machine. Enable an online machine with a project folder.') }}</small>
-    <small class="muted">{{ tl('Home applies to new tasks only. Changing it here does not move existing work, project folders, or coordinators.') }}</small>
-    <USwitch :model-value="p.offlineFallback !== false" :label="tl('Offline fallback')" :ui="{ label: 'flex min-h-[44px] items-center' }" size="xl" class="pm-switch" :disabled="busy !== ''" data-testid="pm-offline-fallback" @update:model-value="setFallback" />
-    <small class="muted">{{ tl('When Home or the requested machine is offline, try another enabled machine where the new task fits. Turn off to wait for it.') }}</small>
-    <ProjectFollow :project="p" field="offlineFallback" :workspace="workspace ?? ''" @followed="emit('changed')" />
     <label class="pm-placement">
       <span>{{ tl('Placement') }}</span>
       <USelect v-model="strategy" :items="strategies" :ui="selectSize" size="lg" :disabled="busy !== ''" :aria-label="tl('Placement strategy')" data-testid="pm-placement" />
@@ -195,6 +205,18 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
       </svg>
       <small class="muted" data-testid="pm-strategy">{{ tl(STRATEGY_HINTS[strategy]) }}</small>
     </span>
+    <label class="settings-toggle pm-fallback">
+      <span>
+        <b>{{ fallbackLabel }}</b>
+        <small>{{ fallbackHint }}</small>
+      </span>
+      <USwitch
+        :model-value="p.offlineFallback !== false" :aria-label="fallbackLabel" :aria-description="fallbackHint"
+        size="xl" class="pm-switch shrink-0" :disabled="busy !== ''" data-testid="pm-offline-fallback"
+        @update:model-value="setFallback"
+      />
+    </label>
+    <ProjectFollow :project="p" field="offlineFallback" :workspace="workspace ?? ''" @followed="emit('changed')" />
     <p v-if="live" class="pm-next mono" :class="{ wait: !live.next?.on || live.next?.why }" data-testid="pm-next">
       {{ live.next ? nextText(live.next) : tl('Next: no task to do') }}
       <small v-if="live.next" class="muted">{{ live.next.title }}</small>
@@ -232,6 +254,8 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
 .pm-ready { grid-column: 1 / -1; color: var(--muted); overflow-wrap: anywhere; }
 .pm-ready.bad { color: var(--blocked); }
 .pm-placement { display: flex; align-items: center; gap: 10px; }
+.pm-fallback { padding: 8px 2px 0; border: 0; border-top: 1px solid var(--line-soft); background: transparent; }
+.pm-fallback > span { min-width: 0; overflow-wrap: anywhere; }
 .pm-machine-add { display: grid; grid-template-columns: minmax(0, 160px) minmax(0, 1fr) auto; gap: 8px; }
 .pm-machine-add > button { min-width: 44px; min-height: 44px; }
 @media (max-width: 520px) {
