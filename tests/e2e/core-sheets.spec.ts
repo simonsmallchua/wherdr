@@ -2,7 +2,12 @@ import { test, expect, type Locator, type Page } from '@playwright/test'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { startCore } from './core'
-import { wherdr } from '../../shared/pm/examples'
+import type { CoreTerminal } from '../../shared/coreInventory'
+import type { Board } from '../../shared/pm/board'
+import { CAPACITY_SCRIPT } from '../../shared/pm/capacity'
+import { vibe, wherdr } from '../../shared/pm/examples'
+import type { Task } from '../../shared/pm/run'
+import { KIND_PROBE_SCRIPT } from '../../server/utils/agentAvailability'
 
 // The project sheet (General) and the task sheet (To do at its merge step, three screenshots),
 // on the phone and at 1440x900, with long texts: nothing wider than the sheet, no
@@ -204,6 +209,121 @@ test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browse
     const desktop = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     await check(desktop, 'desktop')
     await desktop.close()
+  } finally {
+    await core.stop()
+  }
+})
+
+test('project Home and offline fallback control where new workers start', async ({ page }) => {
+  const localHome = '/home/anchor', remoteHome = '/home/builder'
+  const origin = 'https://example.invalid/fixture/project.git'
+  const terminals = new Map<string, CoreTerminal>()
+  let connected = true
+  const machines = () => [{ name: BUILDER, state: connected ? 'connected' : 'disconnected' }]
+  const execResult = (out = '', code = 0) => ({ code, stdout: Buffer.from(out).toString('base64') })
+  const core = await startCore(({ method, params }) => {
+    if (method === 'machine.list') return { machines: machines() }
+    if (method === 'terminal.list') return { machines: machines(), terminals: [...terminals.values()], hidden_finished: 0 }
+    if (method === 'terminal.get') return terminals.get(params.terminal)
+    if (method === 'terminal.run') {
+      const address = `${params.on ? `${params.on}/` : ''}t${terminals.size + 1}`
+      terminals.set(address, { address, cwd: params.cwd, state: 'running', agent: 'claude', labels: params.labels })
+      return { address }
+    }
+    if (method !== 'machine.exec') return
+    if (params.on !== undefined && (params.on !== BUILDER || !connected)) return execResult('', 1)
+    const [, , script, , path, arg2, arg3] = params.argv as string[]
+    const home = params.on ? remoteHome : localHome
+    const repo = `${home}/project`
+    if (script === CAPACITY_SCRIPT) return execResult('cores: 8\nMemTotal: 33554432 kB\nMemAvailable: 25165824 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB')
+    if (script === KIND_PROBE_SCRIPT) return execResult('claude')
+    if (script === 'printf %s "$HOME"') return execResult(home)
+    if (script?.includes('[ -d "$1" ] || exit 5')) return path === repo && arg2 === '' && arg3 === '' ? execResult('git') : execResult('', 3)
+    if (script?.includes('wherdr-ready-check')) return path === repo
+      ? execResult(`clone ok ${origin}\nfetch ok\npush ok\nagent:claude ok\npm ok\ndisk ok 9999999`)
+      : execResult('clone fail no git repository')
+    if (script === 'git -C "$1" remote get-url origin') return path === repo ? execResult(origin) : execResult('', 1)
+    if (script?.includes('for-each-ref')) return execResult('main\n\x1emain\n\x1fmain')
+    if (script?.includes('worktree add')) return execResult('', path === repo ? 0 : 1)
+    if (script?.includes('df -Pk /tmp')) return execResult('9999999')
+    if (script?.startsWith('repo=$1 dir=$2 lock=$3')) return execResult('share no node_modules nolock\nneed')
+    if (script === 'mkdir -p "$(dirname "$1")" && cat > "$1"') return execResult()
+    return execResult('', 1)
+  }, async (data) => {
+    await writeFile(join(data, 'machine-label.txt'), HOST)
+    const dir = join(data, 'projects')
+    const json = (file: string, value: unknown) => writeFile(join(dir, file), JSON.stringify(value))
+    for (const folder of ['workflows', 'tasks', 'runs']) await mkdir(join(dir, folder), { recursive: true })
+    await json('pm.json', { v: 1, enabled: true, workflows: 1 })
+    await json('projects.json', { v: 1, projects: [{
+      key: 'PL', name: 'Placement fixture', addedAt: 1, machine: '', path: `${localHome}/project`,
+      machines: [BUILDER_KEY], clones: { [BUILDER_KEY]: '~/project' }, placement: 'home',
+      visibility: { value: 'private', at: 1, by: 'user' },
+    }] })
+    await json('workflows/PL.json', { ...vibe, id: 'pl' })
+    await Promise.all(['Online Home', 'Offline with fallback', 'Fallback off', 'Anchor paused'].map((title, i) => {
+      const id = `PL-${i + 1}`
+      return json(`tasks/${id}.json`, { id, project: 'PL', title, description: '', type: 'simple', state: 'todo', createdAt: i + 1 })
+    }))
+  })
+  const start = async (id: string): Promise<Task> => {
+    const response = await page.request.post(`${core.url}/api/pm/task-start`, { headers: { Origin: core.url }, data: { id } })
+    await expect(response, `Start ${id}`).toBeOK()
+    return (await response.json()).task
+  }
+  const launches = () => core.calls.filter(c => c.method === 'terminal.run').map(({ params }) => ({
+    task: params.labels?.['wherdr.task'], run: params.labels?.['wherdr.run'], on: params.on,
+  }))
+  const expectQueued = async (id: string) => {
+    const task = await start(id)
+    expect(task).toMatchObject({ id, state: 'todo', held: `Waits for ${BUILDER} (offline)`, machineWait: BUILDER_KEY })
+    expect(task.machine).toBeUndefined()
+    expect(task.run).toBeUndefined()
+  }
+  try {
+    await core.open(page, '/#/settings?section=projects&project=PL&tab=general')
+    const anchor = page.getByTestId('pm-machine-anchor')
+    const takeTasks = anchor.getByTestId('pm-machine-on')
+    const builderHome = page.getByTestId('pm-machine').filter({ hasText: BUILDER }).getByTestId('pm-set-home')
+    const fallback = page.getByTestId('pm-offline-fallback')
+    await expect(anchor.getByTestId('pm-set-home')).toHaveAccessibleName(`Home: ${HOST}`)
+    await expect(builderHome).toHaveAccessibleName(`Make ${BUILDER} Home`)
+    await builderHome.tap()
+    await expect(builderHome).toHaveAccessibleName(`Home: ${BUILDER}`)
+    await page.reload()
+    await expect(builderHome).toHaveAccessibleName(`Home: ${BUILDER}`)
+    await expect(fallback).toHaveAttribute('aria-checked', 'true')
+    await expect(takeTasks).toHaveAttribute('aria-checked', 'true')
+
+    const first = await start('PL-1')
+    expect(first).toMatchObject({ state: 'working', machine: BUILDER_KEY, run: expect.any(String) })
+    connected = false
+    const second = await start('PL-2')
+    expect(second).toMatchObject({ state: 'working', machine: '', run: expect.any(String) })
+    const expectedLaunches = [
+      { task: 'PL-1', run: first.run, on: BUILDER },
+      { task: 'PL-2', run: second.run, on: undefined },
+    ]
+    expect(launches()).toEqual(expectedLaunches)
+
+    await fallback.tap()
+    await expect(fallback).toHaveAttribute('aria-checked', 'false')
+    await expectQueued('PL-3')
+    expect(launches()).toEqual(expectedLaunches)
+
+    // Pause the anchor before restoring fallback so the queued start has no eligible window.
+    await takeTasks.tap()
+    await expect(takeTasks).toHaveAttribute('aria-checked', 'false')
+    await fallback.tap()
+    await expect(fallback).toHaveAttribute('aria-checked', 'true')
+    await expectQueued('PL-4')
+
+    const response = await page.request.get(`${core.url}/api/pm/board`)
+    await expect(response).toBeOK()
+    const { cards }: Board = await response.json()
+    expect(cards.find(c => c.id === 'PL-1')).toMatchObject({ machine: BUILDER, terminal: `${BUILDER}/t1` })
+    expect(cards.find(c => c.id === 'PL-2')).toMatchObject({ machine: HOST, terminal: 't2' })
+    expect(launches()).toEqual(expectedLaunches)
   } finally {
     await core.stop()
   }
