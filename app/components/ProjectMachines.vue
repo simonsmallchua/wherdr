@@ -26,17 +26,14 @@ const labelOf = (key: string) => machineInfo(key)?.label || key || tl('This mach
 const configured = computed(() => allowedMachines(p.value))
 const others = computed(() => configured.value.slice(1))
 const home = computed(() => preferredMachineOf(p.value))
-const homeItems = computed(() => configured.value.flatMap(k => {
+const eligibleHomes = computed(() => configured.value.filter(k => {
   const m = machineInfo(k)
   const online = m && (m.local || m.status === 'online')
   const folder = k === p.value.machine ? p.value.path : p.value.clones?.[k]
-  const paused = isPaused(p.value, k)
-  const eligible = !!online && !m?.session && !paused && !!folder?.trim()
-  if (!eligible && k !== home.value) return []
-  const label = labelOf(k)
-  return [{ label: eligible ? label : tl(`${label} (${!online ? 'offline' : paused ? 'paused' : 'unavailable'})`), value: orNone(k), disabled: !eligible }]
+  return !!online && !m?.session && !isPaused(p.value, k) && !!folder?.trim()
 }))
-const canChooseHome = computed(() => homeItems.value.some(item => !item.disabled))
+const canChooseHome = computed(() => eligibleHomes.value.length > 0)
+const homeLabel = (k: string) => home.value === k ? tl(`Home: ${labelOf(k)}`) : tl(`Make ${labelOf(k)} Home`)
 const selectSize = { base: 'min-h-[44px] min-w-[44px]', item: 'min-h-[44px] items-center' }
 const machineMenu = { ...selectSize, content: 'w-max min-w-(--reka-select-trigger-width) max-w-[calc(100vw-2rem)]', itemLabel: 'whitespace-normal wrap-anywhere' }
 onMounted(loadMemory)
@@ -101,10 +98,8 @@ const add = () => run('add', async () => {
   emit('changed')
   await check(k)
 })
-const setHome = (v: string) => {
-  if (!homeItems.value.some(item => item.value === v && !item.disabled)) return
-  const preferredMachine = fromNone(v)
-  if (preferredMachine === home.value) return
+const setHome = (preferredMachine: string) => {
+  if (preferredMachine === home.value || !eligibleHomes.value.includes(preferredMachine)) return
   return run('home', async () => {
     await api('/api/pm/project-update', { key: p.value.key, preferredMachine })
     emit('changed')
@@ -136,28 +131,43 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
 
 <template>
   <div class="pm-machines" data-ui-target="project.machines" data-testid="pm-machines">
-    <div class="pm-machine" data-testid="pm-machine-anchor">
-      <span class="pm-machine-name">{{ labelOf(p.machine) }} <small v-if="home === p.machine" class="mono-label" data-testid="pm-machine-home">{{ tl('Home') }}</small></span>
-      <small class="pm-clone">{{ ltr(shortPath(p.path)) }}</small>
-      <span v-if="others.length || isPaused(p, p.machine)" class="pm-machine-actions">
-        <USwitch :model-value="!isPaused(p, p.machine)" size="xl" class="pm-switch" :disabled="busy !== ''" :aria-label="tl(`Take tasks on ${labelOf(p.machine)}`)" data-testid="pm-machine-on" @update:model-value="setOn(p.machine, $event)" />
-        <i class="pm-slot" /><i class="pm-slot" />
+    <div v-for="(k, i) in configured" :key="k" class="pm-machine" :data-testid="i === 0 ? 'pm-machine-anchor' : 'pm-machine'">
+      <span class="pm-machine-heading">
+        <span class="pm-machine-name">{{ labelOf(k) }}</span>
+        <UTooltip :text="homeLabel(k)">
+          <span class="pm-home-trigger">
+            <UButton
+              type="button"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              icon="i-lucide-house"
+              class="pm-home-button"
+              :aria-label="homeLabel(k)"
+              :aria-pressed="home === k"
+              :disabled="busy !== '' || home === k || !eligibleHomes.includes(k)"
+              data-testid="pm-set-home"
+              @click="setHome(k)"
+            >
+              <small class="mono-label pm-home-label" :data-testid="home === k ? 'pm-machine-home' : undefined">{{ tl('Home') }}</small>
+            </UButton>
+          </span>
+        </UTooltip>
       </span>
-      <small v-if="memOf(p.machine) && !nowOf(p.machine)" class="pm-ready" data-testid="pm-machine-memory">{{ memOf(p.machine) }}</small>
-      <small v-if="isPaused(p, p.machine)" class="pm-ready" data-testid="pm-machine-paused">{{ tl('Paused for this project: no new task starts here') }}</small>
-      <MachineLoad v-if="nowOf(p.machine)" :m="nowOf(p.machine)!" />
-    </div>
-    <div v-for="k in others" :key="k" class="pm-machine" data-testid="pm-machine">
-      <span class="pm-machine-name">{{ labelOf(k) }} <small v-if="home === k" class="mono-label" data-testid="pm-machine-home">{{ tl('Home') }}</small></span>
-      <small class="pm-clone">{{ ltr(p.clones?.[k] ?? '') }}</small>
-      <span class="pm-machine-actions">
+      <small class="pm-clone">{{ ltr(i === 0 ? shortPath(p.path) : p.clones?.[k] ?? '') }}</small>
+      <span v-if="others.length || isPaused(p, k)" class="pm-machine-actions">
         <USwitch :model-value="!isPaused(p, k)" size="xl" class="pm-switch" :disabled="busy !== ''" :aria-label="tl(`Take tasks on ${labelOf(k)}`)" data-testid="pm-machine-on" @update:model-value="setOn(k, $event)" />
-        <UButton color="neutral" variant="ghost" size="sm" icon="i-lucide-refresh-cw" :aria-label="tl(`Check ${labelOf(k)}`)" :disabled="!!checks[k] && 'checking' in checks[k]!" data-testid="pm-machine-check" @click="check(k)" />
-        <UButton color="neutral" variant="ghost" size="sm" icon="i-lucide-x" :aria-label="tl(`Remove ${labelOf(k)}`)" :loading="busy === `rm:${k}`" :disabled="busy !== ''" data-testid="pm-machine-remove" @click="remove(k)" />
+        <template v-if="i === 0">
+          <i class="pm-slot" /><i class="pm-slot" />
+        </template>
+        <template v-else>
+          <UButton color="neutral" variant="ghost" size="sm" icon="i-lucide-refresh-cw" :aria-label="tl(`Check ${labelOf(k)}`)" :disabled="!!checks[k] && 'checking' in checks[k]!" data-testid="pm-machine-check" @click="check(k)" />
+          <UButton color="neutral" variant="ghost" size="sm" icon="i-lucide-x" :aria-label="tl(`Remove ${labelOf(k)}`)" :loading="busy === `rm:${k}`" :disabled="busy !== ''" data-testid="pm-machine-remove" @click="remove(k)" />
+        </template>
       </span>
       <small v-if="memOf(k) && !nowOf(k)" class="pm-ready" data-testid="pm-machine-memory">{{ memOf(k) }}</small>
       <small v-if="isPaused(p, k)" class="pm-ready" data-testid="pm-machine-paused">{{ tl('Paused for this project: no new task starts here') }}</small>
-      <small v-else class="pm-ready" :class="{ bad: status(k).bad }" data-testid="pm-machine-ready">{{ status(k).text }}</small>
+      <small v-else-if="i !== 0" class="pm-ready" :class="{ bad: status(k).bad }" data-testid="pm-machine-ready">{{ status(k).text }}</small>
       <MachineLoad v-if="nowOf(k)" :m="nowOf(k)!" />
     </div>
     <form class="pm-machine-add" @submit.prevent="add">
@@ -166,10 +176,6 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
       <UButton type="submit" size="lg" color="neutral" variant="soft" :loading="busy === 'add'" :disabled="!form.machine || !form.clone.trim() || busy !== ''" data-testid="pm-machine-add">{{ tl('Add') }}</UButton>
     </form>
     <small class="muted">{{ tl('Tasks may start on these machines, each in its own clone of the repository.') }}</small>
-    <label class="pm-placement">
-      <span>{{ tl('Home') }}</span>
-      <USelect :model-value="orNone(home)" :items="homeItems" :ui="machineMenu" size="lg" class="max-w-full" :disabled="busy !== '' || !canChooseHome" :aria-label="tl('Home machine')" data-testid="pm-home-machine" @update:model-value="setHome" />
-    </label>
     <small v-if="!canChooseHome" class="muted" data-testid="pm-home-unavailable">{{ tl('No eligible Home machine. Enable an online machine with a project folder.') }}</small>
     <small class="muted">{{ tl('Home applies to new tasks only. Changing it here does not move existing work, project folders, or coordinators.') }}</small>
     <USwitch :model-value="p.offlineFallback !== false" :label="tl('Offline fallback')" :ui="{ label: 'flex min-h-[44px] items-center' }" size="xl" class="pm-switch" :disabled="busy !== ''" data-testid="pm-offline-fallback" @update:model-value="setFallback" />
@@ -206,7 +212,15 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
 .pm-next { display: grid; gap: 2px; margin: 0; padding: 8px 10px; border: 1px solid var(--line); font-size: 13px; color: var(--green, var(--text)); overflow-wrap: anywhere; }
 .pm-next.wait { color: var(--ochre); }
 .pm-machine { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; }
-.pm-machine-name { overflow-wrap: anywhere; }
+.pm-machine-heading { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.pm-machine-name { min-width: 0; overflow-wrap: anywhere; }
+/* The wrapper keeps the tooltip reachable by pointer when the button is disabled. */
+.pm-home-trigger { display: inline-flex; flex: none; }
+.pm-home-button { min-width: 44px; height: 44px; justify-content: center; }
+.pm-home-button:disabled { pointer-events: none; }
+.pm-home-button[aria-pressed='false']:not(:hover, :focus-visible) { color: var(--muted); }
+.pm-home-button[aria-pressed='true'] { color: var(--accent); opacity: 1; }
+.pm-home-label { color: inherit; }
 .pm-clone { color: var(--muted); font-family: var(--font-mono, 'JetBrains Mono', monospace); font-size: 12px; overflow-wrap: anywhere; }
 .pm-machine-actions { display: flex; align-items: center; gap: 2px; }
 .pm-machine-actions > button { width: 44px; height: 44px; justify-content: center; }

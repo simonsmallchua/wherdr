@@ -112,9 +112,11 @@ and the machine's memory settings (side by side on a computer, stacked on a phon
 ## Choose a project's Home machine
 
 In **Settings › Projects**, open the project or workspace and go to **General › Machines**.
-Choose **Home machine** from the project's enabled, online machines. The folder
-configured for that machine must exist. If there is no eligible alternative, the
-saved Home stays in place. The original machine is Home until you choose another.
+Click the **Home** button with the house beside a machine's name to make it
+Home for the project. The current Home is highlighted. Only enabled, online
+machines with a project folder can be chosen, and that folder must exist. If
+no alternative is eligible, the saved Home stays in place. The original
+machine is Home until you choose another.
 
 Home is the preference used by the project's placement strategy for new work,
 not a move of the wherdr server or the project coordinator. Existing tasks
@@ -136,8 +138,8 @@ Removing the selected machine from a project restores its original Home.
 ## Pause a machine for a project
 
 In the project sheet's General › Machines list ([project sheet](project-management.md#general)),
-each allowed machine has an on/off switch beside its ✕ (home has one once the project allows
-another machine). Off, the machine is *paused for this project*:
+each allowed machine has an on/off switch beside its ✕ (the original machine has
+one once the project allows another machine). Off, the machine is *paused for this project*:
 
 - No new task of the project goes there: placement skips it, and so do the automatic starts
   (Keep the board busy, chains, automations). A start asked for it (*Start on…*, the

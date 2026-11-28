@@ -116,39 +116,56 @@ test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browse
     await core.open(p, '/#/settings?section=projects&project=WH&tab=general')
     await expect(p.locator('[data-testid="pm-setup-copy"], .sheet-form .settings-hint').first()).toBeVisible() // loaded
     await expect(p.getByTestId('pm-save')).toHaveCount(0) // every field saves by itself
-    const home = p.getByTestId('pm-home-machine')
+    const homes = p.getByTestId('pm-set-home')
     const fallback = p.getByTestId('pm-offline-fallback')
     const anchor = p.getByTestId('pm-machine-anchor')
     const clone = p.getByTestId('pm-machine').filter({ hasText: BUILDER })
-    const placement = async (machine: string, on: boolean) => {
-      await expect(home).toHaveText(machine)
-      await expect(fallback).toHaveAttribute('aria-checked', String(on))
-      await expect((machine === HOST ? anchor : clone).getByTestId('pm-machine-home')).toBeVisible()
+    const hostHome = anchor.getByTestId('pm-set-home')
+    const cloneHome = clone.getByTestId('pm-set-home')
+    const placement = async (hostIsHome: boolean, fallbackOn: boolean) => {
+      const [current, alternate] = hostIsHome ? [hostHome, cloneHome] : [cloneHome, hostHome]
+      await expect(current).toHaveAccessibleName(`Home: ${hostIsHome ? HOST : BUILDER}`)
+      await expect(current).toBeDisabled()
+      await expect(current.getByTestId('pm-machine-home')).toBeVisible()
+      await expect(alternate).toHaveAccessibleName(`Make ${hostIsHome ? BUILDER : HOST} Home`)
+      await expect(alternate).toBeEnabled()
+      await expect(alternate).toHaveText(/^home$/i)
+      await expect(alternate.getByTestId('pm-machine-home')).toHaveCount(0)
       await expect(p.getByTestId('pm-machine-home')).toHaveCount(1)
-      await expect(anchor).toContainText(PROJECT_PATH)
-      await expect(clone).toContainText(CLONE_PATH)
+      await expect(fallback).toHaveAttribute('aria-checked', String(fallbackOn))
     }
-    // Both devices change both settings. The desktop starts with the values
-    // the phone saved, then switches them back through the same controls.
+    await expect(homes).toHaveCount(2)
+    await expect(anchor).toContainText(PROJECT_PATH)
+    await expect(clone).toContainText(CLONE_PATH)
     const desktop = size === 'desktop'
     const activate = (control: Locator) => desktop ? control.click() : control.tap()
-    await placement(desktop ? BUILDER : HOST, !desktop)
-    await hit44(home)
+    await placement(true, true)
     await hit44(fallback)
-    await activate(home)
-    const choice = p.getByRole('option', { name: desktop ? HOST : BUILDER, exact: true })
-    await expect(choice).toBeVisible()
-    if (!desktop) await hit44(choice)
-    await expect.poll(() => p.getByRole('listbox').evaluate(el => {
-      const r = el.getBoundingClientRect()
-      return r.left >= 0 && r.right <= window.innerWidth
-    })).toBe(true)
-    await activate(choice)
-    await expect(home).toHaveText(desktop ? HOST : BUILDER)
-    await activate(fallback)
-    await placement(desktop ? HOST : BUILDER, desktop)
-    await p.reload()
-    await placement(desktop ? HOST : BUILDER, desktop)
+    // Both devices take Home to the clone and back to the original host.
+    for (const [control, label, hostIsHome] of [[cloneHome, BUILDER, false], [hostHome, HOST, true]] as const) {
+      const box = await control.boundingBox()
+      expect(box?.width).toBeGreaterThanOrEqual(44)
+      expect(box?.height).toBeGreaterThanOrEqual(44)
+      await hit44(control)
+      if (desktop) {
+        await control.hover()
+        await expect(p.locator('[data-slot="text"]').filter({ hasText: `Make ${label} Home` })).toBeVisible()
+      }
+      await activate(control)
+      await expect(control.getByTestId('pm-machine-home')).toBeVisible()
+      await activate(fallback)
+      await placement(hostIsHome, hostIsHome)
+      await p.reload()
+      await placement(hostIsHome, hostIsHome)
+    }
+    const cloneEnabled = clone.getByTestId('pm-machine-on')
+    await activate(cloneEnabled)
+    await expect(cloneEnabled).toHaveAttribute('aria-checked', 'false')
+    await expect(cloneHome).toHaveAccessibleName(`Make ${BUILDER} Home`)
+    await expect(cloneHome).toBeDisabled()
+    await expect(hostHome.getByTestId('pm-machine-home')).toBeVisible()
+    await activate(cloneEnabled)
+    await placement(true, true)
     expect(await overflows(p)).toEqual([])
     await wide(p, size)
     expect(await bottom(p)).toEqual({ band: 0, clipped: false })
