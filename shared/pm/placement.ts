@@ -12,6 +12,7 @@ export interface Candidate {
   label: string
   online: boolean
   wait?: string // why it takes no task now, whatever the room: not ready, its account paced
+  unchecked?: boolean // the preview has no current readiness result for this task
   capacity: MachineCapacity | null // null: not read
   settings: MemorySettings
   running: Estimate[] // the agents at work on it, every project
@@ -33,9 +34,9 @@ export const STRATEGY_HINTS: Record<Strategy, string> = {
 export const isStrategy = (s: unknown): s is Strategy => STRATEGIES.includes(s as Strategy)
 
 // best: where a start that must go (the user's) goes when nothing fits.
-// anyway: the task fits no allowed machine even with all its agents gone, so
-// waiting cannot help: it goes to the best one, and this says why.
-export type Placement = { machine: string, anyway?: string } | { hold: string, best?: string }
+// waitFor: a machine key the start must wait for, even when the user asks.
+// anyway: waiting for room cannot help, so the task goes to the best machine.
+export type Placement = { machine: string, anyway?: string } | { hold: string, best?: string, waitFor?: undefined } | { hold: string, waitFor: string }
 
 // A machine switched off for a project: no new task of it goes there.
 export const PAUSED = 'paused for this project'
@@ -101,32 +102,35 @@ const roomier = (e: Estimate) => (a: Candidate, b: Candidate) =>
   leftShare(b, e) - leftShare(a, e) || a.running.length - b.running.length
 
 const label = (c: Candidate) => c.label || 'this host'
+const offlineHold = (waitFor: string, c?: Candidate) => ({ hold: `Waits for ${c ? label(c) : waitFor || 'this host'} (offline)`, waitFor })
 
-// pinned: the machine the task must go to (its own once started); otherwise
-// the candidates are the project's allowed machines. prefer: the one asked for
-// a new task; while it is offline, the task goes to another that fits, else
-// waits for it. strategy: the project's (STRATEGIES), which the hold names.
+// Pinned work stays put. An explicit choice takes precedence for new work;
+// otherwise the strategy chooses, with the project's preferred Home as Home.
+// If the preferred machine is offline, only a confirmed fit may take its place.
 export function placeTask(args: {
-  weight: Weight, estimate?: Estimate, home: string, pinned?: string, prefer?: string, candidates: Candidate[], strategy?: Strategy, now?: Date
+  weight: Weight, estimate?: Estimate, home: string, pinned?: string, prefer?: string, candidates: Candidate[], strategy?: Strategy, offlineFallback?: boolean, now?: Date
 }): Placement {
-  const { weight, estimate = WEIGHT_DEFAULTS[weight], home, pinned, prefer, candidates, strategy = 'strongest', now = new Date() } = args
-  if (prefer !== undefined) {
-    const own = candidates.find(c => c.key === prefer)
-    if (own?.online) return placeTask({ ...args, prefer: undefined, pinned: prefer })
-    const other = placeTask({ ...args, prefer: undefined, candidates: candidates.filter(c => c.key !== prefer) })
-    return 'machine' in other ? other : { hold: `Waits for ${own ? label(own) : prefer} (offline)`, ...(other.best !== undefined ? { best: other.best } : {}) }
-  }
-  const pool = pinned === undefined ? candidates : candidates.filter(c => c.key === pinned)
+  const { weight, estimate = WEIGHT_DEFAULTS[weight], home, pinned, prefer, candidates, strategy = 'strongest', offlineFallback = true, now = new Date() } = args
+  const waitFor = prefer ?? home
+  const preferred = pinned === undefined ? candidates.find(c => c.key === waitFor) : undefined
+  const offline = pinned === undefined && !preferred?.online && (prefer !== undefined || preferred?.wait !== PAUSED)
+  if (offline && offlineFallback === false) return offlineHold(waitFor, preferred)
+
+  const only = pinned ?? (offline ? undefined : prefer)
+  const pool = only === undefined ? candidates : candidates.filter(c => c.key === only)
   const why = new Map(pool.map(c => [c.key, misfit(c, weight, estimate, now)]))
-  const fits = pool.filter(c => !why.get(c.key))
+  const fits = pool.filter(c => !why.get(c.key) && (!offline || (c.capacity !== null && !c.unchecked)))
   const homeFirst = strategy === 'home' || (strategy === 'strongest' && weight !== 'heavy')
-  const pick = (homeFirst && fits.find(c => c.key === home)) || [...fits].sort(strategy === 'balance' ? roomier(estimate) : stronger)[0]
+  const pick = (homeFirst && fits.find(c => c.key === home)) || fits.sort(strategy === 'balance' ? roomier(estimate) : stronger)[0]
   if (pick) return { machine: pick.key }
+  // Neither the capacity override nor "too big even if empty" applies to offline fallback.
+  if (offline) return offlineHold(waitFor, preferred)
+
   // Nothing fits: the machine a start that must go takes, home when it has as much room.
   const usable = pool.filter(c => c.online && !c.wait).sort(stronger)
   const top = usable[0], h = usable.find(c => c.key === home)
-  const best = pinned ?? (h && top && roomOf(h) >= roomOf(top) ? h.key : top?.key)
-  if (pinned !== undefined && !pool[0]?.online) return { hold: `Waits for ${pool[0] ? label(pool[0]) : pinned} (offline)`, best }
+  const best = only ?? (h && top && roomOf(h) >= roomOf(top) ? h.key : top?.key)
+  if (only !== undefined && !pool[0]?.online) return { hold: `Waits for ${pool[0] ? label(pool[0]) : only} (offline)`, best }
   // Every machine it may use now is too small for it: waiting would last forever.
   const at = usable.find(c => c.key === best)
   if (at && usable.every(c => tooSmall(c, estimate)))
@@ -147,10 +151,9 @@ export function roomShort(hold: string): string | undefined {
 }
 
 // An allowed machine as `autopilot show` gives it. running: its agents at work
-// with their task's weight; unchecked: another machine than home whose
-// readiness for the project was not checked yet (it is before its first task);
+// with their task's weight; unchecked: a clone whose readiness has not been checked yet;
 // paused: switched off for the project, it takes no new task of it.
-export type MachineView = Omit<Candidate, 'running'> & { home: boolean, running: (Estimate & { weight: Weight, task?: string })[], unchecked?: boolean, paused?: boolean }
+export type MachineView = Omit<Candidate, 'running'> & { home: boolean, running: (Estimate & { weight: Weight, task?: string })[], paused?: boolean }
 
 // A machine's card in the project's Machines view: its state, its memory in MB
 // for the bar (its agents' estimates, the rest of what is used, free, the

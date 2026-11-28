@@ -173,8 +173,9 @@ export async function startHeld(deps: PmLaunchDeps, now = Date.now()) {
     const p = projects.find(x => x.key === t.project), runs = await store.runs() // a start above counts in the limits
     if (!p) return
     const pace = pacedStart(t, 'wake') ? await paceOf(store, p, t, now) : undefined
-    // An engine start its machine was out of reach for: already decided, it only waits for a machine.
-    const why = t.machineWait ? undefined : originOf(t) === 'automation' ? paceRefusal(pace?.verdict)
+    // An already authorized start only waits for an eligible machine ('' is a machine key).
+    const authorized = t.machineWait !== undefined
+    const why = authorized ? undefined : originOf(t) === 'automation' ? paceRefusal(pace?.verdict)
       : await pilotOf(store, projects, p.key).then(o => coordinatorStartRefusal(o.ap, t, o.all, runs, now, true, { pace: pace?.verdict, holds: o.holds }))
     if (why && /autopilot on/.test(why)) { await store.logTask({ ...t, held: undefined }, 'engine', `no longer held: ${why}`); return }
     const placed = why ? { hold: `Waits: ${why}` } : await placeFor(deps, t, { waits: pace?.waits })
@@ -184,7 +185,7 @@ export async function startHeld(deps: PmLaunchDeps, now = Date.now()) {
     forgetMemory(placed.machine)
     const r = await startTask(deps, t.id, { on: placed.machine }).catch((e: Error) => startedElsewhere(e) ? null : ({ ...t, state: 'waiting' as const, waiting: e.message }))
     if (!r) return
-    if (!r.sameFiles) await store.logTask((await store.task(t.id))!, 'engine', r.state === 'working' ? (t.machineWait ? 'started: a machine is back' : t.autopilot && !(await launched(store, r)) ? UNCONFIRMED : AUTOPILOT_STARTED.room) : `could not start: ${r.waiting ?? r.held ?? ''}`)
+    if (!r.sameFiles) await store.logTask((await store.task(t.id))!, 'engine', r.state === 'working' ? (authorized ? 'started: a machine is back' : t.autopilot && !(await launched(store, r)) ? UNCONFIRMED : AUTOPILOT_STARTED.room) : `could not start: ${r.waiting ?? r.held ?? ''}`)
     started.push(t.id)
   })
   return started

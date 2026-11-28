@@ -18,6 +18,8 @@ import { startBase, type Task } from '../../shared/pm/run'
 import type { Template } from '../../shared/pm/workflow'
 import { HerdrError } from './herdr'
 import { exec, mergingOf, noteWorkflowBase, runOn, startTask, type PmLaunchDeps } from './pmLaunch'
+import { goesTo, holdStart, placeFor } from './pmPlace'
+import { forgetMemory } from './pmMemory'
 
 const SEP = '--wherdr-files--'
 export const FILES_SCRIPT = `wt=$1 b=$2 base=$4
@@ -112,7 +114,16 @@ export async function startFileWaits(deps: PmLaunchDeps) {
     projects.add(free.project)
     // Already starting from elsewhere (busy): that start goes on.
     // Any other failure is saved: no longer behind the files, it would stay to do with nothing to start it.
-    const r = await startTask(deps, free.id).catch((e: Error) => e instanceof HerdrError && e.code === 'busy' ? null : store.saveTask({ ...free, state: 'waiting', waiting: e.message }))
+    const r = await (async () => {
+      const placed = await placeFor(deps, free)
+      if ('hold' in placed && placed.waitFor !== undefined) {
+        await holdStart(store, free, 'engine', placed.hold, { retry: placed.waitFor })
+        return null
+      }
+      const { on } = goesTo(placed)
+      if (on !== undefined) forgetMemory(on)
+      return startTask(deps, free.id, { on })
+    })().catch((e: Error) => e instanceof HerdrError && e.code === 'busy' ? null : store.saveTask({ ...free, state: 'waiting', waiting: e.message }))
     if (!r) continue
     await store.logTask((await store.task(free.id))!, 'engine', r.state === 'working' ? 'started: its files are free' : `could not start: ${r.waiting ?? r.held ?? ''}`)
     started.push(free.id)

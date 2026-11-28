@@ -78,8 +78,9 @@ export interface Task {
   auto?: string // the automation that added it
   origin?: TaskOrigin // who made it: only automatic work is held by the pace (pace.ts)
   addedBy?: string // who added it: 'user', 'automation', or a coordinator's key (MAIN for the main one)
-  held?: string // an automatic start waits for memory on its machine (memory.ts): the engine starts it once memory is back
-  machineWait?: string // the engine's start found this machine (key) unreachable: held, it starts once a machine that fits is back (startHeld, startChained)
+  held?: string // a queued start waits for room or an eligible machine; the engine tries it again
+  startOn?: string // an explicit machine requested for a deferred first start, not yet pinned
+  machineWait?: string // a machine hold for an already authorized start (startHeld, startChained)
   sentinel?: Sentinel // the liveness sentinel's tries at its current step (sentinel.ts)
   reviewWait?: string // the reviewer account its review waits on, in that account's queue (reviewQueue.ts)
   files?: string[] // the files or folders it plans to change (files.ts)

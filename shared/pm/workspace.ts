@@ -19,6 +19,7 @@ export interface WorkspaceShared {
   machines?: string[]
   clones?: Record<string, string>
   paused?: string[]
+  offlineFallback?: boolean
   placement?: Strategy
   base?: string
   branchName?: string
@@ -37,7 +38,7 @@ export interface WorkspaceShared {
 
 // The fields a member may set itself (`overrides`); 'machines' covers its
 // machines, clones and paused ones.
-export const SHARED_FIELDS = ['machines', 'placement', 'base', 'branchName', 'commitMessage', 'onStateChange', 'prefs', 'worktree', 'archiveAfter', 'deleteBranch', 'instructionsFiles'] as const
+export const SHARED_FIELDS = ['machines', 'placement', 'offlineFallback', 'base', 'branchName', 'commitMessage', 'onStateChange', 'prefs', 'worktree', 'archiveAfter', 'deleteBranch', 'instructionsFiles'] as const
 export type SharedField = typeof SHARED_FIELDS[number]
 export const isSharedField = (f: unknown): f is SharedField => (SHARED_FIELDS as readonly unknown[]).includes(f)
 
@@ -104,10 +105,10 @@ export const handledBy = (key: string, list: Project[]) => list.filter(p => p.ke
 const defined = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>
 const trim = (p: string) => p.replace(/\/+$/, '')
 
-// The workspace's machines, clone roots and paused machines: its shared
-// settings first, else its own fields (where its sheet's Machines saves them).
-const wsMachines = (ws: Project) => ({ machines: ws.shared?.machines ?? ws.machines ?? [], clones: ws.shared?.clones ?? ws.clones, paused: ws.shared?.paused ?? ws.paused ?? [] })
-// The workspace's clone root on a machine: its own path at home, else its clones'.
+// The workspace's machines, clone roots and paused machines: shared first,
+// else the workspace's own fields from older machine settings.
+const wsMachines = (ws: Project) => ({ machines: ws.shared?.machines ?? ws.machines, clones: ws.shared?.clones ?? ws.clones, paused: ws.shared?.paused ?? ws.paused })
+// The workspace's clone root on a machine: its anchor path, else its clones'.
 const rootOn = (ws: Project, machine: string) => (machine === ws.machine ? ws.path : wsMachines(ws).clones?.[machine])
 
 // The member's repository path under the workspace's root (payroll-api for
@@ -125,40 +126,44 @@ export const isRootMember = (member: Pick<Project, 'machine' | 'path'>, ws: Proj
 // with a clone root, its clone under that root.
 function sharedMachines(member: Project, ws: Project): Pick<Project, 'machines' | 'clones' | 'paused'> {
   const repo = repoPath(member, ws)
-  const others = [ws.machine, ...wsMachines(ws).machines].filter((m, i, all) => m !== member.machine && all.indexOf(m) === i && rootOn(ws, m))
+  const config = wsMachines(ws)
+  const others = [ws.machine, ...(config.machines ?? [])].filter((m, i, all) => m !== member.machine && all.indexOf(m) === i && rootOn(ws, m))
   // A machine the workspace paused stays paused for the member, its home included.
-  const paused = wsMachines(ws).paused.filter(m => m === member.machine || others.includes(m))
+  const paused = config.paused?.filter(m => m === member.machine || others.includes(m)) ?? []
   return { ...(others.length ? { machines: [member.machine, ...others], clones: Object.fromEntries(others.map(m => [m, underRoot(rootOn(ws, m)!, repo)])) } : {}), ...(paused.length ? { paused } : {}) }
 }
 
-// The settings in force for a project: a member's override wins, else the
-// workspace's shared value (none: the usual default). Any other project as is.
+// The settings in force: a workspace sees its roots and fallback setting.
+// A member's override wins, else the workspace's shared value (none: the usual default).
+// Home itself is per record, never inherited.
 export function effectiveProject(member: Project, ws: Project | undefined): Project {
+  if (isWorkspace(member)) return { ...member, ...defined({ ...wsMachines(member), offlineFallback: member.shared?.offlineFallback ?? member.offlineFallback }) }
   if (!member.workspace || !ws || !isWorkspace(ws)) return member
   const own = new Set(member.overrides ?? []), s = ws.shared ?? {}
-  const { machines, clones, paused, placement, base, branchName, commitMessage, onStateChange, archiveAfter, deleteBranch, ...rest } = member
-  const pick = <K extends 'placement' | 'base' | 'branchName' | 'commitMessage' | 'onStateChange' | 'archiveAfter' | 'deleteBranch'>(k: K) => (own.has(k) ? member[k] : s[k])
+  const { machines, clones, paused, placement, offlineFallback, base, branchName, commitMessage, onStateChange, archiveAfter, deleteBranch, ...rest } = member
+  const pick = <K extends 'placement' | 'offlineFallback' | 'base' | 'branchName' | 'commitMessage' | 'onStateChange' | 'archiveAfter' | 'deleteBranch'>(k: K) => (own.has(k) ? member[k] : s[k])
   return {
     ...rest,
     ...(own.has('machines') ? defined({ machines, clones, paused }) : sharedMachines(member, ws)),
-    ...defined({ placement: pick('placement'), base: pick('base'), branchName: pick('branchName'), commitMessage: pick('commitMessage'), onStateChange: pick('onStateChange'), archiveAfter: pick('archiveAfter'), deleteBranch: pick('deleteBranch') }),
+    ...defined({ placement: pick('placement'), offlineFallback: pick('offlineFallback'), base: pick('base'), branchName: pick('branchName'), commitMessage: pick('commitMessage'), onStateChange: pick('onStateChange'), archiveAfter: pick('archiveAfter'), deleteBranch: pick('deleteBranch') }),
   }
 }
 
 // The shared settings a workspace once kept on itself (before they went in
 // `shared`, where its members read them); lift / sink move them out of and back into it.
 export const MOVED_FIELDS = ['base', 'branchName', 'placement', 'archiveAfter', 'deleteBranch'] as const
-type Moved = typeof MOVED_FIELDS[number]
+const SHARED_ON_PROJECT = [...MOVED_FIELDS, 'offlineFallback'] as const
+type SharedOnProject = typeof SHARED_ON_PROJECT[number]
 // A workspace with these fields in `shared` gets them on itself (updateProject works there), any other as is.
 export function liftShared(ws: Project): Project {
   if (!isWorkspace(ws)) return ws
-  return { ...ws, ...defined(Object.fromEntries(MOVED_FIELDS.map(f => [f, ws.shared?.[f]]))) }
+  return { ...ws, ...defined(Object.fromEntries(SHARED_ON_PROJECT.map(f => [f, ws.shared?.[f]]))) }
 }
 // A workspace's fields on itself go into `shared` (the ones missing leave it).
 export function sinkShared(ws: Project): Project {
   if (!isWorkspace(ws)) return ws
-  const out = { ...ws } as Project & Partial<Record<Moved, unknown>>, shared = { ...ws.shared } as Record<string, unknown>
-  for (const f of MOVED_FIELDS) { shared[f] = out[f]; delete out[f] }
+  const out = { ...ws } as Project & Partial<Record<SharedOnProject, unknown>>, shared = { ...ws.shared } as Record<string, unknown>
+  for (const f of SHARED_ON_PROJECT) { shared[f] = out[f]; delete out[f] }
   const kept = defined(shared) as WorkspaceShared
   const { shared: _, ...rest } = out
   return { ...rest, ...(Object.keys(kept).length ? { shared: kept } : {}) }
@@ -205,7 +210,7 @@ export function memberOverrides(member: Project, update: ProjectUpdate): Pick<Pr
   const own = new Set(member.overrides ?? [])
   const set = (f: SharedField, on: boolean) => (on ? own.add(f) : own.delete(f))
   if (update.machines || update.clones || update.paused) set('machines', true)
-  for (const f of ['placement', 'archiveAfter', 'deleteBranch'] as const) if (update[f] !== undefined) set(f, true)
+  for (const f of ['placement', 'archiveAfter', 'deleteBranch', 'offlineFallback'] as const) if (update[f] !== undefined) set(f, true)
   for (const f of ['base', 'branchName', 'commitMessage', 'onStateChange'] as const) if (update[f] !== undefined) set(f, update[f] !== '')
   // null: the workspace's again; [] turns them off; a list replaces them.
   if (update.instructionsFiles !== undefined) set('instructionsFiles', update.instructionsFiles !== null)

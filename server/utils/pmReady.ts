@@ -19,6 +19,17 @@ const last = new Map<string, Readiness & { refused?: string }>() // project|mach
 const needsRelay = (t: Template | null, task: Pick<Task, 'type' | 'prefs'> | undefined) => !!t && !!task && prefOf(t, task, 'browser') === 'relay'
 const keyOf = (project: string, machine: string, visual: boolean, relay: boolean) => `${project}|${machine}|${visual ? 1 : 0}|${relay ? 1 : 0}`
 
+function cachedCheck(project: string, t: Template | null, task: Task, machine: string) {
+  const seen = last.get(keyOf(project, machine, !!t && !!shotStep(t, task.type), needsRelay(t, task)))
+  return seen && Date.now() - seen.at < FRESH_MS ? seen : undefined
+}
+
+// A read-only task check for the Machines view; undefined is unverified.
+export function cachedReadiness(project: string, t: Template | null, task: Task, machine: string) {
+  const seen = cachedCheck(project, t, task, machine)
+  return seen && (seen.refused ?? '')
+}
+
 // The last check's failure, for the board ('' ready, undefined never checked).
 export const lastReadiness = (project: string, machine: string) => {
   const r = [0, 1].flatMap(v => [0, 1].map(x => last.get(`${project}|${machine}|${v}|${x}`))).find(Boolean)
@@ -47,8 +58,8 @@ async function runCheck(deps: PmLaunchDeps, p: Project, t: Template | null, task
 
 // Throws 'refused' when the machine cannot take the task: what fails there.
 export async function ensureReady(deps: PmLaunchDeps, p: Project, t: Template, task: Task, machine: string, clone: string) {
-  const seen = last.get(keyOf(p.key, machine, !!shotStep(t, task.type), needsRelay(t, task)))
-  if (seen && !seen.refused && Date.now() - seen.at < FRESH_MS) return
+  const seen = cachedCheck(p.key, t, task, machine)
+  if (seen && !seen.refused) return
   const { refused } = await runCheck(deps, p, t, task, machine, clone)
   if (refused) throw new HerdrError('refused', `${machineOn(deps, machine).m.label} is not ready for this project: ${refused}`)
 }
@@ -56,8 +67,8 @@ export async function ensureReady(deps: PmLaunchDeps, p: Project, t: Template, t
 // For placement: why the machine cannot take the task ('' ready). Any result
 // is trusted for 10 minutes, so a machine that fails is not checked every tick.
 export async function readiness(deps: PmLaunchDeps, p: Project, t: Template | null, task: Task, machine: string): Promise<string> {
-  const seen = last.get(keyOf(p.key, machine, !!t && !!shotStep(t, task.type), needsRelay(t, task)))
-  if (seen && Date.now() - seen.at < FRESH_MS) return seen.refused ?? ''
+  const seen = cachedReadiness(p.key, t, task, machine)
+  if (seen !== undefined) return seen
   const clone = cloneOn(p, machine, await homeOf(deps, machineOn(deps, machine).on))
   if (!clone) return 'no clone path'
   return (await runCheck(deps, p, t, task, machine, clone)).refused ?? ''

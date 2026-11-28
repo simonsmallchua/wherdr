@@ -1,10 +1,9 @@
 <script setup lang="ts">
-// The project sheet's Machines block (General tab): the machines its tasks may
-// run on. Home is the project's own (read only); each other one has its clone
-// of the repo, and is added (among herdr-core's connected machines) or removed
-// through project-update. Under each one: its last readiness check (ready: the
-// sheet's reading of it), run again with Check and at once after an add
-// (project-machine-check). Placement: how its
+// The project sheet's Machines block (General tab): the original project
+// folder, other configured clones, and the preferred Home for new tasks.
+// Other machines are added or removed through project-update. Their last
+// readiness check is shown and can be run again with Check. It also runs
+// immediately after adding a machine (project-machine-check). Placement: how its
 // tasks spread over these machines (shared/pm/placement.ts), saved at once.
 // Each machine's switch: off, it is paused for the project (no new task goes
 // there, tasks already there go on, its clone stays), saved at once.
@@ -12,26 +11,42 @@
 // (MachineLoad), the strategy in a small picture, and the next to-do task with
 // where it would go, or why it waits. Until its card is read, each machine's
 // memory reading as placement judges it (macOS: by its pressure).
-import { allowedMachines, isPaused, type Project } from '#shared/pm/project'
+import { allowedMachines, isPaused, preferredMachineOf, type Project } from '#shared/pm/project'
 import { STRATEGIES, STRATEGY_HINTS, STRATEGY_LABELS, type MachineNow, type Strategy } from '#shared/pm/placement'
 import { memoryLabel } from '#shared/pm/memory'
 import type { Weight } from '#shared/pm/weight'
+import { fromNone, orNone } from '~/utils/selectNone'
 
-// workspace: a member's workspace name, for its placement's ProjectFollow mark.
+// workspace: a member's workspace name, for settings with a ProjectFollow mark.
 const props = defineProps<{ project: Project, ready?: Record<string, string>, workspace?: string }>()
 const emit = defineEmits<{ changed: [] }>()
 const p = computed(() => props.project)
 
-const labelOf = (key: string) => machines.value.find(m => m.key === key)?.label ?? (key || tl('This machine'))
-const others = computed(() => allowedMachines(p.value).slice(1))
+const labelOf = (key: string) => machineInfo(key)?.label || key || tl('This machine')
+const configured = computed(() => allowedMachines(p.value))
+const others = computed(() => configured.value.slice(1))
+const home = computed(() => preferredMachineOf(p.value))
+const homeItems = computed(() => configured.value.flatMap(k => {
+  const m = machineInfo(k)
+  const online = m && (m.local || m.status === 'online')
+  const folder = k === p.value.machine ? p.value.path : p.value.clones?.[k]
+  const paused = isPaused(p.value, k)
+  const eligible = !!online && !m?.session && !paused && !!folder?.trim()
+  if (!eligible && k !== home.value) return []
+  const label = labelOf(k)
+  return [{ label: eligible ? label : tl(`${label} (${!online ? 'offline' : paused ? 'paused' : 'unavailable'})`), value: orNone(k), disabled: !eligible }]
+}))
+const canChooseHome = computed(() => homeItems.value.some(item => !item.disabled))
+const selectSize = { base: 'min-h-[44px] min-w-[44px]', item: 'min-h-[44px] items-center' }
+const machineMenu = { ...selectSize, content: 'w-max min-w-(--reka-select-trigger-width) max-w-[calc(100vw-2rem)]', itemLabel: 'whitespace-normal wrap-anywhere' }
 onMounted(loadMemory)
 const memOf = (k: string) => {
   const mem = memoryRows.value?.find(r => r.key === k)?.mem
   return mem ? memoryLabel(mem) : ''
 }
 const addable = computed(() => machines.value
-  .filter(m => !m.session && (m.local || m.status === 'online') && !allowedMachines(p.value).includes(m.key))
-  .map(m => ({ label: m.label, value: m.key })))
+  .filter(m => !m.session && (m.local || m.status === 'online') && !configured.value.includes(m.key))
+  .map(m => ({ label: m.label, value: orNone(m.key) })))
 
 interface Next { task: string, title: string, weight: Weight, on?: string, hold?: string, why?: string }
 const live = ref<{ machines: MachineNow[], next: Next | null } | null>(null)
@@ -47,7 +62,7 @@ onBeforeUnmount(() => clearInterval(timer))
 watch(() => p.value, loadLive) // a machine added, removed, paused or another strategy
 const nextText = (n: Next) => n.on
   ? tl(`Next: ${n.task} (${n.weight}) would go to ${n.on}`) + (n.why ? ` · ${tl(`waits: ${n.why}`)}` : '')
-  : tl(`Next: ${n.task} (${n.weight}) waits: ${n.why ?? n.hold}`)
+  : tl(`Next: ${n.task} (${n.weight}) waits: ${n.why ?? n.hold}`) + (n.why && n.hold && n.why !== n.hold ? ` · ${tl(n.hold)}` : '')
 // The strategy's picture: home then two machines (the last the largest), the tasks as squares (big: heavy).
 const PICTURE: Record<Strategy, number[][]> = { strongest: [[4, 4], [], [8]], balance: [[4], [4], [4]], home: [[4, 4, 4], [], []] }
 
@@ -80,11 +95,24 @@ async function run(what: string, fn: () => Promise<unknown>) {
   finally { busy.value = '' }
 }
 const add = () => run('add', async () => {
-  const k = form.machine
+  const k = fromNone(form.machine)
   await save([...others.value, k], { [k]: form.clone.trim() })
   Object.assign(form, { machine: '', clone: '' })
   emit('changed')
   await check(k)
+})
+const setHome = (v: string) => {
+  if (!homeItems.value.some(item => item.value === v && !item.disabled)) return
+  const preferredMachine = fromNone(v)
+  if (preferredMachine === home.value) return
+  return run('home', async () => {
+    await api('/api/pm/project-update', { key: p.value.key, preferredMachine })
+    emit('changed')
+  })
+}
+const setFallback = (offlineFallback: boolean) => run('offline-fallback', async () => {
+  await api('/api/pm/project-update', { key: p.value.key, offlineFallback })
+  emit('changed')
 })
 const strategies = STRATEGIES.map(s => ({ label: tl(STRATEGY_LABELS[s]), value: s }))
 const strategy = computed({
@@ -108,11 +136,11 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
 
 <template>
   <div class="pm-machines" data-ui-target="project.machines" data-testid="pm-machines">
-    <div class="pm-machine" data-testid="pm-machine-home">
-      <span>{{ labelOf(p.machine) }} <small class="mono-label">{{ tl('Home') }}</small></span>
+    <div class="pm-machine" data-testid="pm-machine-anchor">
+      <span class="pm-machine-name">{{ labelOf(p.machine) }} <small v-if="home === p.machine" class="mono-label" data-testid="pm-machine-home">{{ tl('Home') }}</small></span>
       <small class="pm-clone">{{ ltr(shortPath(p.path)) }}</small>
       <span v-if="others.length || isPaused(p, p.machine)" class="pm-machine-actions">
-        <USwitch :model-value="!isPaused(p, p.machine)" size="lg" :disabled="busy !== ''" :aria-label="tl(`Take tasks on ${labelOf(p.machine)}`)" data-testid="pm-machine-on" @update:model-value="setOn(p.machine, $event)" />
+        <USwitch :model-value="!isPaused(p, p.machine)" size="xl" class="pm-switch" :disabled="busy !== ''" :aria-label="tl(`Take tasks on ${labelOf(p.machine)}`)" data-testid="pm-machine-on" @update:model-value="setOn(p.machine, $event)" />
         <i class="pm-slot" /><i class="pm-slot" />
       </span>
       <small v-if="memOf(p.machine) && !nowOf(p.machine)" class="pm-ready" data-testid="pm-machine-memory">{{ memOf(p.machine) }}</small>
@@ -120,10 +148,10 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
       <MachineLoad v-if="nowOf(p.machine)" :m="nowOf(p.machine)!" />
     </div>
     <div v-for="k in others" :key="k" class="pm-machine" data-testid="pm-machine">
-      <span>{{ labelOf(k) }}</span>
+      <span class="pm-machine-name">{{ labelOf(k) }} <small v-if="home === k" class="mono-label" data-testid="pm-machine-home">{{ tl('Home') }}</small></span>
       <small class="pm-clone">{{ ltr(p.clones?.[k] ?? '') }}</small>
       <span class="pm-machine-actions">
-        <USwitch :model-value="!isPaused(p, k)" size="lg" :disabled="busy !== ''" :aria-label="tl(`Take tasks on ${labelOf(k)}`)" data-testid="pm-machine-on" @update:model-value="setOn(k, $event)" />
+        <USwitch :model-value="!isPaused(p, k)" size="xl" class="pm-switch" :disabled="busy !== ''" :aria-label="tl(`Take tasks on ${labelOf(k)}`)" data-testid="pm-machine-on" @update:model-value="setOn(k, $event)" />
         <UButton color="neutral" variant="ghost" size="sm" icon="i-lucide-refresh-cw" :aria-label="tl(`Check ${labelOf(k)}`)" :disabled="!!checks[k] && 'checking' in checks[k]!" data-testid="pm-machine-check" @click="check(k)" />
         <UButton color="neutral" variant="ghost" size="sm" icon="i-lucide-x" :aria-label="tl(`Remove ${labelOf(k)}`)" :loading="busy === `rm:${k}`" :disabled="busy !== ''" data-testid="pm-machine-remove" @click="remove(k)" />
       </span>
@@ -133,14 +161,23 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
       <MachineLoad v-if="nowOf(k)" :m="nowOf(k)!" />
     </div>
     <form class="pm-machine-add" @submit.prevent="add">
-      <USelect v-model="form.machine" :items="addable" size="lg" :placeholder="tl('Add a machine')" :aria-label="tl('Machine to add')" data-testid="pm-machine-pick" />
-      <UInput v-model="form.clone" size="lg" class="mono" placeholder="~/project" :aria-label="tl('Clone path on that machine')" maxlength="500" autocomplete="off" data-testid="pm-machine-clone" />
+      <USelect v-model="form.machine" :items="addable" :ui="machineMenu" size="lg" :placeholder="tl('Add a machine')" :aria-label="tl('Machine to add')" data-testid="pm-machine-pick" />
+      <UInput v-model="form.clone" :ui="{ base: 'min-h-[44px]' }" size="lg" class="mono" placeholder="~/project" :aria-label="tl('Clone path on that machine')" maxlength="500" autocomplete="off" data-testid="pm-machine-clone" />
       <UButton type="submit" size="lg" color="neutral" variant="soft" :loading="busy === 'add'" :disabled="!form.machine || !form.clone.trim() || busy !== ''" data-testid="pm-machine-add">{{ tl('Add') }}</UButton>
     </form>
     <small class="muted">{{ tl('Tasks may start on these machines, each in its own clone of the repository.') }}</small>
     <label class="pm-placement">
+      <span>{{ tl('Home') }}</span>
+      <USelect :model-value="orNone(home)" :items="homeItems" :ui="machineMenu" size="lg" class="max-w-full" :disabled="busy !== '' || !canChooseHome" :aria-label="tl('Home machine')" data-testid="pm-home-machine" @update:model-value="setHome" />
+    </label>
+    <small v-if="!canChooseHome" class="muted" data-testid="pm-home-unavailable">{{ tl('No eligible Home machine. Enable an online machine with a project folder.') }}</small>
+    <small class="muted">{{ tl('Home applies to new tasks only. Changing it here does not move existing work, project folders, or coordinators.') }}</small>
+    <USwitch :model-value="p.offlineFallback !== false" :label="tl('Offline fallback')" :ui="{ label: 'flex min-h-[44px] items-center' }" size="xl" class="pm-switch" :disabled="busy !== ''" data-testid="pm-offline-fallback" @update:model-value="setFallback" />
+    <small class="muted">{{ tl('When Home or the requested machine is offline, try another enabled machine where the new task fits. Turn off to wait for it.') }}</small>
+    <ProjectFollow :project="p" field="offlineFallback" :workspace="workspace ?? ''" @followed="emit('changed')" />
+    <label class="pm-placement">
       <span>{{ tl('Placement') }}</span>
-      <USelect v-model="strategy" :items="strategies" size="lg" :disabled="busy !== ''" :aria-label="tl('Placement strategy')" data-testid="pm-placement" />
+      <USelect v-model="strategy" :items="strategies" :ui="selectSize" size="lg" :disabled="busy !== ''" :aria-label="tl('Placement strategy')" data-testid="pm-placement" />
     </label>
     <ProjectFollow :project="p" field="placement" :workspace="workspace ?? ''" @followed="emit('changed')" />
     <span class="pm-strategy">
@@ -161,7 +198,7 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
 </template>
 
 <style scoped>
-.pm-machines { display: grid; gap: 8px; }
+.pm-machines { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .pm-machine + .pm-machine { padding-top: 10px; border-top: 1px solid var(--line-soft); }
 .pm-strategy { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .pm-picture { flex: none; width: 54px; height: 22px; color: var(--line); }
@@ -169,12 +206,25 @@ const remove = (k: string) => run(`rm:${k}`, async () => {
 .pm-next { display: grid; gap: 2px; margin: 0; padding: 8px 10px; border: 1px solid var(--line); font-size: 13px; color: var(--green, var(--text)); overflow-wrap: anywhere; }
 .pm-next.wait { color: var(--ochre); }
 .pm-machine { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; }
+.pm-machine-name { overflow-wrap: anywhere; }
 .pm-clone { color: var(--muted); font-family: var(--font-mono, 'JetBrains Mono', monospace); font-size: 12px; overflow-wrap: anywhere; }
 .pm-machine-actions { display: flex; align-items: center; gap: 2px; }
-.pm-slot { width: 28px; } /* home has no check or remove: its switch lines up with the others' */
+.pm-machine-actions > button { width: 44px; height: 44px; justify-content: center; }
+.pm-slot { width: 44px; } /* the anchor has no check or remove: its switch lines up with the others' */
+.pm-switch :deep([data-slot="container"]) { height: 44px; }
+.pm-switch :deep([role="switch"]) { position: relative; min-width: 44px; }
+/* Fill the row's touch area even when the theme scales down the visible track. */
+.pm-switch :deep([role="switch"]::after) { content: ''; position: absolute; top: 50%; inset-inline: -2px; height: 44px; transform: translateY(-50%); }
 .pm-ready { grid-column: 1 / -1; color: var(--muted); overflow-wrap: anywhere; }
 .pm-ready.bad { color: var(--blocked); }
 .pm-placement { display: flex; align-items: center; gap: 10px; }
 .pm-machine-add { display: grid; grid-template-columns: minmax(0, 160px) minmax(0, 1fr) auto; gap: 8px; }
-@media (max-width: 520px) { .pm-machine-add { grid-template-columns: minmax(0, 1fr) auto; } .pm-machine-add > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; } }
+.pm-machine-add > button { min-width: 44px; min-height: 44px; }
+@media (max-width: 520px) {
+  .pm-machine { grid-template-columns: minmax(0, 1fr) auto; }
+  .pm-clone { grid-column: 1 / -1; grid-row: 2; }
+  .pm-machine-actions { grid-column: 2; grid-row: 1; }
+  .pm-machine-add { grid-template-columns: minmax(0, 1fr) auto; }
+  .pm-machine-add > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+}
 </style>

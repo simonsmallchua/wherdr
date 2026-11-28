@@ -82,7 +82,7 @@ and the machine's memory settings (side by side on a computer, stacked on a phon
   0 turns this guard off). Emptying a field goes back to Auto; a saved value stays yours. Each start goes to a machine its project allows
   where the task fits, by the project's **Placement** ([project sheet](project-management.md#general)):
   by default heavy work to the strongest one, light and standard work to the project's
-  own machine when it fits; or *Balance the load*, or *Home first*. A task fits when the machine keeps its minimum free after the task's
+  preferred Home when it fits; or *Balance the load*, or *Home first*. A task fits when the machine keeps its minimum free after the task's
   estimate (light ≈ 0.7 GB, standard ≈ 1.8 GB, heavy ≈ 3.9 GB), counting the agents just started
   (an idle machine, with no wherdr agent at work, always takes one task its RAM can hold, even
   under its minimum free: the minimum only holds its second task and beyond, and its line says *go*),
@@ -91,12 +91,13 @@ and the machine's memory settings (side by side on a computer, stacked on a phon
   under 20 % (warn) it takes light work only, under 10 % or at the kernel's critical level nothing; the line shows the pressure instead of the swap), its cores are not all taken, it runs fewer agents than its cap (yours,
   else one per 1.5 GB of RAM), and for heavy work its load is under 0.8 per core. When no machine fits, automatic
   starts (autopilot, chains, automations) wait, with each machine's reason on the card, and start
-  by themselves once one has room. Your own starts still go. A task that started stays on its machine.
+  by themselves once one has room. Your own starts can still go past the room estimate
+  on an online machine. A task that started stays on its machine.
 - **Online or offline, and available hours**: each machine, offline ones too, shows whether
   herdr-core reaches it now. Placement asks herdr-core again at each start, so a machine that just
-  went offline takes nothing. A new task asked for an offline machine starts on another machine its
-  project allows when one fits, else waits with *Waits for … (offline)*. An automatic start
-  (a chain, files freed, a held start) that finds its machine unreachable at the last moment goes
+  went offline takes nothing. See [Offline fallback](#choose-a-projects-home-machine)
+  for where new work can start instead. An automatic start (a chain, files freed,
+  a held start) that finds its machine unreachable at the last moment goes
   back to To do with *Waits for … (unreachable)* and starts by itself once a machine that fits is
   back, like a start waiting for room. When the engine already tracks an offline incident on that
   machine, the task joins it instead and the incident's resume starts it once the machine is back.
@@ -107,6 +108,30 @@ and the machine's memory settings (side by side on a computer, stacked on a phon
   coordinator sees the same in `autopilot show` (`machines`).
 - **Paused in every project**: a machine that some project allows, switched off in each project
   that allows it, says so on its card ([Pause a machine for a project](#pause-a-machine-for-a-project)).
+
+## Choose a project's Home machine
+
+In **Settings › Projects**, open the project or workspace and go to **General › Machines**.
+Choose **Home machine** from the project's enabled, online machines. The folder
+configured for that machine must exist. If there is no eligible alternative, the
+saved Home stays in place. The original machine is Home until you choose another.
+
+Home is the preference used by the project's placement strategy for new work,
+not a move of the wherdr server or the project coordinator. Existing tasks
+stay on the machine where they started, including on resume and retry. Worktrees,
+unpublished work, sessions, and credentials stay where they are. Coordinators
+still use their original machine and folder; if that machine is offline, wherdr
+does not start a second coordinator elsewhere.
+
+**Offline fallback** is on by default, including for existing projects. If Home
+(or the machine explicitly requested for a new task) is offline, a new task can
+start on another enabled, online, ready machine when placement allows it. If no
+alternate passes the readiness checks (including repository identity), it waits.
+Turn fallback off to wait for the preferred machine instead. This setting does
+not change load balancing when Home is online, or make a paused Home eligible.
+Workspace members inherit the workspace's fallback setting unless they override
+it; each member chooses its own Home from the machines configured for it.
+Removing the selected machine from a project restores its original Home.
 
 ## Pause a machine for a project
 

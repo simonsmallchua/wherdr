@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { machineLine, machineNow, placeTask, type Candidate, type Strategy } from '../shared/pm/placement'
+import { machineLine, machineNow, PAUSED, placeTask, type Candidate, type Strategy } from '../shared/pm/placement'
 import { WEIGHT_DEFAULTS, weightsLine, type Weight } from '../shared/pm/weight'
 import type { MemorySettings } from '../shared/pm/memory'
 
@@ -95,13 +95,41 @@ describe('placing a task', () => {
     expect(place('standard', [{ ...b, online: false }], 'machine-b')).toEqual({ hold: 'Waits for machine-b (offline)', best: 'machine-b' })
   })
 
-  it('starts a new task elsewhere while the machine asked for is offline, else waits for it', () => {
+  it('keeps an online explicit target, but waits or falls back when that target is offline', () => {
     const a = machine('machine-a', 16, 8, 4), b = machine('machine-b', 64, 40, 16, [], { online: false })
-    const prefer = (candidates: Candidate[]) => placeTask({ weight: 'standard', home: 'machine-a', prefer: 'machine-b', candidates })
+    const prefer = (candidates: Candidate[], offlineFallback?: boolean) => placeTask({ weight: 'standard', home: 'machine-a', prefer: 'machine-b', candidates, offlineFallback })
+    const held = { hold: 'Waits for machine-b (offline)', waitFor: 'machine-b' }
+    const full = machine('machine-a', 16, 2.5, 4, ['light'])
     expect(prefer([a, b])).toEqual({ machine: 'machine-a' })
-    expect(prefer([machine('machine-a', 16, 2.5, 4, ['light']), b])).toEqual({ hold: 'Waits for machine-b (offline)', best: 'machine-a' })
-    // Online again: it goes there.
-    expect(prefer([a, { ...b, online: true }])).toEqual({ machine: 'machine-b' })
+    expect(prefer([a, b], false)).toEqual(held)
+    expect(prefer([full, b])).toEqual(held)
+    expect(prefer([a, { ...b, online: true }], false)).toEqual({ machine: 'machine-b' })
+    // An online explicit choice is preferred even when the user's start must force capacity.
+    expect(prefer([a, { ...full, key: 'machine-b' }], false)).toMatchObject({ hold: expect.stringContaining('Waits for room'), best: 'machine-b' })
+  })
+
+  it('waits for offline Home unless fallback is on and an enabled, ready alternate fits now', () => {
+    const home = { ...machine('machine-a', 64, 40, 16), online: false }
+    const small = machine('machine-b', 2, 2, 4)
+    const good = machine('machine-c', 16, 8, 4)
+    const choose = (others: Candidate[], offlineFallback?: boolean, primary = home) =>
+      placeTask({ weight: 'heavy', home: home.key, candidates: [primary, ...others], strategy: 'balance', offlineFallback })
+    const held = { hold: 'Waits for machine-a (offline)', waitFor: 'machine-a' }
+    expect(choose([good], false)).toEqual(held)
+    expect(choose([good])).toEqual({ machine: 'machine-c' })
+    expect(choose([])).toEqual(held)
+    // An oversized task, unknown capacity/readiness, pause, failed readiness, or offline is not a fit.
+    for (const other of [small, { ...good, capacity: null }, { ...good, unchecked: true }, { ...good, wait: PAUSED },
+      { ...good, wait: 'not ready (login)' }, { ...good, online: false }]) expect(choose([other])).toEqual(held)
+    // A paused default Home is skipped. An online Home still redistributes normal capacity.
+    expect(choose([good], false, { ...home, wait: PAUSED })).toEqual({ machine: 'machine-c' })
+    expect(choose([good], false, { ...small, key: home.key })).toEqual({ machine: 'machine-c' })
+  })
+
+  it('does not reinterpret a pinned machine as the preferred target', () => {
+    const a = machine('machine-a', 16, 8, 4), b = machine('machine-b', 64, 40, 16, [], { online: false })
+    expect(placeTask({ weight: 'standard', home: 'machine-a', pinned: 'machine-b', prefer: 'machine-a', candidates: [a, b], offlineFallback: true }))
+      .toEqual({ hold: 'Waits for machine-b (offline)', best: 'machine-b' })
   })
 
   it('keeps automatic starts within each machine\'s available hours', () => {

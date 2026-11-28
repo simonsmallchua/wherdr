@@ -14,7 +14,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { UiCard } from '../../shared/uiActions'
-import { cleanProjectInput, isBranch, isGitBranch, machinesOf, isTemplateId, KEY_RE, type PmOverview, type Project, type ProjectUpdate, type TemplateInfo } from '../../shared/pm/project'
+import { allowedMachines, cleanProjectInput, cloneOn, isBranch, isGitBranch, isPaused, machinesOf, preferredMachineOf, isTemplateId, KEY_RE, type PmOverview, type Project, type ProjectUpdate, type TemplateInfo } from '../../shared/pm/project'
 import { defaultColor, keyClash, projectOf, renamed, showIds, shownKey, storedTaskId } from '../../shared/pm/projectKey'
 import type { RepoVisibility } from '../../shared/pm/visibility'
 import { WEIGHTS, defaultWorkflow, isContextError, isWeight, readContext, startOverFrom, validateTemplate, type Template } from '../../shared/pm/workflow'
@@ -104,6 +104,34 @@ export interface ProjectLogEntry extends TaskLogEntry { task?: string, pr?: numb
 const TASK_ID_RE = /^[A-Z][A-Z0-9]{1,9}-\d{1,6}$/
 const badInput = (errors: { path: string, message: string }[]) =>
   new HerdrError('bad_input', errors.map(e => (e.path ? `${e.path}: ${e.message}` : e.message)).join('; '))
+
+type CheckHomeFolder = (machine: string, folder: string) => Promise<void>
+
+function withMachineSettings(p: Project, ws: Project | undefined, update: ProjectUpdate): Project {
+  // Editing inherited machines starts with their effective paths and pauses.
+  const { errors, machines, clones, paused } = machinesOf(effectiveProject(p, ws), update)
+  if (errors.length) throw badInput(errors)
+  const { machines: _m, clones: _c, paused: _p, ...rest } = p
+  const fields = { ...(machines ? { machines, clones } : {}), ...(paused ? { paused } : {}) }
+  if (!isWorkspace(p)) return { ...rest, ...fields }
+  const { machines: _wm, clones: _wc, paused: _wp, ...shared } = rest.shared ?? {}
+  return { ...rest, shared: { ...shared, ...fields, ...(machines ? { machines: machines.slice(1) } : {}) } }
+}
+
+function preferredFolder(p: Project, machine: string) {
+  if (!allowedMachines(p).includes(machine)) throw badInput([{ path: 'preferredMachine', message: 'the machine is not allowed for the project' }])
+  if (isPaused(p, machine)) throw badInput([{ path: 'preferredMachine', message: 'the machine is paused for the project' }])
+  const folder = cloneOn(p, machine, '~')
+  if (!folder) throw badInput([{ path: 'preferredMachine', message: 'no folder is configured for this machine' }])
+  return folder
+}
+
+function keepConfiguredHome(p: Project, ws: Project | undefined) {
+  const home = p.preferredMachine
+  if (home === undefined || (home !== p.machine && preferredMachineOf(effectiveProject(p, ws)) === home)) return p
+  const { preferredMachine: _, ...rest } = p
+  return rest
+}
 
 export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   const files = {
@@ -615,7 +643,8 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       if (!ws) throw new HerdrError('refused', 'Only a workspace\'s project follows its workspace\'s settings')
       if (!isSharedField(field)) throw badInput([{ path: 'follow', message: 'a shared setting' }])
       if ((field === 'prefs' || field === 'worktree') && await readJson<Template>(workflowFile(list[i]!.key))) throw new HerdrError('refused', `${list[i]!.key} runs its own workflow: follow workspace ${ws.key}'s workflow in its Workflow tab`)
-      list[i] = followShared(list[i]!, field)
+      const followed = followShared(list[i]!, field)
+      list[i] = field === 'machines' ? keepConfiguredHome(followed, ws) : followed
       await saveProjects(list)
       return effectiveProject(list[i]!, ws)
     }),
@@ -643,54 +672,72 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
 
     // update: from cleanProjectUpdate (a base of '' goes back to the repository's current branch).
     // A new key: a key no other project has (any case, former keys too); the old one stays an alias.
-    updateProject: (key: unknown, update: ProjectUpdate) => write(async () => {
-      const { list, i } = await findProject(key)
-      // A workspace's shared fields are worked on as its own, then go back into `shared` (sinkShared).
-      list[i] = liftShared(list[i]!)
-      const { base: _base, label: _label, aliases: _aliases, branchName: _bn, commitMessage: _cm, onStateChange: _os, deleteBranch: _db, coordinatorName: _cn, reach: _r, ...rest } = list[i]!
-      const keepBranch = (update.deleteBranch ?? list[i]!.deleteBranch) === false
-      const base = update.base ?? list[i]!.base
-      // '' goes back to task/{id}.
-      const branchName = update.branchName ?? list[i]!.branchName
-      // '' goes back to the usual commit message.
-      const commitMessage = update.commitMessage ?? list[i]!.commitMessage
-      const onStateChange = update.onStateChange ?? list[i]!.onStateChange
-      // '' (or the project's own name) goes back to following the project's name.
-      const coordinatorName = update.coordinatorName ?? list[i]!.coordinatorName
-      // Only other projects that exist, never its own.
-      const reach = (update.reach ?? list[i]!.reach ?? []).filter(r => r.project !== rest.key && list.some(x => x.key === r.project))
-      const ownName = coordinatorName && coordinatorName !== (update.name ?? rest.name) ? { coordinatorName } : {}
-      const next = update.key ?? shownKey(list[i]!)
-      const clash = keyClash(list, next, rest.key)
-      if (clash) throw new HerdrError('exists', `Project ${clash.name} already has the key ${next}`)
-      const { machines: _m, clones: _c, paused: _p, placement: _s, overrides: _o, instructionsFiles: oldFiles, ...kept } = rest
-      // Workspace instructions files: a member's own list (null: the workspace's again), a workspace's shared one (null: the default).
-      const files = update.instructionsFiles === undefined ? oldFiles : update.instructionsFiles
-      const { instructionsFiles: _sf, ...sharedRest } = rest.shared ?? {}
-      const instr = rest.workspace && files ? { instructionsFiles: files }
-        : isWorkspace(rest) && update.instructionsFiles !== undefined ? { shared: { ...sharedRest, ...(update.instructionsFiles ? { instructionsFiles: update.instructionsFiles } : {}) } } : {}
-      // A workspace's commit message template is the one its members take: it goes in its shared settings.
-      const sharedNow = 'shared' in instr ? instr.shared : rest.shared
-      // So is its On state change command.
-      const { commitMessage: _scm, onStateChange: _sos, ...sharedOther } = sharedNow ?? {}
-      const pickShared = <K extends 'commitMessage' | 'onStateChange'>(k: K) => (update[k] === undefined ? (sharedNow?.[k] !== undefined ? { [k]: sharedNow[k] } : {}) : update[k] ? { [k]: update[k] } : {})
-      const sharedMessage = isWorkspace(rest) && (update.commitMessage !== undefined || update.onStateChange !== undefined)
-        ? { shared: { ...sharedOther, ...pickShared('commitMessage'), ...pickShared('onStateChange') } } : {}
-      const ownMessage = !isWorkspace(rest) ? { ...(commitMessage ? { commitMessage } : {}), ...(onStateChange ? { onStateChange } : {}) } : {}
-      const placement = update.placement ?? rest.placement
-      const allowed = machinesOf(rest, update)
-      if (allowed.errors.length) throw badInput(allowed.errors)
-      const overrides = memberOverrides(list[i]!, update)
-      list[i] = { ...kept, ...overrides, ...renamed(list[i]!, next), ...(update.name ? { name: update.name } : {}), ...ownName, ...(base ? { base } : {}), ...(branchName ? { branchName } : {}), ...ownMessage, ...(update.color ? { color: update.color } : {}), ...(allowed.machines ? { machines: allowed.machines, clones: allowed.clones } : {}), ...(allowed.paused ? { paused: allowed.paused } : {}), ...(placement && placement !== 'strongest' ? { placement } : {}), ...(update.archiveAfter !== undefined ? { archiveAfter: update.archiveAfter } : {}), ...(keepBranch ? { deleteBranch: false as const } : {}), ...(reach.length ? { reach } : {}), ...instr, ...sharedMessage }
-      // A workspace's root skills: only None is kept (rootSkills: false).
-      if (isWorkspace(rest) && update.rootSkills !== undefined) {
-        const { rootSkills: _rs, ...others } = list[i]!.shared ?? {}
-        list[i] = { ...list[i]!, shared: { ...others, ...(update.rootSkills ? {} : { rootSkills: false as const }) } }
+    async updateProject(key: unknown, update: ProjectUpdate, checkFolder?: CheckHomeFolder) {
+      const preferred = update.preferredMachine
+      const editingMachines = update.machines !== undefined || update.clones !== undefined || update.paused !== undefined
+      const check = preferred === undefined ? undefined : (p: Project) => {
+        if (!checkFolder) throw badInput([{ path: 'preferredMachine', message: 'the machine and folder must be checked before saving' }])
+        return checkFolder(preferred, preferredFolder(p, preferred))
       }
-      list[i] = sinkShared(list[i]!)
-      await saveProjects(list)
-      return list[i]!
-    }),
+      if (check) {
+        if (!await enabled()) throw new HerdrError('pm_off', 'Projects are switched off')
+        const { list, i } = await findProject(key)
+        const p = list[i]!, ws = workspaceOf(p, list)
+        const configured = editingMachines ? withMachineSettings(p, ws, update) : p
+        await check(effectiveProject({ ...configured, ...memberOverrides(configured, update) }, ws))
+      }
+      return write(async () => {
+        const { list, i } = await findProject(key)
+        const ws = workspaceOf(list[i]!, list)
+        // A workspace's shared fields are worked on as its own, then go back into `shared` (sinkShared).
+        const lifted = liftShared(list[i]!)
+        const p = editingMachines ? withMachineSettings(lifted, ws, update) : lifted
+        const { base: _base, label: _label, aliases: _aliases, branchName: _bn, commitMessage: _cm, onStateChange: _os, deleteBranch: _db, coordinatorName: _cn, reach: _r, placement: _s, overrides: _o, instructionsFiles: oldFiles, ...kept } = p
+        const keepBranch = (update.deleteBranch ?? p.deleteBranch) === false
+        const base = update.base ?? p.base
+        // '' goes back to task/{id}.
+        const branchName = update.branchName ?? p.branchName
+        // '' goes back to the usual commit message.
+        const commitMessage = update.commitMessage ?? p.commitMessage
+        const onStateChange = update.onStateChange ?? p.onStateChange
+        // '' (or the project's own name) goes back to following the project's name.
+        const coordinatorName = update.coordinatorName ?? p.coordinatorName
+        // Only other projects that exist, never its own.
+        const reach = (update.reach ?? p.reach ?? []).filter(r => r.project !== p.key && list.some(x => x.key === r.project))
+        const ownName = coordinatorName && coordinatorName !== (update.name ?? p.name) ? { coordinatorName } : {}
+        const next = update.key ?? shownKey(p)
+        const clash = keyClash(list, next, p.key)
+        if (clash) throw new HerdrError('exists', `Project ${clash.name} already has the key ${next}`)
+        // Workspace instructions files: a member's own list (null: the workspace's again), a workspace's shared one (null: the default).
+        const files = update.instructionsFiles === undefined ? oldFiles : update.instructionsFiles
+        const { instructionsFiles: _sf, ...sharedRest } = p.shared ?? {}
+        const instr = p.workspace && files ? { instructionsFiles: files }
+          : isWorkspace(p) && update.instructionsFiles !== undefined ? { shared: { ...sharedRest, ...(update.instructionsFiles ? { instructionsFiles: update.instructionsFiles } : {}) } } : {}
+        // A workspace's commit message template and On state change command are shared with its members.
+        const sharedNow = 'shared' in instr ? instr.shared : p.shared
+        const { commitMessage: _scm, onStateChange: _sos, ...sharedOther } = sharedNow ?? {}
+        const pickShared = <K extends 'commitMessage' | 'onStateChange'>(k: K) => (update[k] === undefined ? (sharedNow?.[k] !== undefined ? { [k]: sharedNow[k] } : {}) : update[k] ? { [k]: update[k] } : {})
+        const sharedMessage = isWorkspace(p) && (update.commitMessage !== undefined || update.onStateChange !== undefined)
+          ? { shared: { ...sharedOther, ...pickShared('commitMessage'), ...pickShared('onStateChange') } } : {}
+        const ownMessage = !isWorkspace(p) ? { ...(commitMessage ? { commitMessage } : {}), ...(onStateChange ? { onStateChange } : {}) } : {}
+        const placement = update.placement ?? p.placement
+        let saved: Project = { ...kept, ...memberOverrides(p, update), ...renamed(p, next), ...(update.name ? { name: update.name } : {}), ...ownName, ...(base ? { base } : {}), ...(branchName ? { branchName } : {}), ...ownMessage, ...(update.color ? { color: update.color } : {}), ...(placement && placement !== 'strongest' ? { placement } : {}), ...(update.archiveAfter !== undefined ? { archiveAfter: update.archiveAfter } : {}), ...(update.offlineFallback !== undefined ? { offlineFallback: update.offlineFallback } : {}), ...(preferred !== undefined ? { preferredMachine: preferred } : {}), ...(keepBranch ? { deleteBranch: false as const } : {}), ...(reach.length ? { reach } : {}), ...instr, ...sharedMessage }
+        // A workspace's root skills: only None is kept (rootSkills: false).
+        if (isWorkspace(saved) && update.rootSkills !== undefined) {
+          const { rootSkills: _rs, ...others } = saved.shared ?? {}
+          saved = { ...saved, shared: { ...others, ...(update.rootSkills ? {} : { rootSkills: false as const }) } }
+        }
+        saved = sinkShared(saved)
+        // Membership, pauses and paths may have changed while the machine was checked.
+        if (check) await check(effectiveProject(saved, ws))
+        list[i] = keepConfiguredHome(saved, ws)
+        if (isWorkspace(saved) && editingMachines) {
+          for (const [j, member] of list.entries()) if (member.workspace === saved.key) list[j] = keepConfiguredHome(member, saved)
+        }
+        await saveProjects(list)
+        return list[i]!
+      })
+    },
 
     // A project added while its folder had no git is stored git: false: asked again when a task starts,
     // and cleared once the folder is a repository. A workspace stays without git.

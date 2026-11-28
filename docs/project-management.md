@@ -240,7 +240,7 @@ its message under the field and keeps what you typed.
   `Fix the login`. Empty: the usual message (GitHub's or Bitbucket's, git's
   *Merge branch…*). A merge commit or rebase on GitHub or Bitbucket keeps its
   own message.
-- **On state change**: a shell command run on the project's home machine, in
+- **On state change**: a shell command run on the project's original machine, in
   its clone, when one of its tasks **starts**, **waits for you**, is **done**,
   or **fails or is stopped** (tick the events you want), to keep an external
   tracker in sync. Each event runs at most once per task. The facts come as
@@ -312,7 +312,9 @@ its message under the field and keeps what you typed.
   information only: a later change to the template, or its deletion, does not
   reach the project.
 - **Machines**: the machines its tasks may run on. The first is the project's
-  own (*Home*, its folder), read only. *Add a machine* picks one of the connected
+  original machine and folder. Use [Home machine and Offline fallback](machines.md#choose-a-projects-home-machine)
+  to choose where new work prefers to start and what happens when that machine is
+  offline. *Add a machine* picks one of the connected
   machines and takes the path of the repository's clone there (`~/project`); once
   saved, wherdr runs that machine's readiness check (see *Start on…* under
   [Board](#board)) and shows *Ready* or what is missing. Each machine shows its

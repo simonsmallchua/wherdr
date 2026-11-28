@@ -10,7 +10,7 @@ import { tellCardOutcome } from './cardOutcome'
 import { MAIN } from '../../shared/pm/coordinator'
 import { paceWait } from '../../shared/pm/pace'
 import { forgetMemory } from './pmMemory'
-import { goesTo, paceOf, placeFor } from './pmPlace'
+import { goesTo, holdStart, paceOf, placeFor } from './pmPlace'
 import { startTask, type PmLaunchDeps } from './pmLaunch'
 
 // Adds the firing's task and starts it; a refusal stays on the firing.
@@ -23,9 +23,13 @@ async function fire(deps: PmLaunchDeps, p: Project, a: Automation, f: Omit<Firin
   if (pace?.verdict && !pace.verdict.go) return { ...f, error: `paced: ${paceWait(pace.verdict)}` }
   try {
     const task = await deps.store.addTask(firingTask(a, p.key, Object.keys(t.taskTypes)[0]!, f.at, f.cause))
-    // No room on any allowed machine: the task is added and waits for it (the engine starts it then). "Run now" goes.
-    const { on, short: held } = goesTo(await placeFor(deps, task, { waits: pace?.waits }))
-    if (held && f.by !== 'user') return { ...f, task: (await deps.store.logTask({ ...task, held }, 'engine', held)).id, error: held, held: true }
+    const placed = await placeFor(deps, task, { waits: pace?.waits })
+    // "Run now" can force capacity, not a hold for an offline machine.
+    if ('hold' in placed && (placed.waitFor !== undefined || f.by !== 'user')) {
+      const held = await holdStart(deps.store, task, f.by === 'user' ? 'user' : 'engine', placed.hold, { retry: f.by === 'user' ? placed.waitFor : undefined })
+      return { ...f, task: held.id, error: placed.hold, held: true }
+    }
+    const { on } = goesTo(placed)
     if (on !== undefined) forgetMemory(on)
     const started = await startTask(deps, task.id, on !== undefined ? { on } : {}).catch((e: Error) => ({ ...task, state: 'waiting' as const, waiting: e.message }))
     return { ...f, task: task.id, ...(started.state === 'waiting' ? { error: started.waiting ?? 'Not started' } : {}) }

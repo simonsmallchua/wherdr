@@ -384,14 +384,15 @@ async function machineHold(deps: PmLaunchDeps, task: Task, machine: string, now 
 // stopped task stays stopped until its agent starts: never seen as a failure meanwhile.
 // revive: the worker the engine released (release.ts) starts again in its
 // worktree, whatever the task's state and the holder of its current step.
-// on: the machine key a new task goes to (one its project allows); a started
-// task always goes back to its own (taskMachine).
+// on: the machine key placement selected for a new task; a started task
+// always goes back to its own (taskMachine). startOn: the explicit request
+// to retain if the first start is deferred (e.g. behind another task's files).
 // anyway: the user's start of a task whose files a started task touches (files.ts);
 // any other first start of it stays to do, behind that task (the engine starts it then).
 // by: who starts it (the log's 'back to work' line, when that clears a timeout or a stall).
 // resume: a Claude worker's conversation taken up again (crash recovery), with
 // that first message; failing at once, a new conversation reads the instructions.
-type StartOpts = { handover?: string, revive?: true, on?: string, by?: string, anyway?: true, resume?: { session: string, text: string } }
+type StartOpts = { handover?: string, revive?: true, on?: string, startOn?: string, by?: string, anyway?: true, resume?: { session: string, text: string } }
 export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts = {}): Promise<Task> {
   return oneStart(String(id), 'worker', async () => {
     const before = await deps.store.task(id)
@@ -402,17 +403,17 @@ export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts
       const placed = p ? taskMachine(before, p, opts.on) : undefined
       if (!placed || 'refused' in placed) throw e
       const now = (await deps.store.task(id)) ?? before
-      return machineHold(deps, { ...now, step: before.step, run: before.run, state: before.state }, placed.machine)
+      return machineHold(deps, { ...now, step: before.step, run: before.run, state: before.state, startOn: now.machine === undefined ? opts.startOn ?? now.startOn : undefined }, placed.machine)
     }
   })
 }
 
-async function startOnce(deps: PmLaunchDeps, id: unknown, { handover, revive, on: asked, by = 'engine', anyway, resume }: StartOpts): Promise<Task> {
+async function startOnce(deps: PmLaunchDeps, id: unknown, { handover, revive, on: asked, startOn, by = 'engine', anyway, resume }: StartOpts): Promise<Task> {
   const { store } = deps
   const asRead = await store.task(id)
   if (!asRead) throw new HerdrError('not_found', 'Unknown task')
   if (asRead.kind === 'feature') throw new HerdrError('refused', `${asRead.id} is a feature: it runs no agent, start its sub-tasks`)
-  let task = asRead
+  let task = asRead.machine === undefined && !asRead.run && startOn !== undefined ? { ...asRead, startOn } : asRead
   if (task.state === 'working' && !revive) throw new HerdrError('busy', 'This task is already working')
   let found = (await store.projects()).find(x => x.key === asRead.project)
   if (!found) throw new HerdrError('not_found', 'Unknown project')
@@ -422,7 +423,7 @@ async function startOnce(deps: PmLaunchDeps, id: unknown, { handover, revive, on
   if ('refused' in placed) throw new HerdrError('refused', placed.refused)
   const same = task.step?.started || revive || anyway ? undefined : fileConflict(task, await store.tasks(), await mergingOf(store))
   if (same) {
-    if (task.state === 'todo' && task.sameFiles === same.task) return task
+    if (task.state === 'todo' && task.sameFiles === same.task && task.startOn === asRead.startOn) return task
     return store.logTask({ ...task, state: 'todo', waiting: undefined, waitKind: undefined, sameFiles: same.task }, 'engine', `waits for ${same.task}: same files (${same.files.join(', ')})`)
   }
   if (found.git === false) return wait(store, task, 'The project folder is not a git repository: a task needs git for its own worktree')
@@ -482,7 +483,7 @@ async function startOnce(deps: PmLaunchDeps, id: unknown, { handover, revive, on
     task = { ...task, base } // its instructions name that branch too
   }
   // Its worktree is there now: the task stays on this machine.
-  if (task.machine !== machine) task = await store.saveTask({ ...task, machine })
+  if (task.machine !== machine) task = await store.saveTask({ ...task, machine, startOn: undefined })
   const tmpWhy = await prepareTmp(deps, on, paths.worktree)
   if (tmpWhy) return wait(store, task, tmpWhy)
   const skills = await linkSkills(deps, store, on, p, machine, paths.worktree, home)

@@ -97,7 +97,7 @@ A workspace holds the settings its members take:
   `/srv/work` on another machine, the member `~/work/payroll-api` runs in
   `/srv/work/payroll-api` there. A member runs only on the machines that have
   its clone under the root: nothing is cloned for you;
-- the paused machines and the placement;
+- the paused machines, placement and [offline fallback](machines.md#choose-a-projects-home-machine);
 - the base branch, the branch name template and the commit message template;
 - the On state change command and its events;
 - the agents, models and [reviewer fallback](project-management.md#reviewer-fallback);
@@ -112,6 +112,9 @@ in its `overrides`). Clearing the member's base branch, branch name template,
 commit message template or On state change command gives the workspace's back.
 Everything that reads a project's settings, the engine and the coordinator's commands included, reads
 them with the overrides applied.
+
+The workspace and every member choose their own preferred Home machine. The
+workspace's choice does not set its members' Home or move its coordinator.
 
 A workspace keeps these settings in its `shared` settings, whether you set them
 in its sheet or Alfred or `wherdr pm` does: a change of the workspace's working
@@ -153,7 +156,7 @@ instructions, each under a heading naming it (`## Workspace instructions (AGENTS
   worktree setup's (relative, no `..`, no `*`);
 - *None*.
 
-They are read again, on the workspace's home machine, at each worker start,
+They are read again, on the workspace's original machine, at each worker start,
 each step sent to the worker and each review round, so an edit reaches the
 next one: a worker whose files changed gets them again with its next step.
 Each file is cut at 16,000 characters; a cut file, and a listed file that is

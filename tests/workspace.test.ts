@@ -3,7 +3,7 @@ import type { Project } from '../shared/pm/project'
 import { WORKSPACE_FIRST, workspaceInput, workspaceInstructions, cleanWorkspaceFields, effectiveProject, effectiveWorkflow, followShared, liftShared, memberOverrides, workflowOverrides, workspaceErrors, workspaceTaskError } from '../shared/pm/workspace'
 import { defaultWorkflow, type Template } from '../shared/pm/workflow'
 import { taskGuards } from '../shared/pm/actions'
-import { cleanProjectUpdate } from '../shared/pm/project'
+import { cleanProjectUpdate, preferredMachineOf } from '../shared/pm/project'
 import { instructionsText, parseWsFiles, wsFilesSection } from '../shared/pm/run'
 import { reviewFile } from '../shared/pm/advance'
 
@@ -56,6 +56,24 @@ describe('workspaces', () => {
     expect(placed).toMatchObject({ base: 'main', machines: ['home'], overrides: ['base', 'machines', 'prefs'] })
     expect(effectiveProject(placed, ws).placement).toBe(ws.shared?.placement)
     expect(followShared(followShared(placed, 'machines'), 'base')).not.toHaveProperty('machines')
+  })
+
+  it('shares offline fallback but leaves each record in charge of its own Home', () => {
+    const workspace = { ...ws, preferredMachine: 'big', shared: { ...ws.shared, offlineFallback: false } }
+    const inherited = effectiveProject(member, workspace)
+    expect(inherited.offlineFallback).toBe(false)
+    expect(inherited).not.toHaveProperty('preferredMachine')
+    expect(preferredMachineOf(inherited)).toBe(member.machine)
+    const self = effectiveProject(workspace, undefined)
+    expect(self.offlineFallback).toBe(false)
+    expect(preferredMachineOf(self)).toBe('big')
+    const own = { ...member, preferredMachine: 'big', offlineFallback: true, ...memberOverrides(member, { offlineFallback: true }) }
+    expect(effectiveProject(own, workspace)).toMatchObject({ preferredMachine: 'big', offlineFallback: true, overrides: ['offlineFallback'] })
+    expect(effectiveProject(followShared(own, 'offlineFallback'), workspace)).toMatchObject({ preferredMachine: 'big', offlineFallback: false })
+    const disabled = { ...member, offlineFallback: false, ...memberOverrides(member, { offlineFallback: false }) }
+    expect(effectiveProject(disabled, ws)).toMatchObject({ offlineFallback: false, overrides: ['offlineFallback'] })
+    expect(cleanWorkspaceFields({ kind: 'workspace', shared: { offlineFallback: false, preferredMachine: 'big' } }).fields.shared).toEqual({ offlineFallback: false })
+    expect(cleanWorkspaceFields({ kind: 'workspace', shared: { offlineFallback: 'false' } }).errors.map(e => e.path)).toEqual(['shared.offlineFallback'])
   })
 
   it('keeps the workspace\'s pause on a member\'s home machine, and a workflow differing from the shared one is an override', () => {

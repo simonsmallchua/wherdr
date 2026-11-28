@@ -11,8 +11,10 @@ import { ownWorkflow } from '../../shared/pm/workspace'
 import { PREF_KEYS, checkSetup, isDefaultWorkflow, type Guards, type Prefs, type Template, type WorkflowError, type WorktreeSetup } from '../../shared/pm/workflow'
 import { HerdrError } from './herdr'
 import { alfredTokenOk, scopeOf } from './pmCoordinator'
-import type { CoreAdminDeps } from './coreCreate'
+import { homeOf, machineOn, type CoreAdminDeps } from './coreCreate'
 import { archiveDone, startAction } from './pmBoard'
+import { PREPARE_SCRIPT } from './pmFolder'
+import { exec } from './pmLaunch'
 import { lastReadiness } from './pmReady'
 import type { PmStore } from './pmStore'
 
@@ -56,9 +58,35 @@ export async function projectView(store: PmStore, key: string) {
   }
 }
 
+type HomeDeps = Pick<CoreAdminDeps, 'call' | 'machines'>
+
+// Reuse the project's directory check without its add-project home restriction:
+// configured clones can be absolute paths anywhere. No mkdir or git init.
+function homeDirectoryCheck(deps: HomeDeps) {
+  let checked: { machine: string, folder: string, on: string | undefined, target: string | undefined } | undefined
+  return async (machine: string, folder: string) => {
+    const { m, on } = machineOn(deps, machine)
+    if (m.session || m.baseKey !== undefined) throw new HerdrError('bad_machine', 'A session machine cannot be the project\'s Home')
+    // Recheck the current machine even when its previously checked path is unchanged.
+    const target = m.target
+    if (checked?.machine === machine && checked.folder === folder && checked.on === on && checked.target === target) return
+    let dir = folder
+    if (folder.startsWith('~')) {
+      const home = await homeOf(deps, on)
+      if (!home.startsWith('/')) throw new HerdrError('bad_path', 'Could not find the machine\'s home folder')
+      dir = folder.replace(/^~(?=\/|$)/, () => home)
+    }
+    if (!dir.startsWith('/') || dir.includes('\0')) throw new HerdrError('bad_path', 'The configured Home folder must be an absolute folder path')
+    const { code } = await exec(deps, on, PREPARE_SCRIPT, [dir, '', ''], undefined, 10)
+    if (code === 3 || code === 5) throw new HerdrError('bad_path', 'The configured Home folder does not exist or is not a directory')
+    if (code !== 0) throw new HerdrError('unreachable', 'Could not check the configured Home folder')
+    checked = { machine, folder, on, target }
+  }
+}
+
 // { name?, base?, prefs? }: prefs (worker and reviewer agents) live in the workflow.
 // authorization: the request's; with a token (a coordinator, Alfred) the On state change command is refused.
-export async function updateProject(store: PmStore, key: unknown, body: Record<string, unknown>, authorization?: unknown) {
+export async function updateProject(store: PmStore, key: unknown, body: Record<string, unknown>, authorization?: unknown, deps?: HomeDeps) {
   if ((body.onStateChange !== undefined || body.follow === 'onStateChange') && bearer(authorization)) throw new HerdrError('forbidden', 'Only the user sets the On state change command, in the project\'s settings')
   // { follow: <field> }: a member takes its workspace's value of that field again.
   if (body.follow !== undefined) {
@@ -88,7 +116,7 @@ export async function updateProject(store: PmStore, key: unknown, body: Record<s
       await store.setMemberSetup(key, { worktree: w as WorktreeSetup })
     }
   }
-  const project = await store.updateProject(key, update)
+  const project = await store.updateProject(key, update, deps && update.preferredMachine !== undefined ? homeDirectoryCheck(deps) : undefined)
   // A shorter delay archives at once what it now covers.
   if (update.archiveAfter !== undefined) await archiveDone(store)
   return { project }

@@ -19,14 +19,15 @@ export interface Project {
   name: string
   coordinatorName?: string // its coordinator's name; missing: the project's name (projectCoordinatorName)
   machine: string // herdr-core machine key, '' = the wherdr host
-  path: string // its clone on the home machine
-  // The machines its tasks may run on; missing: only its own (the home machine,
-  // which keeps the coordinator, the repo's settings and visibility).
+  path: string // its folder on the coordinator's machine
+  // The machines its tasks may run on; missing: only the coordinator's machine.
   machines?: string[]
-  clones?: Record<string, string> // machine key → its clone of the repo, for each allowed machine but home
+  clones?: Record<string, string> // machine key → its clone, for each allowed machine but the coordinator's
   // Allowed machines switched off for this project: no new task goes there
   // (tasks already there go on); their clone and settings stay.
   paused?: string[]
+  preferredMachine?: string // Home for new work; missing: the coordinator's machine
+  offlineFallback?: boolean // new work can go elsewhere if its requested machine is offline; missing: true
   placement?: Strategy // how its tasks spread over those machines; missing: strongest
   git?: false // a folder without git: its coordinator works in it, no task worktree
   // Working branch: tasks start from it, and a step's PR, land or check uses it
@@ -57,7 +58,7 @@ export interface Project {
 }
 
 // template: a library template id or example:<id>, copied into the project's workflow.
-export type ProjectInput = Omit<Project, 'addedAt' | 'from' | 'label' | 'aliases' | 'kind' | 'group' | 'shared' | 'workspace' | 'overrides'> & { template?: string }
+export type ProjectInput = Omit<Project, 'addedAt' | 'from' | 'label' | 'aliases' | 'kind' | 'group' | 'shared' | 'workspace' | 'overrides' | 'preferredMachine' | 'offlineFallback'> & { template?: string }
 export interface TemplateInfo { id: string, version?: number }
 // GET /api/pm/overview
 export interface PmOverview { enabled: boolean, projects: Project[], templates: TemplateInfo[], tasks?: Task[] }
@@ -75,12 +76,12 @@ export const isGitBranch = (b: string) => b !== '' && b !== '@' && !/[\x00-\x20\
 export const isTemplateId = (id: unknown): id is string => typeof id === 'string' && ID_RE.test(id)
 
 const KEY_HINT = '2 to 10 letters or digits, starting with a letter'
-export interface ProjectUpdate { name?: string, coordinatorName?: string, base?: string, key?: string, color?: ProjectColor, machines?: string[], clones?: Record<string, string>, paused?: string[], placement?: Strategy, branchName?: string, commitMessage?: string, onStateChange?: OnStateChange | '', archiveAfter?: number, deleteBranch?: boolean, reach?: Reach[], instructionsFiles?: string[] | null, rootSkills?: boolean }
+export interface ProjectUpdate { name?: string, coordinatorName?: string, base?: string, key?: string, color?: ProjectColor, machines?: string[], clones?: Record<string, string>, paused?: string[], preferredMachine?: string, offlineFallback?: boolean, placement?: Strategy, branchName?: string, commitMessage?: string, onStateChange?: OnStateChange | '', archiveAfter?: number, deleteBranch?: boolean, reach?: Reach[], instructionsFiles?: string[] | null, rootSkills?: boolean }
 
 // A project's coordinator is named after the project unless the user named it.
 export const projectCoordinatorName = (p: { name: string, coordinatorName?: string }) => p.coordinatorName || p.name
 
-// The machines a project's tasks may run on, its home machine first.
+// The machines a project's tasks may run on, its coordinator's machine first.
 export const allowedMachines = (p: Pick<Project, 'machine' | 'machines'>) => [p.machine, ...(p.machines ?? []).filter(m => m !== p.machine)]
 export const isPaused = (p: Pick<Project, 'paused'>, machine: string) => !!p.paused?.includes(machine)
 export { PAUSED }
@@ -123,9 +124,15 @@ export function machineNamed(p: Pick<Project, 'machine' | 'machines'>, known: { 
 
 const badFolder = (path: unknown) => typeof path !== 'string' || !/^(\/|~(\/|$))/.test(path) || path.length > 1024 || path.includes('\0')
 
-// The allowed machines once an update applies: each one but home needs a clone
-// path; a paused one stays paused while allowed. Returns the fields to store
-// (none: only the home machine), or the errors.
+// Home is preference, not the coordinator's anchor. Pausing or going offline
+// does not erase it; removing its machine or clone does.
+export function preferredMachineOf(p: Pick<Project, 'machine' | 'machines' | 'clones' | 'preferredMachine'>) {
+  const preferred = p.preferredMachine
+  return typeof preferred === 'string' && p.machines?.includes(preferred) && !badFolder(p.clones?.[preferred]) ? preferred : p.machine
+}
+
+// The allowed machines once an update applies: each one but the coordinator's
+// needs a clone path; a paused one stays paused while allowed.
 export function machinesOf(p: Pick<Project, 'machine' | 'machines' | 'clones' | 'paused'>, update: Pick<ProjectUpdate, 'machines' | 'clones' | 'paused'>) {
   const machines = allowedMachines({ machine: p.machine, machines: update.machines ?? p.machines })
   const given = { ...p.clones, ...update.clones }
@@ -188,6 +195,14 @@ export function cleanProjectUpdate(raw: unknown): { update?: ProjectUpdate, erro
   if (o.paused !== undefined) {
     if (!Array.isArray(o.paused) || o.paused.length > 17 || !o.paused.every(isKey)) errors.push({ path: 'paused', message: 'a list of machine keys' })
     else update.paused = [...new Set(o.paused)]
+  }
+  if (o.preferredMachine !== undefined) {
+    if (!isKey(o.preferredMachine)) errors.push({ path: 'preferredMachine', message: 'a machine key' })
+    else update.preferredMachine = o.preferredMachine
+  }
+  if (o.offlineFallback !== undefined) {
+    if (typeof o.offlineFallback !== 'boolean') errors.push({ path: 'offlineFallback', message: 'true or false' })
+    else update.offlineFallback = o.offlineFallback
   }
   if (o.placement !== undefined) {
     if (!isStrategy(o.placement)) errors.push({ path: 'placement', message: 'strongest, balance or home' })

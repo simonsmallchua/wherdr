@@ -2,8 +2,8 @@
 // machine read now (capacity, settings, agents at work, readiness, pace),
 // then placeTask picks one or holds the start with each machine's reason.
 import { HerdrError } from './herdr'
-import { PAUSED, allowedMachines, isPaused, taskMachine, type Project } from '../../shared/pm/project'
-import { machineLine, machineNow, placeTask, type Candidate, type MachineView, type Placement } from '../../shared/pm/placement'
+import { PAUSED, allowedMachines, isPaused, preferredMachineOf, taskMachine, type Project } from '../../shared/pm/project'
+import { machineLine, machineNow, placeTask, type Candidate, type Estimate, type MachineView, type Placement } from '../../shared/pm/placement'
 import { DEFAULT_MEMORY } from '../../shared/pm/memory'
 import { weightOf, type Weight } from '../../shared/pm/weight'
 import { paceWait } from '../../shared/pm/pace'
@@ -16,11 +16,13 @@ import { showIds, shownTaskId } from '../../shared/pm/projectKey'
 import type { PmStore } from './pmStore'
 import { coordinatorKey, handledBy, isWorkspace } from '../../shared/pm/workspace'
 import { atWork, machineCapacity, readMemorySettings } from './pmMemory'
-import { lastReadiness, readiness } from './pmReady'
+import { cachedReadiness, lastReadiness, readiness } from './pmReady'
 import { projectPace } from './pmPace'
 import { projectEstimates } from './pmPeaks'
 import type { PmLaunchDeps } from './pmLaunch'
 import type { CoreMachine } from '../../shared/coreState'
+import type { MachineInfo } from '../../shared/types'
+import type { Template } from '../../shared/pm/workflow'
 
 // The pace of automatic work for a task, per allowed machine (each may use
 // another account): the verdict the project's limits see (home's when it goes,
@@ -37,42 +39,74 @@ export async function paceOf(store: PmStore, p: Project, task?: Pick<Task, 'type
 const anywayLogged = new Set<string>()
 // Machines where a task paused for room waits to go on (pmPark.ts resumeParked): a new task starts elsewhere or waits.
 export const roomWaits = new Map<string, string>()
-// asked: the machine the user or the coordinator named (refused when the
-// project does not allow it, or the task started elsewhere); offline, a new task goes elsewhere. waits: machines
-// that take nothing now (paceOf). weight: what this start does, when it is not
-// the task's (a worker started again: reviveWeight). A started task only ever
-// goes back to its own; a new one never goes to a machine paused for the project. A task too big for every machine goes anyway, said
-// once in its log.
-export async function placeFor(deps: PmLaunchDeps, task: Task, { asked, waits = {}, weight }: { asked?: string, waits?: Record<string, string>, weight?: Weight } = {}): Promise<Placement> {
+type PlaceOptions = { asked?: string, waits?: Record<string, string>, weight?: Weight }
+
+// The live inventory can be newer than the UI's (e.g. a machine just disconnected).
+async function inventory(deps: PmLaunchDeps): Promise<Inventory> {
+  const listed = await Promise.resolve().then(() => deps.call<{ machines?: CoreMachine[] }>('machine.list', {}, 3000))
+    .then(r => Array.isArray(r?.machines) ? r.machines : null, () => null)
+  return { listed, known: deps.machines() }
+}
+interface Inventory { listed: CoreMachine[] | null, known: MachineInfo[] }
+function machineState({ known, listed }: Inventory, key: string) {
+  const m = known.find(x => x.key === key)
+  return { label: m?.label ?? key, online: !!m && (m.local || (listed ? listed.some(x => x.name === m.label && x.state === 'connected') : m.status === 'online')) }
+}
+
+// The same selection policy for a launch and Next; the read-only preview
+// won't promise offline fallback to a clone without an exact, fresh check.
+async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, waits = {}, weight }: PlaceOptions,
+  read?: { machines: Inventory, template: Template | null, estimates: Record<Weight, Estimate>, now: Date }): Promise<Placement> {
+  const fresh = task.machine === undefined && !task.run
+  const prefer = fresh ? asked ?? task.startOn : undefined
+  const fixed = taskMachine(task, p, asked ?? prefer)
+  if ('refused' in fixed) {
+    if (asked !== undefined) throw new HerdrError('refused', fixed.refused)
+    const hold = `Waits: ${fixed.refused}`
+    return prefer !== undefined ? { hold, waitFor: prefer } : { hold }
+  }
+  const pinned = fresh ? undefined : fixed.machine
+  const home = preferredMachineOf(p)
+  const t = read ? read.template : await deps.store.workflow(p.key)
+  const [settings, machines] = await Promise.all([readMemorySettings(), read?.machines ?? inventory(deps)])
+  const candidates = await Promise.all((pinned === undefined ? allowedMachines(p) : [pinned]).map(async (key): Promise<Candidate> => {
+    const { label, online } = machineState(machines, key)
+    const paused = fresh && isPaused(p, key)
+    const wait = paused ? PAUSED : waits[key] ?? (fresh ? roomWaits.get(key) : undefined)
+    // The readiness exemption belongs to the original clone, not the Home preference.
+    let notReady = '', unchecked = false
+    if (online && fresh && !wait && key !== p.machine) {
+      if (read) {
+        const cached = cachedReadiness(p.key, t, task, key)
+        unchecked = cached === undefined
+        notReady = cached ?? lastReadiness(p.key, key) ?? ''
+      } else {
+        notReady = await readiness(deps, p, t, task, key).catch(e => e instanceof Error && e.message ? e.message : 'the check could not run')
+      }
+    }
+    const [capacity, running] = online ? await Promise.all([machineCapacity(deps, key), atWork(deps.store, key).catch(() => null)]) : [null, undefined] as const
+    return {
+      key, label, online, wait: wait ?? (notReady ? `not ready (${notReady})` : running === null ? 'could not read agents at work' : undefined),
+      settings: settings[key] ?? DEFAULT_MEMORY, capacity, running: running ?? [], unchecked,
+    }
+  }))
+  const w = weight ?? weightOf(t, task).weight
+  const estimate = (read?.estimates ?? await projectEstimates(deps.store, p.key))[w]
+  const placed = placeTask({ weight: w, estimate, home, pinned, prefer, candidates, strategy: p.placement, offlineFallback: p.offlineFallback, now: read?.now })
+  // An online Home that fails readiness still gives the user's start the
+  // normal launch refusal when it has nowhere else to go.
+  if ('hold' in placed && placed.waitFor === undefined && placed.best === undefined && !isPaused(p, home) && candidates.some(c => c.key === home && c.online))
+    return { ...placed, best: home }
+  return placed
+}
+
+// asked: the machine the user or coordinator named for a new task. waits:
+// machines that take nothing now (paceOf). weight: work this start does when
+// not the task's usual weight (reviveWeight).
+export async function placeFor(deps: PmLaunchDeps, task: Task, opts: PlaceOptions = {}): Promise<Placement> {
   const p = (await deps.store.projects()).find(x => x.key === task.project)
   if (!p) throw new HerdrError('not_found', 'Unknown project')
-  const fixed = taskMachine(task, p, asked)
-  // Nothing asked: only every machine paused refuses, and an automatic start waits for one to be switched on.
-  if ('refused' in fixed) { if (asked === undefined) return { hold: `Waits: ${fixed.refused}` }; throw new HerdrError('refused', fixed.refused) }
-  const fresh = task.machine === undefined && !task.run
-  const pinned = fresh ? undefined : fixed.machine
-  const t = await deps.store.workflow(p.key)
-  const settings = await readMemorySettings()
-  // Each machine's state now, not the last reading (a few seconds old): one that just went offline takes nothing.
-  const listed = await Promise.resolve().then(() => deps.call<{ machines?: CoreMachine[] }>('machine.list', {}, 3000)).then(r => r?.machines ?? null, () => null)
-  // A failed read never holds a start: it goes where it would have gone without placement.
-  const candidates = await Promise.all((pinned === undefined ? allowedMachines(p) : [pinned]).map(async (key): Promise<Candidate> => {
-    const m = deps.machines().find(x => x.key === key)
-    const online = !!m && (m.local || (listed ? listed.some(x => x.name === m.label && x.state === 'connected') : m.status === 'online'))
-    // A new task skips a machine paused for the project (a started one goes back to its own).
-    const paused = fresh && isPaused(p, key)
-    // Another machine than home, before the task's first start there: ready for the project?
-    const notReady = online && fresh && !paused && key !== p.machine ? await readiness(deps, p, t, task, key).catch((e: Error) => e.message) : ''
-    const wait = paused ? PAUSED : waits[key] ?? (fresh ? roomWaits.get(key) : undefined) ?? (notReady ? `not ready (${notReady})` : undefined)
-    return {
-      key, label: m?.label ?? key, online, ...(wait ? { wait } : {}), settings: settings[key] ?? DEFAULT_MEMORY,
-      capacity: online ? await machineCapacity(deps, key) : null, running: online ? await atWork(deps.store, key) : [],
-    }
-  })).catch(() => null)
-  if (!candidates) return { machine: fixed.machine }
-  const w = weight ?? weightOf(t, task).weight
-  const estimate = (await projectEstimates(deps.store, p.key))[w]
-  const placed = placeTask({ weight: w, estimate, home: p.machine, pinned, ...(fresh && asked !== undefined ? { prefer: asked } : {}), candidates, strategy: p.placement })
+  const placed = await placementOf(deps, p, task, opts)
   if ('anyway' in placed && placed.anyway && !anywayLogged.has(task.id)) {
     anywayLogged.add(task.id)
     await deps.store.logTask((await deps.store.task(task.id)) ?? task, 'engine', placed.anyway)
@@ -80,22 +114,35 @@ export async function placeFor(deps: PmLaunchDeps, task: Task, { asked, waits = 
   return placed
 }
 
-// The machine a start that must go (the user's) takes, and the hold it goes past.
-export const goesTo = (placed: Placement) =>
+// A waitFor hold never reaches startTask; the other results retain manual force.
+export const goesTo = (placed: Exclude<Placement, { waitFor: string }>) =>
   'machine' in placed ? { on: placed.machine } : { on: placed.best, short: placed.hold }
 
-// The project's allowed machines now. Readiness is the last check's, never
-// run from here; pace is each machine's account, for `task` (paceOf: the
-// workflow's first type when none), as the engine's start reads it.
-async function machineViews(deps: PmLaunchDeps, p: Project, now: number, task?: Task): Promise<MachineView[]> {
-  const [settings, { waits }] = await Promise.all([readMemorySettings(), paceOf(deps.store, p, task, now).catch(() => ({ waits: {} as Record<string, string> }))])
+// The start remains queued. A user's or file release's retry is already
+// authorized (machineWait), whereas a wake still needs to pass its limits.
+export async function holdStart(store: PmStore, task: Task, by: string, hold: string, { asked, retry, wake }: { asked?: string, retry?: string, wake?: boolean } = {}) {
+  const saved = await store.updateTask(task.id, t => {
+    if (t.state === 'working' || t.machine !== task.machine || t.run !== task.run) return null
+    const startOn = asked ?? t.startOn, machineWait = retry ?? t.machineWait, autopilot = wake ? true as const : t.autopilot
+    if (t.state === 'todo' && t.held === hold && t.startOn === startOn && t.machineWait === machineWait && t.autopilot === autopilot) return null
+    return { ...t, state: 'todo', waiting: undefined, waitKind: undefined, held: hold, startOn, machineWait, autopilot }
+  }, { by, text: hold })
+  return saved ?? await store.task(task.id) ?? task
+}
+
+// The project's cards use the last readiness check; Next looks up the
+// task's own cached check and account pace without running readiness checks.
+async function machineViews(deps: PmLaunchDeps, p: Project, now: number, machines: Inventory = { known: deps.machines(), listed: null }): Promise<MachineView[]> {
+  const [settings, { waits }] = await Promise.all([readMemorySettings(), paceOf(deps.store, p, undefined, now).catch(() => ({ waits: {} as Record<string, string> }))])
+  const homeKey = preferredMachineOf(p)
   return Promise.all(allowedMachines(p).map(async (key) => {
-    const m = deps.machines().find(x => x.key === key)
-    const online = !!m && (m.local || m.status === 'online')
-    const home = key === p.machine, ready = home ? '' : lastReadiness(p.key, key)
+    const { label, online } = machineState(machines, key)
+    const ready = key === p.machine ? '' : lastReadiness(p.key, key)
+    const paused = isPaused(p, key), wait = waits[key] ?? roomWaits.get(key) ?? (ready ? `not ready (${ready})` : undefined)
+    const [capacity, running] = online ? await Promise.all([machineCapacity(deps, key), atWork(deps.store, key).catch(() => null)]) : [null, undefined] as const
     return {
-      key, label: m?.label ?? key, online, home, ...(isPaused(p, key) ? { paused: true } : waits[key] ? { wait: waits[key] } : ready ? { wait: `not ready (${ready})` } : {}), ...(ready === undefined ? { unchecked: true } : {}),
-      settings: settings[key] ?? DEFAULT_MEMORY, capacity: online ? await machineCapacity(deps, key) : null, running: online ? await atWork(deps.store, key) : [],
+      key, label, online, home: key === homeKey, paused, wait: wait ?? (running === null ? 'could not read agents at work' : undefined), unchecked: ready === undefined,
+      settings: settings[key] ?? DEFAULT_MEMORY, capacity, running: running ?? [],
     }
   }))
 }
@@ -113,19 +160,19 @@ export async function machineLines(deps: PmLaunchDeps, p: Project, now = Date.no
 // starting by itself: busyNext's reason, or, when only chained, held or
 // same-files tasks are left, the first one's wait.
 export async function machinesNow(deps: PmLaunchDeps, p: Project, now = Date.now()) {
-  const [views, projects, all, estimates] = await Promise.all([machineViews(deps, p, now), deps.store.projects(), deps.store.tasks(), projectEstimates(deps.store, p.key)])
+  const [inventoryNow, projects, all, estimates] = await Promise.all([inventory(deps), deps.store.projects(), deps.store.tasks(), projectEstimates(deps.store, p.key)])
   const tasks = all.filter(x => x.project === p.key), head = busyQueue(tasks)[0]
-  const task = head ?? tasks.filter(t => t.state === 'todo' && !t.step?.started).sort(byBoardOrder)[0]
+  const task = head ?? tasks.filter(t => t.kind !== 'feature' && t.state === 'todo' && !t.step?.started).sort(byBoardOrder)[0]
   const shown = (id: string) => shownTaskId(projects, id)
-  const machines = views.map(v => machineNow({ ...v, running: v.running.map(r => ({ ...r, ...(r.task ? { task: shown(r.task) } : {}) })) }, estimates))
+  const date = new Date(now), views = await machineViews(deps, p, now, inventoryNow)
+  const machines = views.map(v => machineNow({ ...v, running: v.running.map(r => ({ ...r, ...(r.task ? { task: shown(r.task) } : {}) })) }, estimates, date))
   const strategy = p.placement ?? 'strongest'
   if (!task) return { strategy, machines, next: null }
-  const weight = weightOf(await deps.store.workflow(p.key), task).weight
-  const candidates = (await machineViews(deps, p, now, task)).map(v => (v.paused ? { ...v, wait: PAUSED } : v))
-  const placed = placeTask({ weight, estimate: estimates[weight], home: p.machine, strategy, candidates })
+  const [template, pace] = await Promise.all([deps.store.workflow(p.key), paceOf(deps.store, p, task, now).catch(() => undefined)])
+  const weight = weightOf(template, task).weight
+  const placed = await placementOf(deps, p, task, { weight, waits: pace?.waits }, { machines: inventoryNow, template, estimates, now: date })
   // A member's limits: its workspace's autopilot, over all its projects' tasks.
   const { ap, all: counted, holds } = await pilotOf(deps.store, projects, p.key), runs = await deps.store.runs()
-  const pace = await paceOf(deps.store, p, task, now).catch(() => undefined)
   const n = head ? busyNext(ap, counted, runs, now, { pace: pace?.verdict, holds }) : undefined
   const why = n ? ('why' in n ? n.why : undefined)
     : task.held || (task.sameFiles ? sameFilesText(task.sameFiles) : coordinatorStartRefusal(ap, task, counted, runs, now, false, { engine: true }) ?? `${task.id} starts after ${task.after}`)

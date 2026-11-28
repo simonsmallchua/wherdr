@@ -417,7 +417,7 @@ async function remove() {
               <UCheckbox v-for="e in STATE_EVENTS" :key="e" :model-value="form.onStateEvents.includes(e)" :label="tl(STATE_LABEL[e])" size="lg" :data-testid="`pm-on-state-${e}`" @update:model-value="v => toggleEvent(e, v === true)" />
             </span>
             <small v-if="auto.errors.onState" class="form-error pm-field-error" role="alert">{{ t(auto.errors.onState) }}</small>
-            <small class="muted">{{ tl('A shell command run in the project\'s clone on its home machine when a task changes state, once per task and event, 30 s at most; its result goes to the task\'s log. The facts come as WHERDR_TASK_ID, WHERDR_TASK_TAG, WHERDR_TASK_TITLE, WHERDR_TASK_STATE, WHERDR_TASK_PR and WHERDR_PROJECT.') }}</small>
+            <small class="muted">{{ tl('A shell command run in the project\'s clone on its original machine when a task changes state, once per task and event, 30 s at most; its result goes to the task\'s log. The facts come as WHERDR_TASK_ID, WHERDR_TASK_TAG, WHERDR_TASK_TITLE, WHERDR_TASK_STATE, WHERDR_TASK_PR and WHERDR_PROJECT.') }}</small>
             <small class="pm-on-state-warn">{{ tl('It runs with your rights on that machine.') }}</small>
           </span>
 
