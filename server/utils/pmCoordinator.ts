@@ -30,9 +30,10 @@ import { HerdrError } from './herdr'
 import { cardNotesMessage, tellCardOutcome } from './cardOutcome'
 import { cardNoteOf } from '../../shared/uiActions'
 import { answeredTask, clearQuestion } from './pmAnswer'
-import { PATH_SETUP, homeOf, machineOn, type CoreAdminDeps } from './coreCreate'
+import { PATH_SETUP, homeOf, launchFailure, machineOn, type CoreAdminDeps } from './coreCreate'
 import { deliverFirst, queuedFirst, startTurn } from './coordinatorFirst'
 import { CREATE_SCRIPT, WRITE_SCRIPT, exec, launched, startTask } from './pmLaunch'
+import { agyModelCheck, agyTrustKeys } from './agyLaunch'
 import { actionShell } from './pmActions'
 import { SCRIPT } from '../../shared/pm/actions'
 import { PR_FIELDS, prMergeAskRefusal, prMergeRefusal, type ContributorPr } from '../../shared/pm/contributorPr'
@@ -724,12 +725,13 @@ export async function answerProposal(deps: Deps, key: unknown, accept: unknown) 
   return { accepted: true }
 }
 
-// A program, and its model when one is given (Claude, Codex and omp take one).
+// A program and, for a harness that accepts one, its chosen model.
 const agentOf = (v: { program?: unknown, model?: unknown }): CoordinatorAgent | null => (isCoordinatorProgram(v.program)
-  ? { program: v.program, ...(typeof v.model === 'string' && validModel(v.program, v.model) && (v.program === 'claude' || v.program === 'codex' || v.program === 'omp') ? { model: v.model } : {}) }
+  ? { program: v.program, ...(typeof v.model === 'string' && validModel(v.program, v.model) && (v.program === 'claude' || v.program === 'codex' || v.program === 'omp' || v.program === 'agy') ? { model: v.model } : {}) }
   : null)
 const BAD_AGENT = 'program: an agent that can coordinate (claude, codex, omp…)'
-const BAD_PROJECT_AGENT = 'program: claude, codex or omp (a project coordinator needs one that is kept out of the repository: by wherdr for Claude and Codex, by its tool list for omp)'
+const BAD_PROJECT_AGENT = 'program: claude, codex or omp (Antigravity is available in Restart with…; other programs do not have the required repository guard)'
+const BAD_AGY_MODEL = 'model: enter the exact Antigravity model ID from agy models'
 // No agent chosen yet: Claude, as before (the client sends the user's first agent).
 const FALLBACK: CoordinatorAgent = { program: 'claude' }
 
@@ -739,6 +741,7 @@ export const isCoordinatorKey = async (store: PmStore, key: unknown) =>
 
 // The project's default coordinator agent, changed in one gesture.
 export async function setCoordinatorAgent(store: PmStore, key: unknown, agent: { program?: unknown, model?: unknown }) {
+  if (agent.program === 'agy') throw new HerdrError('bad_input', key === MAIN ? BAD_AGENT : 'Select Antigravity in Restart with…')
   const a = agentOf(agent)
   if (!a) throw new HerdrError('bad_input', BAD_AGENT)
   if (typeof key === 'string' && !canRunCoordinator(a.program, key)) throw new HerdrError('bad_input', BAD_PROJECT_AGENT)
@@ -919,7 +922,7 @@ export async function alfredView(deps: { store: PmStore, alfredHome?: string, he
   const c = await deps.store.coordinator(MAIN)
   const made = withV2 ? await deps.store.projects() : []
   const v2 = withV2 ? (await v2Projects(deps.store, deps.herdrProjects).catch(() => [])).filter(x => !made.some(p => p.path === x.path || p.name === x.name)).length : 0
-  return { name: await readAlfredName(deps), ...(c?.agent ? { program: c.agent.program } : {}), ...(c?.ran ? { ran: c.ran.program } : {}), ...(c?.terminal ? { terminal: c.terminal } : {}), ...(v2 ? { v2 } : {}) }
+  return { name: await readAlfredName(deps), ...(isAlfredProgram(c?.agent?.program) ? { program: c.agent.program } : {}), ...(isAlfredProgram(c?.ran?.program) ? { ran: c.ran.program } : {}), ...(c?.terminal ? { terminal: c.terminal } : {}), ...(v2 ? { v2 } : {}) }
 }
 
 // Where the coordinator reaches wherdr: loopback on the wherdr host; from
@@ -958,7 +961,8 @@ export async function prepareCoordinator(deps: Deps, key: string, program: Coord
   const { p, local, on, folder, first, v2, none } = await writeRoleFiles(deps, key)
   const url = local ? urls.local : urls.remote
   if (!url) throw new HerdrError('unreachable', 'The project\'s machine cannot reach this wherdr: publish it on your tailnet first (Settings › Phone)')
-  const token = await issueToken(deps.store, key)
+  // Antigravity activates its token only once the new terminal has started.
+  const token = program === 'agy' ? randomBytes(32).toString('hex') : await issueToken(deps.store, key)
   if (key === MAIN) await issueAlfredToken(deps.store, folder!)
   // Alfred starts with its greeting (startPrompt); a resumed conversation had it already.
   const prompt = key === MAIN && !resume ? [startPrompt(first, await readAlfredName(deps), v2, none)] : []
@@ -990,14 +994,25 @@ export async function startCoordinator(deps: Deps, key: unknown, agent: { progra
   if (!canRunCoordinator(a.program, key)) throw new HerdrError('bad_input', BAD_PROJECT_AGENT)
   const { program } = a
   if (resume && !canResume(program, key)) throw new HerdrError('bad_input', 'Only a Claude, Codex or omp conversation can be resumed: start a new one')
+  const p = projects.find(x => x.key === key)
+  const agy = program === 'agy'
+  if (agy) {
+    if (!a.model) throw new HerdrError('bad_input', BAD_AGY_MODEL)
+    if (!p) throw new HerdrError('not_found', 'Unknown project')
+    // The catalogue is the project's machine and account's. Check it before
+    // rewriting role files, making a terminal or changing the current record.
+    const { on } = machineOn(deps, p.machine)
+    const checked = await exec(deps, on, `${PATH_SETUP}; ${agyModelCheck(a.model)}`, [], undefined, 10)
+    if (checked.code !== 0) throw new HerdrError('core', checked.err || checked.out || 'Could not check Antigravity models on the project’s machine')
+  }
   const c = await prepareCoordinator(deps, key, program, urls, resume, a.model)
   // What the user applied on its cards while it did not run, said once (a resume too).
   const notes = cardNotesMessage(before)
   // Its very first start on a git project with no accepted workflow: its first reply proposes one.
-  const git = key !== MAIN && projects.find(x => x.key === key)?.git !== false
+  const git = key !== MAIN && p?.git !== false
   // A new workspace's: its first reply offers to build the map.
   const fresh = !resume && !before?.ran
-  const proposes = fresh && isWorkspace(projects.find(x => x.key === key)) ? [WORKSPACE_FIRST]
+  const proposes = fresh && isWorkspace(p) ? [WORKSPACE_FIRST]
     : git && fresh && isDefaultWorkflow(await deps.store.workflow(key)) ? [FIRST_REPLY] : []
   // First messages its last session never got (coordinatorFirst.ts): given again, once.
   // Alfred's start prompt is made anew at each start: an old one is not given again.
@@ -1017,15 +1032,25 @@ export async function startCoordinator(deps: Deps, key: unknown, agent: { progra
       labels: { 'wherdr.install': await deps.store.install(), 'wherdr.coordinator': key },
       line: `${PATH_SETUP}; export PATH=${quote(`${c.folder}/bin`)}:"$PATH"; exec ${argv.map(quote).join(' ')}`,
     }, 30000)).address
+    // Only trust the coordinator's own folder, not a project it can read.
+    void answerOwnTrust(deps, address, c.folder, agy).catch(() => {})
+    if (agy) {
+      const failed = await launchFailure(deps, address, deps.launchWatchMs ?? 2000, true)
+      if (failed) throw new HerdrError('core', `Antigravity stopped right after starting (exit code ${failed.code}). Last output:\n${failed.lines || '(none)'}`)
+    }
   } catch (e) { up(); throw e }
-  // Its folder is wherdr's own, new at its first start: its trust dialog is answered here.
-  void answerOwnTrust(deps, address, c.folder).catch(() => {})
-  // Alfred keeps the agent the user picked as its own (a project coordinator keeps its default).
+  // Alfred and Antigravity keep the agent the user picked on a successful start.
   // version: what this session knows (takeUpdateNotice tells it of an update).
   // Typed messages stay queued on its record until each is sent (a restart delivers the rest).
-  const { told: _told, cardNotes: _said, undelivered: _lost, ...rec } = (await deps.store.coordinator(key))!
-  await deps.store.saveCoordinator({ ...rec, terminal: address, ran: a, version: wherdrVersion(), ...(key === MAIN ? { agent: a } : {}), ...(!asArg && prompt.length ? { undelivered: queuedFirst(prompt) } : {}) })
-  // Its turn follows the user's clicks (issueToken cleared it): it may propose the next card.
+  const current: CoordinatorRecord = (await deps.store.coordinator(key)) ?? { project: key, tokenHash: '' }
+  const { told: _told, cardNotes: _said, undelivered: _lost, ...rec } = current
+  await deps.store.saveCoordinator({
+    ...rec, terminal: address, ran: a, version: wherdrVersion(),
+    ...(agy ? { tokenHash: sha(c.env.WHERDR_PM_TOKEN).toString('hex'), turn: undefined } : {}),
+    ...(key === MAIN || agy ? { agent: a } : {}),
+    ...(!asArg && prompt.length ? { undelivered: queuedFirst(prompt) } : {}),
+  })
+  // Its turn follows the user's clicks (the new token cleared it): it may propose the next card.
   // Its first reply's workflow proposal follows the user's start. A replayed message
   // keeps no more than it can show it came with (WHR-512): the start's own proposal,
   // the user's; card notes, a card's; anything else (a relay, a report), a relay's.
@@ -1043,18 +1068,20 @@ export async function startCoordinator(deps: Deps, key: unknown, agent: { progra
   return { terminal: address, folder: c.folder }
 }
 
-// The folder trust dialog (Claude's, Codex's) on the coordinator's own folder,
-// which wherdr made: answered once, so a first start does not stop on it.
+// The folder trust dialog on the coordinator's own folder, which wherdr made:
+// answered once, so a first start does not stop on it.
 // Watches until the agent is ready or gone, at most readyWatchMs (30 s).
-export async function answerOwnTrust(deps: CoreAdminDeps, address: string, folder: string) {
+export async function answerOwnTrust(deps: CoreAdminDeps, address: string, folder: string, agy = false) {
   const end = Date.now() + (deps.readyWatchMs ?? 30_000)
   while (Date.now() < end) {
     const t = await deps.call<{ state?: string, status?: string | { state?: string } | null }>('terminal.get', { terminal: address }, 3000).catch(() => null)
     const state = typeof t?.status === 'string' ? t.status : t?.status?.state
     if (!t?.state || t.state === 'finished' || state === 'idle' || state === 'working') return false
-    const screen = String((await deps.call<{ text?: string }>('terminal.read', { terminal: address, lines: 30 }, 3000).catch(() => null))?.text || '')
-    const keys = trustKeys(screen, folder)
-    if (keys) return deps.call('terminal.keys', { terminal: address, keys }, 10000).then(() => true)
+    if (!agy || state === 'blocked') {
+      const screen = String((await deps.call<{ text?: string }>('terminal.read', { terminal: address, lines: agy ? 0 : 30 }, 3000).catch(() => null))?.text || '')
+      const keys = agy ? agyTrustKeys(screen, folder) : trustKeys(screen, folder)
+      if (keys) return deps.call('terminal.keys', { terminal: address, keys }, 10000).then(() => true)
+    }
     await new Promise(r => setTimeout(r, deps.pollMs ?? 500))
   }
   return false

@@ -15,9 +15,10 @@
 // Their order is the user's (drag a row by its handle, or long press it on a
 // phone), and Move to hidden (or a drop on the group) puts one in the Hidden
 // group at the end, collapsed; one there that needs the user shows above.
-import { canResume, type CoordinatorView } from '#shared/pm/coordinator'
+import { canResume, type CoordinatorAgent, type CoordinatorView } from '#shared/pm/coordinator'
 import type { Pane } from '#shared/types'
 import { HIDDEN_MARK, dropSlots, orderKeys } from '#shared/pm/coordinatorOrder'
+import { AGY_MODELS, validModel } from '#shared/pm/workflow'
 import { paneGroup } from '#shared/spaces'
 
 const busy = ref('')
@@ -66,7 +67,7 @@ const stopped = ref<CoordinatorView | null>(null)
 const stoppedOpen = computed({ get: () => !!stopped.value, set: (v) => { if (!v) stopped.value = null } })
 function restartStopped(how: 'resume' | 'new') {
   const c = stopped.value
-  if (!c || busy.value) return
+  if (!c || busy.value || (how === 'resume' && c.ran?.program === 'agy')) return
   stopped.value = null
   void run(c, async () => {
     const p = await launchCoordinator(c.project, how === 'resume' ? 'resume' : coordinatorAgent(c))
@@ -105,7 +106,13 @@ function toggleMembers(c: CoordinatorView) {
 const rowMenu = useRowMenu()
 const restarting = ref<CoordinatorView | null>(null)
 const pick = ref('')
-const choices = computed(() => (restarting.value ? offerCoordinators(undefined, restarting.value.project) : []))
+const agyModel = ref('')
+const model = computed(() => agyModel.value.trim())
+const restartError = ref('')
+const choices = computed(() => restarting.value ? offerCoordinatorRestarts(restarting.value) : [])
+const picked = computed(() => choices.value.find(p => p === pick.value))
+const invalidModel = computed(() => picked.value === 'agy' && !validModel('agy', model.value))
+watch([pick, agyModel], () => { restartError.value = '' })
 const menu = (c: CoordinatorView) => (): MenuItem[] => {
   const p = coordinatorPane(c)
   return [
@@ -153,24 +160,40 @@ async function stop(c: CoordinatorView, p: Pane) {
 function choose(c: CoordinatorView) {
   restarting.value = c
   const now = (c.ran ?? coordinatorAgent(c))?.program
-  pick.value = now && choices.value.includes(now) ? now : defaultProjectChoice(choices.value)
+  pick.value = now && choices.value.includes(now) ? now : now === 'agy' ? '' : defaultProjectChoice(choices.value)
+  const configured = c.agent?.program === 'agy' ? c.agent.model : undefined
+  const previous = c.ran?.program === 'agy' ? c.ran.model : undefined
+  agyModel.value = configured ?? previous ?? AGY_MODELS[0].value
+  restartError.value = ''
 }
 async function restart() {
   const c = restarting.value
-  const program = choices.value.find(p => p === pick.value)
-  if (!c || !program || busy.value) return
-  restarting.value = null
+  const program = picked.value
+  if (!c || !program || busy.value || invalidModel.value) return
+  if (program !== 'agy') restarting.value = null
   busy.value = c.project
   error.value = ''
-  // The same program keeps its model.
-  const agent = c.agent?.program === program ? c.agent : { program }
+  restartError.value = ''
   try {
-    await api('/api/pm/coordinator-agent', { project: c.project, ...agent })
-    // The agent that ran its conversation again: that conversation carries on.
-    const p = await launchCoordinator(c.project, c.ran?.program === program && canResume(program, c.project) ? 'resume' : agent)
+    let how: CoordinatorAgent | 'resume'
+    if (program === 'agy') {
+      // The server saves this default only after the new session starts.
+      how = { program, model: model.value }
+    } else {
+      // The same program keeps its model, and can carry on its conversation.
+      const agent = c.agent?.program === program ? c.agent : { program }
+      await api('/api/pm/coordinator-agent', { project: c.project, ...agent })
+      how = c.ran?.program === program && canResume(program, c.project) ? 'resume' : agent
+    }
+    const p = await launchCoordinator(c.project, how)
+    if (program === 'agy' && restarting.value === c) restarting.value = null
     if (p) await navigateTo(panePath(p.id))
   }
-  catch (e) { error.value = (e as Error).message }
+  catch (e) {
+    const message = (e as Error).message
+    if (program === 'agy' && restarting.value === c) restartError.value = message
+    else error.value = message
+  }
   finally { busy.value = '' }
 }
 const sheetOpen = computed({ get: () => !!restarting.value, set: (v) => { if (!v) restarting.value = null } })
@@ -244,20 +267,27 @@ onUnmounted(() => clearInterval(timer))
   <AppSheet v-model:open="stoppedOpen" :title="stopped ? coordinatorName(stopped) : ''">
     <div class="sheet-form coord-stopped" data-testid="coordinator-stopped">
       <p class="coord-note">{{ tl('Its conversation stopped (its terminal ended, for example when its machine restarted).') }}</p>
-      <UButton block size="xl" color="primary" icon="i-lucide-history" data-testid="coordinator-stopped-resume" @click="restartStopped('resume')">{{ tl('Resume the conversation') }}</UButton>
+      <UButton v-if="stopped?.ran?.program !== 'agy'" block size="xl" color="primary" icon="i-lucide-history" data-testid="coordinator-stopped-resume" @click="restartStopped('resume')">{{ tl('Resume the conversation') }}</UButton>
       <UButton block size="xl" color="neutral" variant="outline" icon="i-lucide-plus" data-testid="coordinator-stopped-new" @click="restartStopped('new')">{{ tl('New conversation') }}</UButton>
     </div>
   </AppSheet>
 
   <AppSheet v-model:open="sheetOpen" :title="restarting ? tl(`Restart ${coordinatorName(restarting)} with…`, `Relancer ${coordinatorName(restarting)} avec…`) : ''">
-    <div class="sheet-form" data-testid="coordinator-sheet">
+    <form id="coordinator-restart-form" class="sheet-form" data-testid="coordinator-sheet" @submit.prevent="restart">
       <p class="coord-note">{{ tl('Its folder and memory stay; the current session stops. The agent you pick becomes its default.', 'Son dossier et sa mémoire restent ; la session en cours s’arrête. L’agent choisi devient son défaut.') }}</p>
       <label class="field-label">{{ tl('Agent', 'Agent') }}</label>
       <AgentPicker v-model="pick" :programs="choices" />
-    </div>
+      <template v-if="picked === 'agy'">
+        <label class="field-label" for="coordinator-model">{{ tl('Exact model ID', 'Identifiant exact du modèle') }}</label>
+        <UInput id="coordinator-model" v-model="agyModel" size="xl" class="w-full mono" autocapitalize="none" autocorrect="off" :spellcheck="false" aria-describedby="coordinator-model-help" :aria-invalid="invalidModel || undefined" :disabled="!!busy" />
+        <p id="coordinator-model-help" class="muted mt-2 text-sm">{{ tl('List exact model IDs on the project’s home machine:', 'Lister les identifiants exacts sur la machine principale du projet :') }} <code>agy models</code></p>
+        <p v-if="invalidModel" class="form-error">{{ tl('Enter a valid model ID.', 'Saisis un identifiant de modèle valide.') }}</p>
+      </template>
+    </form>
     <template #footer>
       <div class="sheet-form">
-        <UButton block size="xl" color="primary" class="hw-cta" icon="i-lucide-play" :disabled="!choices.some(p => p === pick)" data-testid="coordinator-restart" @click="restart">
+        <p v-if="restartError" class="form-error" role="alert">{{ restartError }}</p>
+        <UButton type="submit" form="coordinator-restart-form" block size="xl" color="primary" class="hw-cta" icon="i-lucide-play" :disabled="!picked || invalidModel" :loading="!!busy" data-testid="coordinator-restart">
           {{ tl('Restart', 'Relancer') }}
         </UButton>
       </div>

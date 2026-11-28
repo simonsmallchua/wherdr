@@ -1,12 +1,12 @@
 // WHR-398/403: the COORDINATORS section under Alfred: the project
 // coordinators that run, or whose conversation stopped (WHR-136). One tap
 // opens a conversation, or offers to resume the stopped one.
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { readBody } from 'h3'
+import { readBody, setResponseStatus } from 'h3'
 import CoordinatorsSection from '~/components/CoordinatorsSection.vue'
 import { nextTick } from 'vue'
-import { appConfig, coarse, curPane, desk, herdrState } from '~/composables/useHerdr'
+import { appConfig, coarse, curPane, desk, herdrState, hiddenAgents } from '~/composables/useHerdr'
 import { alfred, coordinatorOrder, coordinators, coordinatorsHidden, loadCoordinators, paneCoordinatorName } from '~/composables/useCoordinators'
 import { answerConfirm, confirmState, menuState } from '~/composables/useUi'
 import { reviewContext, reviewOpen } from '~/composables/useReview'
@@ -20,8 +20,16 @@ mockNuxtImport('navigateTo', () => navigate)
 
 const posts: unknown[] = []
 let views: CoordinatorView[] = []
+let startError = ''
 registerEndpoint('/api/pm/coordinators', () => views)
-registerEndpoint('/api/pm/coordinator-start', { method: 'POST', handler: async (e) => { posts.push(await readBody(e)); return { terminal: 'host/t9' } } })
+registerEndpoint('/api/pm/coordinator-start', { method: 'POST', handler: async (e) => {
+  posts.push(await readBody(e))
+  if (startError) { setResponseStatus(e, 400); return { error: startError } }
+  const terminal = 'host/t9'
+  // Let every successful launch find its pane and finish before another test starts.
+  herdrState.value = { ...herdrState.value, panes: [...herdrState.value.panes, pane('w:p9', terminal)] }
+  return { terminal }
+} })
 registerEndpoint('/api/pm/project-update', { method: 'POST', handler: async (e) => { posts.push({ update: await readBody(e) }); return {} } })
 registerEndpoint('/api/close', { method: 'POST', handler: async (e) => { posts.push({ close: await readBody(e) }); return {} } })
 registerEndpoint('/api/pm/coordinator-agent', { method: 'POST', handler: async (e) => { posts.push({ agent: await readBody(e) }); return {} } })
@@ -29,9 +37,17 @@ registerEndpoint('/api/pm/coordinator-agent', { method: 'POST', handler: async (
 const pane = (id: string, coreAddress: string) => ({ id, coreAddress, status: 'idle', agent: 'claude', workspace: 'w', tab: 't' }) as Pane
 const view = (project: string, more: Partial<CoordinatorView> = {}): CoordinatorView => ({ project, name: `${project.toLowerCase()} app`, agent: { program: 'claude' }, ...more })
 let w: Awaited<ReturnType<typeof mountSuspended>> | null = null
+const initialConfig = appConfig.value
+const initialHidden = hiddenAgents.value
+beforeEach(() => { navigate.mockClear() })
 // A coordinators read still in flight would answer the next test's first one
 // with this test's views (loadCoordinators shares it): let it end first.
-afterEach(async () => { w?.unmount(); w = null; coordinatorOrder.value = []; coordinatorsHidden.value = []; posts.length = 0; navigate.mockReset(); document.body.innerHTML = ''; await loadCoordinators() })
+afterEach(async () => {
+  w?.unmount(); w = null; coordinatorOrder.value = []; coordinatorsHidden.value = []
+  appConfig.value = initialConfig; hiddenAgents.value = initialHidden; startError = ''
+  posts.length = 0; document.body.innerHTML = ''
+  await loadCoordinators()
+})
 
 it('lists the running project coordinators only (Alfred, the main one, has its own row)', async () => {
   herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1')] }
@@ -63,6 +79,7 @@ it('shows a coordinator whose terminal ended as stopped, and resumes its convers
   await vi.waitFor(() => expect(document.querySelector('[data-testid="coordinator-stopped-new"]')).not.toBeNull())
   ;(document.querySelector('[data-testid="coordinator-stopped-resume"]') as HTMLElement).click()
   await vi.waitFor(() => expect(posts).toEqual([{ project: 'CO', resume: true }]))
+  await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/a/w%3Ap9'))
 })
 
 it('shows the coordinator whose conversation is open as selected, one at a time, following navigation', async () => {
@@ -137,6 +154,7 @@ it('no ••• button: right click (computer) and long press (touch) open its 
     await nextTick()
     ;(document.querySelector('[data-testid="coordinator-restart"]') as HTMLElement).click()
     await vi.waitFor(() => expect(posts).toEqual([{ agent: { project: 'CO', program: 'codex' } }, { project: 'CO', program: 'codex' }]))
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/a/w%3Ap9'))
   } finally { desk.value = false; coarse.value = false; menuState.open = false }
 })
 
@@ -154,7 +172,91 @@ it('Restart with… the agent that ran its conversation resumes it, keeping its 
     await vi.waitFor(() => expect(document.querySelector('[data-testid="coordinator-restart"]')).not.toBeNull())
     ;(document.querySelector('[data-testid="coordinator-restart"]') as HTMLElement).click()
     await vi.waitFor(() => expect(posts).toEqual([{ agent: { project: 'CO', program: 'claude', model: 'm' } }, { project: 'CO', resume: true }]))
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/a/w%3Ap9'))
   } finally { desk.value = false; coarse.value = false }
+})
+
+async function openRestart(c: CoordinatorView) {
+  herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1')] }
+  views = [c]
+  desk.value = true
+  coarse.value = false
+  w = await mountSuspended(CoordinatorsSection, { attachTo: document.body })
+  await loadCoordinators()
+  await vi.waitFor(() => expect(w!.find('[data-testid="coordinator-row"]').exists()).toBe(true))
+  const items = w.findComponent({ name: 'UContextMenu' }).props('items').flat() as { label: string, onSelect: () => void }[]
+  items.find(i => i.label === 'Restart with…')!.onSelect()
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="coordinator-sheet"]')).not.toBeNull())
+}
+
+it('Restart with… offers visible Antigravity on the project’s home machine and sends an exact custom model', async () => {
+  const local = { key: '', label: 'Local', local: true, home: '/repo', dirs: [], online: true, kinds: ['agy', 'claude'] }
+  const home = { ...local, key: 'build', label: 'Build', local: false, kinds: ['claude'] }
+  appConfig.value = { ...appConfig.value, kinds: local.kinds, machines: [local, home] }
+  const antigravity = () => document.querySelector<HTMLButtonElement>('button[data-agent="agy"]')
+  try {
+    await openRestart(view('CO', { terminal: 'host/t1', machines: ['build', ''] }))
+    expect(antigravity()).toBeNull()
+    hiddenAgents.value = ['agy']
+    appConfig.value = { ...appConfig.value, machines: [local, { ...home, kinds: local.kinds }] }
+    await nextTick()
+    expect(antigravity()).toBeNull()
+    hiddenAgents.value = []
+    await nextTick()
+    expect(antigravity()!.getAttribute('aria-checked')).toBe('false')
+    antigravity()!.click()
+    await nextTick()
+
+    const input = document.querySelector<HTMLInputElement>('#coordinator-model')!
+    const button = document.querySelector<HTMLButtonElement>('[data-testid="coordinator-restart"]')!
+    expect(input.value).toBe('gemini-4-neon-medium')
+    expect(input.labels?.[0]?.textContent).toBe('Exact model ID')
+    expect(document.querySelector('#coordinator-model-help')?.textContent).toContain('agy models')
+    const type = async (value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+    }
+    await type('invalid model')
+    expect(button.disabled).toBe(true)
+    expect(posts).toEqual([])
+    await type('  vendor/Preview-v2:medium  ')
+    expect(button.disabled).toBe(false)
+    button.click()
+    await vi.waitFor(() => expect(posts).toEqual([{ project: 'CO', program: 'agy', model: 'vendor/Preview-v2:medium' }]))
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/a/w%3Ap9'))
+  } finally { desk.value = false; coarse.value = false }
+})
+
+it('Restart with… keeps the configured Antigravity model and shows the actual start refusal without resuming', async () => {
+  const agent = { program: 'agy' as const, model: 'vendor/Hidden-model' }
+  appConfig.value = { ...appConfig.value, kinds: ['agy', 'claude'] }
+  startError = `Antigravity model "${agent.model}" is not available on this machine (agy models)`
+  try {
+    await openRestart(view('CO', { terminal: 'host/t1', agent, ran: { program: 'agy', model: 'older-model' } }))
+    expect(document.querySelector<HTMLInputElement>('#coordinator-model')?.value).toBe(agent.model)
+    document.querySelector<HTMLButtonElement>('[data-testid="coordinator-restart"]')!.click()
+    await vi.waitFor(() => expect(posts).toEqual([{ project: 'CO', ...agent }]))
+    await vi.waitFor(() => expect(document.querySelector('.hw-sheet-foot [role="alert"]')?.textContent).toBe(startError))
+    expect(document.querySelector<HTMLInputElement>('#coordinator-model')?.value).toBe(agent.model)
+    expect(navigate).not.toHaveBeenCalled()
+  } finally { desk.value = false; coarse.value = false }
+})
+
+it('a stopped Antigravity cannot resume and tries a fresh start with its configured agent even if undetected', async () => {
+  const agent = { program: 'agy' as const, model: 'vendor/Exact-model' }
+  appConfig.value = { ...appConfig.value, kinds: ['claude', 'codex'] }
+  herdrState.value = { ok: true, workspaces: [], panes: [] }
+  views = [view('CO', { terminal: 'host/t1', agent, ran: agent })]
+  startError = 'Antigravity (agy) is not installed on the project’s home machine'
+  w = await mountSuspended(CoordinatorsSection, { attachTo: document.body })
+  await loadCoordinators()
+  await w.get('[data-testid="coordinator-row"]').trigger('click')
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="coordinator-stopped-new"]')).not.toBeNull())
+  expect(document.querySelector('[data-testid="coordinator-stopped-resume"]')).toBeNull()
+  document.querySelector<HTMLButtonElement>('[data-testid="coordinator-stopped-new"]')!.click()
+  await vi.waitFor(() => expect(w!.get('.coord-error').text()).toBe(startError))
+  expect(posts).toEqual([{ project: 'CO', ...agent }])
 })
 
 it('its menu opens the board, settings and autopilot, renames it inline, mutes it and stops it after a confirm (WHR-325)', async () => {

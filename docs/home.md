@@ -117,12 +117,18 @@ phone, where it opens as a sheet) offers, in order: *Open the board* (filtered o
 *Rename…* (an inline field; empty gives it its project's name back), *Mute notifications* /
 *Unmute notifications* (the conversation header's levels, kept across its restarts), *Restart
 with…*, which picks another agent that becomes its default (its folder and memory stay, the
-current session stops; picking the agent it already runs resumes its conversation instead of starting a new one), and *Stop the coordinator*, after a short confirm: its agent ends and it
+current session stops; picking Claude, Codex or OMP again resumes its conversation), and *Stop the coordinator*, after a short confirm: its agent ends and it
 starts again on the next message or wake. Mute and Stop show while it runs. Alfred's row keeps
 its own menu. A coordinator shows only in its own row, never again among the agents. Its
 conversation header's ⋯ menu (on a phone and a computer) starts with the same three entries,
 *Open the board*, *Project settings* (*Workspace settings* for a workspace) and *Autopilot*,
 before the conversation's own; Alfred's and other agents' menus have none of them.
+
+To opt in to Antigravity for a project coordinator, choose **Restart with… › Antigravity**.
+The model field starts at Neon Medium (`gemini-4-neon-medium`); enter the exact model ID
+from `agy models` on the project's home machine, where the native `agy` CLI must be
+installed and signed in. It starts a fresh conversation on every restart with Antigravity,
+keeping the coordinator's folder and memory. See [Restarting with Antigravity](project-management.md#restarting-with-antigravity).
 
 A [workspace](workspaces.md)'s coordinator is its **workspace row**, in the same list (its
 members have none of their own): its key badge and name, its coordinator's state, then its

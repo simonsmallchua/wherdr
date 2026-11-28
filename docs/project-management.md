@@ -130,6 +130,20 @@ wherdr cannot do, they may suggest an issue (or a pull request when the fit is
 clear) on wherdr's repository: they show you the draft first, with no private
 data, and post it only on your yes.
 
+### Restarting with Antigravity
+
+In a [project coordinator's menu](home.md#coordinators), choose **Restart with… › Antigravity**.
+The model field starts at Neon Medium (`gemini-4-neon-medium`). Enter the exact
+model ID listed by `agy models` on the project's home machine, where the native
+`agy` CLI must already be installed and signed in. A successful start saves the
+choice as that project's coordinator default. Antigravity is opt-in through this
+dialog, not an option for Alfred or in the project setup pickers.
+
+Antigravity starts a fresh conversation, even when restarting with Antigravity
+again. The coordinator keeps its folder and memory. wherdr does not add the
+project repository as a writable location; shell commands use the CLI's sandbox
+and review controls.
+
 ## Projects
 
 **Settings › Projects** holds the *Project management* switch, then two
@@ -515,8 +529,7 @@ fallback is never started because of an omp reviewer's quota. An omp agent on a
 login prompt opens no login incident (wherdr knows no credentials file for omp):
 its task waits for you like for any prompt.
 
-Antigravity is not a choice for project coordinators or Alfred. In the
-workflow's `prefs`, set `agent`, `reviewAgent`, or `reviewFallbackAgent`
+In the workflow's `prefs`, set `agent`, `reviewAgent`, or `reviewFallbackAgent`
 to `"agy"` and the corresponding `model`, `reviewModel`, or
 `reviewFallbackModel` to the exact CLI ID listed by `agy models` on that host.
 The task's host must already have the native `agy` CLI installed and

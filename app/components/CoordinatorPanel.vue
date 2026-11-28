@@ -10,6 +10,7 @@
 // A project coordinator's window has the autopilot's tabs: its agent in Settings
 // (saved with them, CoordinatorAutopilot), opening its conversation in Activity. Alfred's (Bare): its agent, then the rest.
 import type { FunctionalComponent } from 'vue'
+import { isAlfredProgram } from '#shared/pm/alfred'
 import type { CoordinatorView } from '#shared/pm/coordinator'
 import CoordinatorAutopilot from '~/components/CoordinatorAutopilot.vue'
 
@@ -33,8 +34,12 @@ async function act(fn: () => Promise<unknown>) {
   finally { busy.value = false }
 }
 const agentItems = computed(() => alfredPrograms.value.map(p => ({ label: kindLabel(p), value: p })))
+const alfredProgram = computed(() => {
+  const program = agent.value?.program
+  return isAlfredProgram(program) ? program : undefined
+})
 // Alfred's program no longer offered on wherdr's machine: said, never replaced silently.
-const unoffered = computed(() => (props.c.main && agent.value && !alfredPrograms.value.includes(agent.value.program) ? agentName(agent.value) : ''))
+const unoffered = computed(() => (props.c.main && alfredProgram.value && !alfredPrograms.value.includes(alfredProgram.value) ? kindLabel(alfredProgram.value) : ''))
 const setDefault = (program: string) => act(() => api('/api/pm/coordinator-agent', { project: props.c.project, program }))
 const fresh = () => act(async () => { const p = await launchCoordinator(props.c.project, agent.value); if (props.c.main) await loadAlfred(); if (p) await navigateTo(panePath(p.id)) })
 const resumeStopped = () => act(async () => { const p = await launchCoordinator(props.c.project, 'resume'); if (props.c.main) await loadAlfred(); if (p) await navigateTo(panePath(p.id)) })
@@ -61,7 +66,7 @@ defineExpose({ leave: () => (props.c.main || !auto.value ? Promise.resolve(true)
         <template v-if="c.main">
           <div class="coord-field">
             <span class="field-label">{{ tl(`${coordinatorName(c)}’s agent`) }}</span>
-            <USelect :model-value="agent?.program" :items="agentItems" size="lg" class="coord-agent w-full" :disabled="busy" :aria-label="tl('Default agent')" data-testid="coordinator-agent" @update:model-value="v => setDefault(String(v))" />
+            <USelect :model-value="alfredProgram" :items="agentItems" size="lg" class="coord-agent w-full" :disabled="busy" :aria-label="tl('Default agent')" data-testid="coordinator-agent" @update:model-value="v => setDefault(String(v))" />
           </div>
           <p v-if="unoffered" class="coord-note muted" data-testid="coordinator-unoffered">{{ tl(`${unoffered} is no longer offered on this machine (Settings › Agents): pick another agent, or offer it again.`) }}</p>
         </template>
@@ -69,7 +74,7 @@ defineExpose({ leave: () => (props.c.main || !auto.value ? Promise.resolve(true)
       <template #activity>
         <PartHead v-if="!c.main" part="autopilot" :project="c.project" />
         <div v-if="open && !other && startHere" class="coord-head">
-          <UButton v-if="stopped" color="primary" size="lg" :loading="busy" data-testid="coordinator-resume-stopped" @click="resumeStopped">
+          <UButton v-if="stopped && c.ran?.program !== 'agy'" color="primary" size="lg" :loading="busy" data-testid="coordinator-resume-stopped" @click="resumeStopped">
             {{ tl('Resume the conversation') }}
           </UButton>
           <UButton :color="stopped ? 'neutral' : 'primary'" :variant="stopped ? 'outline' : 'solid'" size="lg" :loading="busy" data-testid="coordinator-open" @click="fresh">

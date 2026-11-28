@@ -13,6 +13,7 @@ import { inMergeQueue, mergeAfterWake, mergeOrder, ordinal, queueOut } from '../
 import { awaitsHolder } from '../../shared/pm/blocked'
 import { caughtUpSettled, onEvent, reviewedCommit, waitsToMerge, type PlannedStep, type StepEvent } from '../../shared/pm/steps'
 import { LABEL, isLoginPrompt, linkedPr, prLink, taskPlan, trustKeys, waitOf, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
+import { agyTrustKeys } from './agyLaunch'
 import { PATH_SETUP } from './coreCreate'
 import { HerdrError } from './herdr'
 import { CoreError } from './core'
@@ -50,21 +51,6 @@ export const LOGIN_SCRIPT = `export DISABLE_AUTOUPDATER=1; case $1 in claude) cl
 const lastLine = (out: string) => out.trim().split('\n').pop()?.trim().slice(0, 300) || ''
 
 const WAITS = { question: 'The agent asks a question', permission: 'The agent asks for a permission', auth: 'The agent is not logged in' } as const
-
-// agy reports its workspace trust dialog as blocked, like other permissions.
-// Identify only this exact menu in the current screen, and only for the worktree we made.
-function agyTrustKeys(screen: string, worktree: string) {
-  const rows = screen.split('\n').map(l => l.trim()).filter(Boolean)
-  // The CLI can draw its mode and model status bar below the dialog.
-  if (/^(accept-edits|auto|plan)( · .+)?$/.test(rows.at(-1) ?? '')) rows.pop()
-  const title = rows.lastIndexOf('Accessing workspace:')
-  const [yes, no, footer] = rows.slice(-3)
-  const matches = title >= 0 && rows[title + 1] === worktree
-    && rows.slice(title + 2, -3).join(' ') === 'Do you trust the contents of this project? Antigravity CLI requires permission to read, edit, and execute files here.'
-    && ((yes === '> Yes, I trust this folder' && no === 'No, exit') || (yes === 'Yes, I trust this folder' && no === '> No, exit'))
-    && footer === '↑/↓ Navigate · enter Confirm'
-  if (matches) return trustKeys(rows.slice(title).join('\n'), worktree)
-}
 
 // What each running agent waits for, from its terminal (wherdr.report label or
 // a permission prompt): its task waits with that kind, and works again once it is gone.

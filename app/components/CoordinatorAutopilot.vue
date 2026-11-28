@@ -46,7 +46,7 @@ const savedProgram = computed<CoordinatorProgram | undefined>(() => coordinatorA
 const program = ref<CoordinatorProgram | undefined>(savedProgram.value)
 const agentEdited = computed(() => !!props.withAgent && program.value !== savedProgram.value)
 watch(savedProgram, (p, old) => { if (program.value === old) program.value = p })
-const agentItems = computed(() => offerCoordinators(undefined, props.c.project).map(p => ({ label: kindLabel(p), value: p })))
+const agentItems = computed(() => offerCoordinators(undefined, props.c.project, props.c.agent?.program).map(p => ({ label: kindLabel(p), value: p })))
 const dirty = computed(() => agentEdited.value || KEYS.some(edited))
 const saved = ref(false)
 watch(dirty, d => { if (d) saved.value = false })

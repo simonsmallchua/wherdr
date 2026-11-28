@@ -10,7 +10,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { CoreError } from './core'
 import { HerdrError } from './herdr'
 import { PATH_SETUP, homeOf, kindsOf, launchFailure, machineOn, type CoreAdminDeps } from './coreCreate'
-import { shq } from './fsx'
+import { agyModelCheck } from './agyLaunch'
 import type { PmStore } from './pmStore'
 import { noteBack } from './pmStall'
 import { actAgain, initialState, onEvent } from '../../shared/pm/steps'
@@ -230,12 +230,6 @@ export async function prepareTmp(deps: Pick<CoreAdminDeps, 'call'>, on: string |
   return why
 }
 const NOT_FOUND = '127' // the shell found no such program: starting again cannot help
-
-// Interactive agy silently uses its default when an id is unknown. Check the
-// exact id in the CLI's tab-separated catalogue on the task's own machine,
-// forwarding catalogue errors into the same terminal before the native exec.
-const agyModelCheck = (model: string) => String.raw`agy_models=$(agy models) || { code=$?; [ -z "$agy_models" ] || printf '%s\n' "$agy_models" >&2; exit "$code"; }; ` +
-  String.raw`printf '%s\n' "$agy_models" | awk -v id=${shq(model)} 'index($0, id "\t") == 1 { found = 1; exit } END { exit !found }' || { printf 'Antigravity model "%s" is not available on this machine (agy models)\n' ${shq(model)} >&2; exit 1; }; unset agy_models; `
 
 export function taskAgentLine(run: Pick<Run, 'program' | 'model' | 'instructions' | 'session' | 'context'>, opts?: { resume?: string, then?: string }) {
   const { program, model, instructions, session, context } = run

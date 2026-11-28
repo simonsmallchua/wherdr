@@ -39,29 +39,27 @@ import { parseRefs } from './planRefs'
 
 // The agent of a coordinator: the project's default, and the one its kept
 // conversation ran with (changing it starts a new conversation, never a
-// resume of another program's session). model: passed to Claude, Codex or omp at
-// its start; none, the harness's default (changed inside the agent).
+// resume of another program's session). model: passed to Claude, Codex, omp or
+// Antigravity at its start. Antigravity always starts with an exact model ID.
 export interface CoordinatorAgent { program: CoordinatorProgram, model?: string }
-// The harnesses that can carry a coordinator or Alfred: each reads its role
-// from AGENTS.md in its folder, or from its own file that imports it
-// (ROLE_POINTERS). Others (no known instructions file) are not offered there.
-export const COORDINATOR_PROGRAMS = ['claude', 'codex', 'omp', 'pi', 'opencode', 'kimi', 'gemini', 'qwen', 'copilot', 'amp', 'droid'] as const
+// Harnesses that read AGENTS.md, or have their own file that imports it
+// (ROLE_POINTERS). Antigravity is only for project coordinators.
+export const COORDINATOR_PROGRAMS = ['claude', 'codex', 'omp', 'pi', 'opencode', 'kimi', 'gemini', 'qwen', 'copilot', 'amp', 'droid', 'agy'] as const
 export type CoordinatorProgram = typeof COORDINATOR_PROGRAMS[number]
 export const isCoordinatorProgram = (v: unknown): v is CoordinatorProgram => COORDINATOR_PROGRAMS.includes(v as CoordinatorProgram)
-// A project's coordinator must not change the project's repository: only
-// Claude (Edit deny rule in .claude/settings.json) and Codex (its sandbox) can
-// be held to that by wherdr. omp has no such rule: it is held by its tool list
-// (OMP_COORDINATOR_TOOLS), without edit or write tools. Like Claude's Edit
-// deny, that leaves the shell able to write: an omp coordinator is the opt-in,
-// never the default. The others start bare, so they run Alfred (its own home,
-// no repository) but not a project coordinator.
+// A project coordinator must not change its repository. Claude and Codex
+// are eligible defaults. omp is an opt-in limited by its tool list (the shell
+// can write, as with Claude's Edit deny). Antigravity is an explicit restart
+// choice with its own session guard. The others start bare, so they run Alfred
+// (its own home, no repository) but not a project coordinator.
 export const GUARDED_PROGRAMS = ['claude', 'codex'] as const satisfies readonly CoordinatorProgram[]
 export const TOOL_GUARDED_PROGRAMS = ['omp'] as const satisfies readonly CoordinatorProgram[]
 export const canRunCoordinator = (program: unknown, key: string): program is CoordinatorProgram =>
-  key === MAIN ? isCoordinatorProgram(program) : ([...GUARDED_PROGRAMS, ...TOOL_GUARDED_PROGRAMS] as readonly unknown[]).includes(program)
+  key === MAIN ? program !== 'agy' && isCoordinatorProgram(program)
+    : program === 'agy' || (GUARDED_PROGRAMS as readonly unknown[]).includes(program) || (TOOL_GUARDED_PROGRAMS as readonly unknown[]).includes(program)
 // The program a project coordinator starts with when nobody chose one: the first
 // of the offered programs (the user's order) that wherdr itself guards, and only
-// when none is offered, the first tool-guarded one (omp is never the default).
+// when none is offered, the first tool-guarded one. Never Antigravity.
 export function defaultProjectProgram(offered: readonly string[]): CoordinatorProgram | undefined {
   const among = (list: readonly CoordinatorProgram[]) => offered.find((p): p is CoordinatorProgram => (list as readonly string[]).includes(p))
   return among(GUARDED_PROGRAMS) ?? among(TOOL_GUARDED_PROGRAMS)
@@ -580,7 +578,9 @@ export const OMP_COORDINATOR_ROLE = 'You are a wherdr coordinator, not a worker.
 // has no edit, write, ast_edit, eval, task or debug, and its repo or workspace
 // root is added with --add-dir; the shell can still write, as with Claude's Edit
 // deny, so the guard is the list. A plain folder (works) and Alfred (no repo)
-// keep omp's default tools. The others start bare in the folder.
+// keep omp's default tools. Antigravity: the repo is readable without being
+// added as a writable workspace; its settings apply only to this session.
+// The others start bare in the folder.
 // works: the project's folder is the coordinator's to change (a plain folder
 // without git, not a workspace: Codex keeps a workspace's root read-only, since a
 // writable --add-dir would open its members too).
@@ -593,6 +593,19 @@ export function coordinatorArgs(program: CoordinatorProgram, folder: string, rep
   if (program === 'claude') return ['claude', ...m, ...(resume ? ['--continue'] : []), ...(repo ? ['--add-dir', repo] : [])]
   if (program === 'codex') return ['codex', ...CODEX_NO_UPDATE, ...m, '-C', folder, ...(repo && works ? ['--add-dir', repo] : []), '-c', 'default_permissions="wherdr"', '-c', 'permissions.wherdr.extends=":workspace"', '-c', 'permissions.wherdr.network.enabled=true', ...(resume ? ['resume', '--last'] : [])]
   if (program === 'omp') return ['omp', ...m, ...(repo && !works ? ['--tools', OMP_COORDINATOR_TOOLS] : []), ...(repo ? ['--add-dir', repo] : []), ...(repo && !works ? ['--append-system-prompt', OMP_COORDINATOR_ROLE] : []), ...(resume ? [`--resume=${resume}`] : [])]
+  if (program === 'agy') {
+    const readOnly = repo && !works
+    const settings = {
+      toolPermission: 'request-review',
+      allowNonWorkspaceAccess: false,
+      permissions: {
+        allow: ['command(wherdr pm)', ...(readOnly ? [`read_file(${repo})`] : [])],
+        // The explicit command allowance must not point at an agent-editable script.
+        deny: [`write_file(${folder}/bin)`, ...(readOnly ? [`write_file(${repo})`] : [])],
+      },
+    }
+    return ['agy', ...m, '--mode', 'accept-edits', '--sandbox', '--settings', JSON.stringify(settings), ...(repo && works ? ['--add-dir', repo] : [])]
+  }
   return [program]
 }
 // Claude, Codex and omp can take up their last conversation again. Alfred's

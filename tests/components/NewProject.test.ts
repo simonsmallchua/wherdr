@@ -101,6 +101,25 @@ it('opens on adding a project; below, only the projects whose coordinator does n
   w.unmount()
 })
 
+it('starts a project that already uses Antigravity with its configured exact model, without offering it to new projects', async () => {
+  kinds = ['claude', 'codex', 'agy']; appConfig.value = { ...appConfig.value, kinds }
+  const agent = { program: 'agy' as const, model: 'vendor/Preview-v2:medium' }
+  const w = await openSheet([{ project: 'WEB', name: 'Website', agent }])
+  await vi.waitFor(() => expect(w.find('[data-repo="/repos/web"]').exists()).toBe(true))
+  await w.get('[data-repo="/repos/web"]').trigger('click')
+  expect(w.find('[data-agent="claude"]').exists()).toBe(true)
+  expect(w.find('[data-agent="agy"]').exists()).toBe(false)
+  await w.get('[data-testid="project-restart-toggle"]').trigger('click')
+  await vi.waitFor(() => expect(w.find('[data-project="WEB"]').exists()).toBe(true))
+  await w.get('[data-project="WEB"]').trigger('click')
+  expect(w.get('[data-agent="agy"]').attributes('aria-checked')).toBe('true')
+  expect(w.get('[data-testid="coordinator-start"]').text()).toBe('Start with Antigravity')
+  await w.get('[data-testid="coordinator-start"]').trigger('click')
+  await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/a/w2%3Ap1'))
+  expect(posts).toEqual([{ url: '/api/pm/coordinator-start', body: { project: 'WEB', ...agent } }])
+  w.unmount()
+})
+
 it('no project to start again: no Restart a coordinator section', async () => {
   const w = await openSheet([{ project: 'CO', name: 'Company', agent: opus, ran: opus, terminal: 'host/t1' }], [running])
   expect(w.find('[data-testid="project-restart"]').exists()).toBe(false)

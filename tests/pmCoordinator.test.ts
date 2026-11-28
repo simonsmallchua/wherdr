@@ -6,7 +6,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Quotas } from '../shared/types'
 import { createPmStore } from '../server/utils/pmStore'
-import { alfredView, answerProposal, coordinatorsView, issueToken, noteTurn, ompPathPrefix, runCommand, setCoordinatorAgent, startCoordinator, takeUpdateNotice, userMessageTo } from '../server/utils/pmCoordinator'
+import { alfredView, answerOwnTrust, answerProposal, coordinatorsView, issueToken, noteTurn, ompPathPrefix, runCommand, setCoordinatorAgent, startCoordinator, takeUpdateNotice, userMessageTo } from '../server/utils/pmCoordinator'
 import { REMOTE_SCRIPT } from '../server/utils/pmVisibility'
 import { inTurn } from '../server/utils/terminalTurns'
 import { CREATE_SCRIPT, launched } from '../server/utils/pmLaunch'
@@ -14,7 +14,8 @@ import { execFileSync } from 'node:child_process'
 import { trustKeys } from '../shared/pm/run'
 import { coordinatorStart, setupDone } from '../shared/pm/setup'
 import { WORKSPACE_FIRST } from '../shared/pm/workspace'
-import { FIRST_REPLY, MAIN, OMP_COORDINATOR_ROLE, OMP_COORDINATOR_TOOLS, canResume, canRunCoordinator, commandList, defaultProjectProgram, parseCommand, promptAsArg, roleFiles, coordinatorArgs, tellTarget, updateNotice } from '../shared/pm/coordinator'
+import { isAlfredProgram } from '../shared/pm/alfred'
+import { FIRST_REPLY, MAIN, OMP_COORDINATOR_ROLE, OMP_COORDINATOR_TOOLS, canResume, canRunCoordinator, commandList, defaultProjectProgram, isPlainFolder, parseCommand, promptAsArg, roleFiles, coordinatorArgs, tellTarget, updateNotice } from '../shared/pm/coordinator'
 import pkg from '../package.json'
 import { EXAMPLES, common, company as example, github } from '../shared/pm/examples'
 import { DONE_CMD, reviewFile } from '../shared/pm/advance'
@@ -678,14 +679,15 @@ it('tell goes to the step\'s agent, else the worker; --to picks one', () => {
 describe('role files', () => {
   // A fake herdr-core: the machine's home is /h; files written; terminals started.
   // ended: its terminals end at once (a session that never comes up).
-  const fakeCore = (local = true, ended = false) => {
-    const written: string[] = [], runs: Record<string, unknown>[] = [], scripts = new Map<string, string>()
+  const fakeCore = (local = true, ended = false, agyModel = { code: 0, stdout: '', stderr: '' }) => {
+    const written: string[] = [], runs: Record<string, unknown>[] = [], modelChecks: Record<string, unknown>[] = [], scripts = new Map<string, string>()
     const call = async (method: string, params: Record<string, unknown>) => {
       const argv = params.argv as string[] | undefined
       if (method === 'machine.exec' && argv?.[2] === 'printf %s "$HOME"') return { code: 0, stdout: Buffer.from('/h').toString('base64') }
       // The repository's remote and gh's answer: a public GitHub repository.
       if (method === 'machine.exec' && argv?.[2] === REMOTE_SCRIPT) return { code: 0, stdout: Buffer.from('git@github.com:o/co.git\n{"visibility":"PUBLIC"}').toString('base64') }
       if (method === 'machine.exec' && argv?.[2]?.includes('.omp/agent/sessions')) return { code: 0, stdout: Buffer.from(`/h/.omp/agent/sessions/x/${argv[4]!.split('/').pop()}.jsonl`).toString('base64') }
+      if (method === 'machine.exec' && argv?.[2]?.includes('agy models')) return modelChecks.push(params), agyModel
       if (method === 'machine.exec') return written.push(argv![4]!), scripts.set(argv![4]!, argv![2]!), { code: 0, stdout: '' }
       // Up at once: no trust dialog to answer, the first message delivered.
       if (method === 'terminal.get') return ended ? { state: 'finished' } : { state: 'live', status: 'idle' }
@@ -694,7 +696,7 @@ describe('role files', () => {
       return { address: `host/t${runs.length + 4}` }
     }
     const machines = () => [{ key: '', label: 'here', local, status: 'online' }]
-    return { written, runs, scripts, deps: { store, call, machines } as unknown as Parameters<typeof startCoordinator>[0] }
+    return { written, runs, modelChecks, scripts, deps: { store, call, machines } as unknown as Parameters<typeof startCoordinator>[0] }
   }
   const urls = { local: 'http://127.0.0.1:7690', remote: 'https://host.tailnet.example' }
 
@@ -791,6 +793,95 @@ describe('role files', () => {
     await startCoordinator(deps, 'CO', {}, urls)
     await startCoordinator(deps, 'CO', { resume: true }, urls)
     expect(runs.filter(r => r.method === 'terminal.run').at(-1)!.line).toMatch(/exec 'claude' '--continue' '--add-dir' '\/src\/co'$/)
+  })
+
+  it('preflights a custom Antigravity model on the project host, then saves it and types the first message', async () => {
+    const { runs, deps, modelChecks } = fakeCore(false)
+    const d = { ...deps, launchWatchMs: 0, pollMs: 1 }
+    const model = 'example/custom-model-v2:high', first = 'A task was reported'
+    await setCoordinatorAgent(store, 'CO', { program: 'codex' })
+    const old = await startCoordinator(d, 'CO', {}, urls)
+    const { terminal, folder } = await startCoordinator(d, 'CO', { program: 'agy', model }, urls, [first])
+    expect(modelChecks).toEqual([expect.objectContaining({ on: 'here', argv: ['sh', '-c', expect.stringContaining(`-v id='${model}'`), 'sh'] })])
+    const launch = runs.filter(r => r.method === 'terminal.run').at(-1)!
+    expect(launch).toMatchObject({ on: 'here', cwd: folder, env: { WHERDR_URL: urls.remote } })
+    expect(launch.line).toContain(`exec 'agy' '--model' '${model}' '--mode' 'accept-edits' '--sandbox' '--settings'`)
+    expect(launch.line).not.toContain(first)
+    expect(launch.line).not.toContain('--add-dir')
+    expect(runs).toContainEqual({ method: 'terminal.kill', terminal: old.terminal })
+    await expect.poll(() => runs.find(r => r.method === 'terminal.send')).toMatchObject({ terminal, text: first })
+    await expect.poll(async () => (await store.coordinator('CO'))?.undelivered).toBeUndefined()
+    expect(await store.coordinator('CO')).toMatchObject({ terminal, agent: { program: 'agy', model }, ran: { program: 'agy', model } })
+    const { WHERDR_PM_TOKEN: fresh } = launch.env as { WHERDR_PM_TOKEN: string }
+    const { WHERDR_PM_TOKEN: oldToken } = runs[0]!.env as { WHERDR_PM_TOKEN: string }
+    await expect(cli(['list'], undefined, fresh)).resolves.toBeTruthy()
+    await refused(cli(['list'], undefined, oldToken), 'Unknown coordinator token')
+    await refused(startCoordinator(d, 'CO', { resume: true }, urls), 'start a new one')
+    expect(modelChecks).toHaveLength(1)
+  })
+
+  it.each([
+    'Antigravity model "example/model" is not available on this machine (agy models)',
+    'agy models: not logged in',
+  ])('keeps the active coordinator when the selected model cannot be used: %s', async message => {
+    const { runs, deps, written, modelChecks } = fakeCore(false, false, { code: 1, stdout: '', stderr: Buffer.from(message).toString('base64') })
+    await setCoordinatorAgent(store, 'CO', { program: 'codex' })
+    await startCoordinator(deps, 'CO', {}, urls)
+    const before = await store.coordinator('CO')
+    const writes = written.length
+    await refused(startCoordinator(deps, 'CO', { program: 'agy' }, urls), 'model: enter the exact Antigravity model ID')
+    await refused(startCoordinator(deps, 'CO', { program: 'agy', model: 'not an ID' }, urls), 'model: enter the exact Antigravity model ID')
+    await refused(startCoordinator(deps, MAIN, { program: 'agy', model: 'example/model' }, urls), 'an agent that can coordinate')
+    await refused(setCoordinatorAgent(store, MAIN, { program: 'agy', model: 'example/model' }), 'an agent that can coordinate')
+    await refused(setCoordinatorAgent(store, 'CO', { program: 'agy', model: 'example/model' }), 'Restart with')
+    expect(modelChecks).toHaveLength(0)
+    await refused(startCoordinator(deps, 'CO', { program: 'agy', model: 'example/model' }, urls), message)
+    expect(modelChecks).toHaveLength(1)
+    expect(written).toHaveLength(writes)
+    expect(runs.map(r => r.method)).toEqual(['terminal.run'])
+    expect(await store.coordinator('CO')).toEqual(before)
+    const { WHERDR_PM_TOKEN: oldToken } = runs[0]!.env as { WHERDR_PM_TOKEN: string }
+    await expect(cli(['list'], undefined, oldToken)).resolves.toBeTruthy()
+  })
+
+  it('reports an early Antigravity launch failure without saving its default or retiring the old token', async () => {
+    const { runs, deps } = fakeCore()
+    const before = { ...(await store.coordinator('CO'))!, agent: { program: 'codex' } as const, terminal: 'host/old' }
+    await store.saveCoordinator(before)
+    const call = deps.call as (m: string, p: Record<string, unknown>) => Promise<unknown>
+    const d = { ...deps, launchWatchMs: 0, call: async (m: string, p: Record<string, unknown>) => {
+      if (m === 'terminal.get') return { state: 'finished', exit_code: 2 }
+      if (m === 'terminal.read') return { text: 'unknown flag --settings\nUsage: agy' }
+      return call(m, p)
+    } } as typeof deps
+    await refused(startCoordinator(d, 'CO', { program: 'agy', model: 'gemini-4-neon-medium' }, urls), 'unknown flag --settings')
+    expect(runs.map(r => r.method)).toEqual(['terminal.run'])
+    expect(await store.coordinator('CO')).toEqual(before)
+    await expect(cli(['list'])).resolves.toBeTruthy()
+  })
+
+  it('only answers the exact Antigravity trust dialog for its own coordinator folder', async () => {
+    const { deps } = fakeCore()
+    const folder = '/h/.wherdr/pm/coordinators/CO', address = 'host/t1'
+    const trust = (where: string) => `Accessing workspace:\n\n${where}\n\nDo you trust the contents of this project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n  Yes, I trust this folder\n> No, exit\n\n  ↑/↓ Navigate · enter Confirm\n accept-edits · Gemini 4 Neon · medium`
+    const keys: unknown[] = []
+    const answer = (screen: string) => {
+      let checks = 0
+      const d = { ...deps, pollMs: 1, call: async (m: string, p: Record<string, unknown>) => {
+        if (m === 'terminal.get') return { state: 'live', status: { state: checks++ ? 'idle' : 'blocked' } }
+        if (m === 'terminal.read') {
+          expect(p).toEqual({ terminal: address, lines: 0 })
+          return { text: screen }
+        }
+        return keys.push(p.keys)
+      } } as typeof deps
+      return answerOwnTrust(d, address, folder, true)
+    }
+    await expect(answer(trust('/src/co'))).resolves.toBe(false)
+    await expect(answer(trust(folder).replace('enter Confirm', 'enter Continue'))).resolves.toBe(false)
+    expect(keys).toEqual([])
+    await expect(answer(trust(folder))).resolves.toBe(true)
+    expect(keys).toEqual([['up', 'enter']])
   })
 
   // WHR-512: a message replayed at a start keeps its provenance: a card's Cancel never comes back as a user turn.
@@ -938,6 +1029,34 @@ describe('role files', () => {
     expect(codex).not.toContain('--add-dir')
     expect(codex).not.toContain('-s') // a sandbox mode would bring back the profile-less sandbox, without network
     expect(codex).toEqual(expect.arrayContaining(['default_permissions="wherdr"', 'permissions.wherdr.extends=":workspace"', 'permissions.wherdr.network.enabled=true']))
+  })
+
+  it('uses session-only Antigravity guards, with a writable scope only for a plain folder', () => {
+    const folder = '/h/.wherdr/pm/coordinators/CO', project = '/src/co'
+    const boardCommand = `write_file(${folder}/bin)`
+    const settings = (argv: string[]) => JSON.parse(argv[argv.indexOf('--settings') + 1]!)
+    const guarded = coordinatorArgs('agy', folder, project, false, false, 'gemini-4-neon-medium')
+    expect(guarded).toEqual(['agy', '--model', 'gemini-4-neon-medium', '--mode', 'accept-edits', '--sandbox', '--settings', expect.any(String)])
+    expect(settings(guarded)).toEqual({
+      toolPermission: 'request-review',
+      allowNonWorkspaceAccess: false,
+      permissions: { allow: ['command(wherdr pm)', `read_file(${project})`], deny: [boardCommand, `write_file(${project})`] },
+    })
+    const workspace = { kind: 'workspace', git: false } as const
+    const wsArgs = coordinatorArgs('agy', folder, '/src/workspace', isPlainFolder(workspace))
+    expect(wsArgs).not.toContain('--add-dir')
+    expect(settings(wsArgs).permissions.deny).toEqual([boardCommand, 'write_file(/src/workspace)'])
+    const plain = coordinatorArgs('agy', folder, project, isPlainFolder({ git: false }))
+    expect(plain.slice(-2)).toEqual(['--add-dir', project])
+    expect(settings(plain).permissions).toEqual({ allow: ['command(wherdr pm)'], deny: [boardCommand] })
+    expect(canRunCoordinator('agy', 'CO')).toBe(true)
+    expect(canRunCoordinator('agy', MAIN)).toBe(false)
+    expect(isAlfredProgram('agy')).toBe(false)
+    expect(defaultProjectProgram(['agy', 'omp', 'codex'])).toBe('codex')
+    expect(defaultProjectProgram(['agy', 'omp'])).toBe('omp')
+    expect(defaultProjectProgram(['agy'])).toBeUndefined()
+    expect(canResume('agy', 'CO')).toBe(false)
+    expect(promptAsArg('agy', 'CO')).toBe(false)
   })
   it('mention pr merge only when the project\'s contributorPrs guard is on', () => {
     const p = { key: 'CO', name: 'Company', machine: '', path: '/src/co', addedAt: 1 }
