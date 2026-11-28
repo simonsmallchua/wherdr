@@ -8,10 +8,9 @@ import type { Project } from './project'
 import { MEMORY_CAP, MEMORY_FILE, ROLE_POINTERS, WHERDR_ISSUES, answerRule, isCoordinatorProgram, type CoordinatorProgram } from './coordinator'
 
 export const ALFRED = 'Alfred'
-// Alfred runs with any harness that can carry a coordinator, with its own
-// default model (no --model: the user changes the model inside Alfred).
-export type AlfredProgram = CoordinatorProgram
-export const isAlfredProgram = isCoordinatorProgram
+// Alfred keeps its original harnesses and their own default model.
+export type AlfredProgram = Exclude<CoordinatorProgram, 'agy'>
+export const isAlfredProgram = (v: unknown): v is AlfredProgram => v !== 'agy' && isCoordinatorProgram(v)
 
 // Alfred's own files: created when missing, never overwritten.
 export const OWN_FILES: Record<string, string> = {

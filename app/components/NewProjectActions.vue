@@ -12,7 +12,11 @@ const busy = ref(false)
 const error = ref('')
 
 const c = computed(() => coordinators.value.find(x => x.project === props.project))
-const chosen = computed(() => (isCoordinatorProgram(props.agent) ? { program: props.agent } : c.value ? coordinatorAgent(c.value) : undefined))
+const chosen = computed(() => {
+  const current = c.value
+  if (props.agent === 'agy') return !props.draft && current?.agent?.program === 'agy' ? current.agent : undefined
+  return isCoordinatorProgram(props.agent) ? { program: props.agent } : current ? coordinatorAgent(current) : undefined
+})
 const ready = computed(() => (props.draft ? !!props.draft.probe && !!props.draft.key.trim() : !!c.value))
 
 async function add(d: ProjectDraft) {
