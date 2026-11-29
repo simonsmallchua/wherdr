@@ -7,15 +7,34 @@ import { DEFAULT_AUTOPILOT, busyNext, cleanAutopilot } from '../shared/pm/autopi
 import type { Task } from '../shared/pm/run'
 import { createPmStore } from '../server/utils/pmStore'
 import { HerdrError } from '../server/utils/herdr'
+import { answerProposal, saveWorkflowProposal } from '../server/utils/pmCoordinator'
 import { startTask } from '../server/utils/pmLaunch'
-import { startHeld, startNext } from '../server/utils/pmMechanic'
+import { startChained, startHeld, startNext } from '../server/utils/pmMechanic'
 import { machinesNow } from '../server/utils/pmPlace'
+import * as quotas from '../server/utils/quotas'
 
 vi.mock('../server/utils/pmLaunch', async orig => ({ ...(await orig<typeof import('../server/utils/pmLaunch')>()), startTask: vi.fn() }))
 
 const task = (n: number, more: Partial<Task> = {}): Task => ({ id: `CO-${n}`, project: 'CO', title: `T${n}`, description: '', type: 'feature', state: 'todo', createdAt: n, ...more })
 const at = (h: number) => new Date(2026, 10, 5, h, 30).getTime()
 const ap = { ...DEFAULT_AUTOPILOT, on: true, perDay: 5, atOnce: 2 }
+
+async function renameRace(dir: string) {
+  const store = createPmStore(dir)
+  const check = async (_m: string, p: string) => p
+  await store.setEnabled(true)
+  await store.addProject({ key: 'WS', kind: 'workspace', machine: 'm1', path: '/src/WS' }, check)
+  await store.addProject({ key: 'AA', workspace: 'WS', machine: 'm1', path: '/src/WS/AA' }, check)
+  await store.saveWorkflow('AA', { ...github, taskTypes: { ...github.taskTypes, stable: github.taskTypes.simple! } })
+  await store.saveCoordinator({ project: 'WS', tokenHash: '', autopilot: ap })
+  const first = await store.addTask({ project: 'AA', title: 'Next', type: 'simple' })
+  const { base, baseRef: renameBase, template, renames } = await store.previewWorkflowTypeRename('AA', { simple: 'change' })
+  await saveWorkflowProposal(store, 'AA', { id: 'rename', at: 1, base, renameBase, template, renames, diff: '', by: 'main' })
+  const meminfo = `MemTotal: ${64 * 1024 * 1024} kB\nMemAvailable: ${60 * 1024 * 1024} kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n`
+  const call = vi.fn(async (method: string) => (method === 'machine.exec' ? { code: 0, stdout: Buffer.from(meminfo).toString('base64') } : {}))
+  const deps = { store, call, machines: () => [{ key: 'm1', local: false, label: 'race box', status: 'online' }] } as never
+  return { store, first, call, deps, rename: () => answerProposal(deps, 'AA', true, 'rename') }
+}
 
 describe('keep the board busy', () => {
   it('is on by default with the autopilot, and saved only when turned off', () => {
@@ -97,6 +116,92 @@ describe('keep the board busy', () => {
       const said = (await store.projectLog('AA')).filter(e => e.text.startsWith('could not start its tasks:'))
       expect(said).toHaveLength(1)
     } finally { await fs.rm(dir, { recursive: true, force: true }) }
+  })
+
+  it('never launches a stale queue pick past its renamed worker account limit', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-busy-'))
+    const now = at(12)
+    const reading = vi.spyOn(quotas, 'readQuotas').mockResolvedValue({
+      claude: { at: now, five: null, week: null, limited: { resetsAt: now + 60_000 } }, codex: null,
+      accounts: [{ key: 'claude:main', program: 'claude', machines: ['m1'] }],
+    })
+    try {
+      const { store, first, deps, rename } = await renameRace(dir)
+      const tasks = store.tasks
+      vi.spyOn(store, 'tasks').mockImplementationOnce(async () => {
+        const before = await tasks()
+        await rename()
+        return before
+      })
+      vi.mocked(startTask).mockReset().mockResolvedValue(first)
+      expect(await startNext(deps, now)).toEqual([])
+      expect(await store.task(first.id)).toMatchObject({ type: 'change', state: 'todo' })
+      expect(await startNext(deps, now)).toEqual([])
+      expect(reading).toHaveBeenCalled()
+      expect(startTask).not.toHaveBeenCalled()
+    } finally {
+      reading.mockRestore()
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('counts an occupied slot even when only the running type was renamed after the initial task read', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-busy-'))
+    try {
+      const { store, first, deps, rename } = await renameRace(dir)
+      await store.saveTask({ ...first, state: 'working', step: { at: 1, started: true, proofs: {}, rounds: {} } })
+      const queued = await store.addTask({ project: first.project, title: 'Still queued', type: 'stable' })
+      await store.saveCoordinator({ project: 'WS', tokenHash: '', autopilot: { ...ap, atOnce: 1 } })
+      const tasks = store.tasks
+      vi.spyOn(store, 'tasks').mockImplementationOnce(async () => {
+        const before = await tasks()
+        await rename()
+        return before
+      })
+      vi.mocked(startTask).mockReset().mockResolvedValue(queued)
+      expect(await startNext(deps, at(12))).toEqual([])
+      expect(await store.task(first.id)).toMatchObject({ type: 'change', state: 'working' })
+      expect(startTask).not.toHaveBeenCalled()
+    } finally { await fs.rm(dir, { recursive: true, force: true }) }
+  })
+
+  it.each([
+    ['busy', startNext],
+    ['held', startHeld],
+    ['chained', startChained],
+  ] as const)('leases a %s dispatch through pace and a nested start, then releases it', async (_kind, dispatch) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-busy-'))
+    const reading = vi.spyOn(quotas, 'readQuotas')
+    try {
+      const { store, first, call, deps, rename } = await renameRace(dir)
+      if (dispatch === startHeld) await store.saveTask({ ...first, held: 'Waits for room' })
+      if (dispatch === startChained) {
+        const previous = await store.addTask({ project: first.project, title: 'Done', type: 'stable' })
+        await store.saveTask({ ...previous, state: 'working', step: { at: 5, started: true, done: true, proofs: {}, rounds: {} } })
+        await store.saveTask({ ...first, after: previous.id, origin: 'automation' })
+      }
+      const attempts: unknown[] = []
+      reading.mockImplementationOnce(async () => {
+        attempts.push(await rename().catch((error: unknown) => error))
+        return { claude: null, codex: null }
+      })
+      const { startTask: launch } = await vi.importActual<{ startTask: typeof startTask }>('../server/utils/pmLaunch')
+      vi.mocked(startTask).mockReset().mockImplementationOnce(async (...args) => {
+        const result = await launch(...args) // The fake machine has no worker installed.
+        // Releasing launch's inner lease must not release startNext's.
+        attempts.push(await rename().catch((error: unknown) => error))
+        return result
+      })
+      expect(await dispatch(deps, at(12))).toEqual([first.id])
+      const busy = expect.objectContaining({ code: 'busy', message: expect.stringContaining('AA is preparing') })
+      expect(attempts).toEqual([busy, busy])
+      expect(call.mock.calls.flat()).not.toContain('terminal.run')
+      expect(await rename()).toEqual({ accepted: true })
+      expect(await store.task(first.id)).toMatchObject({ type: 'change' })
+    } finally {
+      reading.mockRestore()
+      await fs.rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('shows the next task in the Machines view, or why it waits when only a chained one is left', async () => {

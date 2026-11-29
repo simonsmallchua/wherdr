@@ -196,7 +196,7 @@ export async function wakeTick(deps: WakeDeps, now = Date.now()) {
       try {
         await deps.call('terminal.send', { terminal: c!.terminal, text: showIds(projects, wakeText(told, key !== MAIN && !!c?.autopilot?.on)) }, 30000)
         // Sent: drops what it said, as it is now (a reply recorded meanwhile stays).
-        if (last) await store.updateCoordinator(key, f => ({ ...f, visits: f.visits?.filter(v => v.at > last) }))
+        if (last) await store.updateCoordinator(key, f => f && ({ ...f, visits: f.visits?.filter(v => v.at > last) }))
         if (said.size) await store.updateReplies(key, list => list.filter(e => !said.has(e.id)))
       }
       catch { r.changed.splice(r.changed.indexOf(r.deliver), 1, { ...r.deliver, deliveredAt: undefined, tries: r.deliver.tries - 1 }) }

@@ -4,12 +4,12 @@
 export function useProposalAnswer(project: () => string, done?: (accepted: boolean) => void) {
   const busy = ref<'' | 'accept' | 'refuse'>('')
   const error = ref('')
-  async function answer(accept: boolean) {
+  async function answer(accept: boolean, proposalId?: string) {
     if (busy.value) return
     busy.value = accept ? 'accept' : 'refuse'
     error.value = ''
     try {
-      await api('/api/pm/template-proposal', { project: project(), accept })
+      await api('/api/pm/template-proposal', { project: project(), accept, ...(proposalId === undefined ? {} : { proposalId }) })
       done?.(accept)
     }
     catch (e) { error.value = (e as Error).message }

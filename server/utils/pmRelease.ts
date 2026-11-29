@@ -108,12 +108,11 @@ const heldLogged = new Set<string>()
 // Claude worker's conversation is taken up again, with that first message ('': none).
 export async function reviveWorker(deps: PmLaunchDeps, id: string, why: string, now?: string, onHold?: (hold: string) => void, stopped?: string, resume?: string): Promise<Task | undefined> {
   const { store } = deps
-  const { task, plan } = await load(deps, id)
+  const { task, plan, workflow } = await load(deps, id)
   const worker = (await store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
   if (!worker) return
-  const t = await store.workflow(task.project).catch(() => null)
   stopped ??= releasedWhy(worker.idleLimit)
-  const weight = reviveWeight(weightOf(t, task).weight, task.step && plan[task.step.at], task.step?.shots)
+  const weight = reviveWeight(weightOf(workflow, task).weight, task.step && plan[task.step.at], task.step?.shots)
   const placed = await placeFor(deps, task, { weight })
   if ('hold' in placed) {
     onHold?.(placed.hold)

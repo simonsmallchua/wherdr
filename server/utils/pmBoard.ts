@@ -6,7 +6,7 @@ import { endsMerged, taskGuards, type ActionResult } from '../../shared/pm/actio
 import type { MergeBy, Template } from '../../shared/pm/workflow'
 import { addShot, isImage, needsShots, POINTED_SHOTS, SHOT_FILE_RE, SHOT_TOKEN_HEADER, SHOT_TYPES, shotUrl, type Shot } from '../../shared/pm/shots'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
-import { taskPlan, type Task } from '../../shared/pm/run'
+import { taskPlan, type Run, type Task } from '../../shared/pm/run'
 import { boardOrder } from '../../shared/pm/boardOrder'
 import { weightOf, weightText } from '../../shared/pm/weight'
 import { allowedMachines, type Project } from '../../shared/pm/project'
@@ -36,11 +36,17 @@ import { archiveDays, archiveDue, archivedMatch, archivedText, doneAt } from '..
 const planOf = (t: Template | null, task: Task, p?: Project) => (t ? taskPlan(t, task, p) : [])
 
 // only: the projects whose workflow is read (all by default).
-async function templatesOf(store: PmStore, only?: Set<string>) {
-  const out = new Map<string, Template | null>()
-  for (const p of await store.projects()) if (!only || only.has(p.key)) out.set(p.key, p ? await store.workflow(p.key) : null)
-  return out
+async function templatesOf(read: Pick<PmStore, 'workflow'>, projects: Project[], only?: Set<string>) {
+  return new Map(await Promise.all(projects.filter(p => !only || only.has(p.key)).map(async p => [p.key, await read.workflow(p.key)] as const)))
 }
+
+interface BoardPlans { projects: Project[], templates: Map<string, Template | null>, runs: Run[] }
+// pick: the projects whose tasks and workflow are read, chosen from all of them (all by default).
+const boardRecords = (store: PmStore, pick?: (projects: Project[]) => Set<string>) => store.readWorkflowSnapshot(async (read) => {
+  const projects = await read.projects(), keys = pick?.(projects)
+  const [templates, tasks, runs] = await Promise.all([templatesOf(read, projects, keys), read.tasks(), store.runs()])
+  return { projects, keys, templates, tasks: keys ? tasks.filter(t => keys.has(t.project)) : tasks, runs }
+})
 
 // What the mechanic last read of each task's PR (prNow), for the cards' status
 // line. In memory: read again within a minute of a restart.
@@ -57,10 +63,8 @@ const machinesOf = (p: Project, known: MachineInfo[]): BoardMachine[] | undefine
 }
 
 // The cards of these tasks, as the board shows them.
-async function cardsOf(store: PmStore, tasks: Task[], known: MachineInfo[]): Promise<Card[]> {
-  const ids = new Set(tasks.map(t => t.id))
-  const [projects, templates, all] = [await store.projects(), await templatesOf(store, new Set(tasks.map(t => t.project))), await store.runs()]
-  const runs = all.filter(r => ids.has(r.task))
+function cardsOf({ projects, templates, runs: all }: BoardPlans, tasks: Task[], known: MachineInfo[]): Card[] {
+  const ids = new Set(tasks.map(t => t.id)), runs = all.filter(r => ids.has(r.task))
   return tasks.map((task) => {
     const p = projects.find(x => x.key === task.project)
     // A project with several machines: the card names the one its task went to.
@@ -70,12 +74,20 @@ async function cardsOf(store: PmStore, tasks: Task[], known: MachineInfo[]): Pro
 }
 
 // The cards as every list shows them: with what the user snoozed or dismissed (Card.hidden).
-const listedCards = async (store: PmStore, tasks: Task[], known: MachineInfo[]) => hiddenCards(await cardsOf(store, tasks, known), readHidden((await readSettings()).reviewHidden))
+const listedCards = async (cards: Card[]) => hiddenCards(cards, readHidden((await readSettings()).reviewHidden))
 // The cards of the live tasks (not done, not archived: only they can wait for the user), as the board has
 // them, for the counts that must agree with Tasks to review: the coordinators' workspace rows, so none
-// without a workspace.
-export const countedCards = async (store: PmStore, projects: Pick<Project, 'kind'>[], tasks: Task[]) =>
-  projects.some(isWorkspace) ? listedCards(store, tasks.filter(t => !t.archived && !t.step?.done), []) : []
+// without a workspace. The tasks are the caller's; the projects' workflows and the runs are read together.
+export const countedCards = async (store: PmStore, projects: Pick<Project, 'kind'>[], tasks: Task[]) => {
+  if (!projects.some(isWorkspace)) return []
+  const live = tasks.filter(t => !t.archived && !t.step?.done), only = new Set(live.map(t => t.project))
+  const plans = await store.readWorkflowSnapshot(async (read) => {
+    const all = await read.projects()
+    const [templates, runs] = await Promise.all([templatesOf(read, all, only), store.runs()])
+    return { projects: all, templates, runs }
+  })
+  return listedCards(cardsOf(plans, live, []))
+}
 
 // The tasks the board lists, in its order: those not done in board order, then the done ones not archived, newest done first.
 const boardTasks = (all: Task[]) => [...all.filter(t => !t.step?.done), ...all.filter(t => t.step?.done && !t.archived).sort((a, b) => doneAt(b) - doneAt(a))]
@@ -95,11 +107,11 @@ function boardProject(p: Project, t: Template | null | undefined, known: Machine
 // known: the machines wherdr knows, to name those a project allows.
 // Archived tasks stay off it: only their count per project.
 export async function board(store: PmStore, known: MachineInfo[] = []): Promise<Board> {
-  const [projects, templates, all] = [await store.projects(), await templatesOf(store), boardOrder(await store.tasks())]
+  const records = await boardRecords(store), { projects, templates } = records, all = boardOrder(records.tasks)
   return {
     projects: projects.map(p => boardProject(p, templates.get(p.key), known)),
     // Done ones last, newest done first; the others in board order.
-    cards: await listedCards(store, boardTasks(all), known),
+    cards: await listedCards(cardsOf(records, boardTasks(all), known)),
     archived: archivedPer(all),
   }
 }
@@ -110,23 +122,20 @@ export async function board(store: PmStore, known: MachineInfo[] = []): Promise<
 // A name that is no project of this wherdr is refused, never read as an empty project.
 // part: only the active cards (no done one is built) or only the done ones; archived tasks are only counted.
 export async function boardSummary(store: PmStore, known: MachineInfo[] = [], names?: string[], part?: SummaryCards): Promise<BoardSummary> {
-  const projects = await store.projects()
-  const chosen = names ? names.map((n) => {
-    const p = projectOf(projects, n)
-    if (!p) throw new HerdrError('bad_input', `projects: unknown project ${n}`)
-    return p
-  }) : projects
-  const keys = new Set(chosen.map(p => p.key))
   const readAt = Date.now()
   // Only a filter narrows the tasks: with none, the board's own list, a removed project's retained tasks included.
-  const all = boardOrder(names ? (await store.tasks()).filter(t => keys.has(t.project)) : await store.tasks())
-  const templates = await templatesOf(store, keys)
+  const records = await boardRecords(store, names && ((projects) => new Set(names.map((n) => {
+    const p = projectOf(projects, n)
+    if (!p) throw new HerdrError('bad_input', `projects: unknown project ${n}`)
+    return p.key
+  }))))
+  const { projects, templates } = records, keys = records.keys ?? new Set(projects.map(p => p.key)), all = boardOrder(records.tasks)
   // Tasks to handle lists nothing while project management is off: no card waits for the user then.
   const on = await store.enabled()
   return {
     v: SUMMARY_VERSION, readAt,
     projects: projects.filter(p => keys.has(p.key)).map(p => summaryProject(boardProject(p, templates.get(p.key), known))),
-    cards: (await listedCards(store, boardTasks(all).filter(t => !part || (part === 'done') === !!t.step?.done), known)).map(c => summaryCard(c, on)),
+    cards: (await listedCards(cardsOf(records, boardTasks(all).filter(t => !part || (part === 'done') === !!t.step?.done), known))).map(c => summaryCard(c, on)),
     archived: archivedPer(all),
   }
 }
@@ -135,10 +144,10 @@ export async function boardSummary(store: PmStore, known: MachineInfo[] = [], na
 // named), newest archived first, matching the search, a page at a time.
 export const ARCHIVED_PAGE = 30
 export async function archivedCards(store: PmStore, known: MachineInfo[], q: { projects?: string[], search?: string, offset?: number }) {
-  const projects = await store.projects()
-  const tasks = (await store.tasks()).filter(t => t.archived && (!q.projects?.length || q.projects.includes(t.project)))
+  const records = await boardRecords(store), { projects } = records
+  const tasks = records.tasks.filter(t => t.archived && (!q.projects?.length || q.projects.includes(t.project)))
     .sort((a, b) => b.archived! - a.archived!)
-  const found = (await cardsOf(store, tasks, known)).filter(c => archivedMatch({ ...c, shown: shownTaskId(projects, c.id) }, q.search ?? ''))
+  const found = cardsOf(records, tasks, known).filter(c => archivedMatch({ ...c, shown: shownTaskId(projects, c.id) }, q.search ?? ''))
   const at = Math.max(0, Math.floor(q.offset ?? 0))
   return { cards: found.slice(at, at + ARCHIVED_PAGE), total: found.length }
 }
@@ -146,8 +155,12 @@ export async function archivedCards(store: PmStore, known: MachineInfo[], q: { p
 // One task's card by any key it had, archived or not: a link, a notification or
 // a chat's task card opens an archived task, which the board leaves out. null: unknown.
 export async function cardById(store: PmStore, known: MachineInfo[], id: unknown) {
-  const task = await store.task(id)
-  return { card: task ? (await cardsOf(store, [task], known))[0]! : null }
+  return store.readWorkflowSnapshot(async (read) => {
+    const task = await read.task(id)
+    if (!task) return { card: null }
+    const [projects, template, runs] = await Promise.all([read.projects(), read.workflow(task.project), store.runs()])
+    return { card: cardsOf({ projects, templates: new Map([[task.project, template]]), runs }, [task], known)[0]! }
+  })
 }
 
 // Brings an archived task back to Done; its delay runs again from now.
@@ -174,7 +187,7 @@ export async function archiveDone(store: Pick<PmStore, 'projects' | 'tasks' | 'l
 // The running agents of tasks, by herdr-core address: their task and role (sidebar rows).
 export async function boardAgents(store: PmStore): Promise<Record<string, TaskAgent>> {
   if (!await store.enabled()) return {}
-  const [projects, templates, tasks, runs] = [await store.projects(), await templatesOf(store), await store.tasks(), await store.runs()]
+  const { projects, templates, tasks, runs } = await boardRecords(store)
   return taskAgents(tasks, runs, t => planOf(templates.get(t.project) ?? null, t, projects.find(p => p.key === t.project)), id => shownTaskId(projects, id))
 }
 
@@ -199,14 +212,15 @@ export async function stepAction(deps: CoreAdminDeps & { store: PmStore }, id: u
   const { store } = deps
   let release = held
   try {
-    const task = await store.task(id)
+    const { task, p, t } = await store.taskWorkflow(id)
     if (!task) throw new HerdrError('not_found', 'Unknown task')
     if (task.stopped) throw new HerdrError('refused', 'The task is stopped: continue it first')
     // A reported problem that blocks the merge: no step action, the engine's neither.
     if (task.report?.block) { if (by === 'user') throw new HerdrError('refused', 'A problem you reported blocks the merge: withdraw it, or wait for the coordinator'); return task }
     release ??= running.take(task.id, by === 'user' ? 'the user\'s step action' : 'the engine\'s step action')
     if (!release) throw new HerdrError('busy', 'Already checking')
-    return await stepActionOf(deps, task, by, userSaid, release.lost)
+    if (!p || !t) throw new HerdrError('not_found', 'The project has no template')
+    return await stepActionOf(deps, task, p, t, by, userSaid, release.lost)
   } finally { release?.() }
 }
 
@@ -233,12 +247,10 @@ const messageOf = (p: Project | undefined, task: Task) => {
 }
 
 // lost: its hold went past its limit; another run of the step may have ended it since.
-async function stepActionOf(deps: CoreAdminDeps & { store: PmStore }, task: Task, by: MergeBy, userSaid: boolean, lost: () => boolean): Promise<Task> {
+async function stepActionOf(deps: CoreAdminDeps & { store: PmStore }, task: Task, p: Project, t: Template, by: MergeBy, userSaid: boolean, lost: () => boolean): Promise<Task> {
   const { store } = deps
-  const p = (await store.projects()).find(x => x.key === task.project)
-  const t = p ? await store.workflow(p.key) : null
-  if (!p || !t) throw new HerdrError('not_found', 'The project has no template')
   const plan = planOf(t, task, p)
+  const guards = taskGuards(t, task.type)
   const cur = task.step ?? initialState()
   const step = plan[cur.at]
   const r = by === 'engine' && cur.acting && step?.action
@@ -277,7 +289,7 @@ async function stepActionOf(deps: CoreAdminDeps & { store: PmStore }, task: Task
     const run = await workerRun(store, task.id)
     let result: ActionResult = run
       ? await runAction({ store, sh: actionShell(deps, runOn(deps, run)) }, {
-          task, shown: shownTaskId(p ? [p] : [], task.id), ...messageOf(p, task), step: act.step, attempt: act.attempt, action: act.action, by: approved || heldClick ? 'user' : by, guards: taskGuards(t, task.type), worktree: run.worktree, branch: run.branch,
+          task, shown: shownTaskId([p], task.id), ...messageOf(p, task), step: act.step, attempt: act.attempt, action: act.action, by: approved || heldClick ? 'user' : by, guards, worktree: run.worktree, branch: run.branch,
           reviewed: reviewedCommit(plan, state), ...(approved && state.approved!.commit ? { approved: state.approved!.commit } : {}),
           halted: async () => !!(await store.task(task.id))?.stopped,
         }).catch((e: Error) => ({ ok: false, error: thrownReason(e) }))
@@ -318,7 +330,7 @@ async function stepActionOf(deps: CoreAdminDeps & { store: PmStore }, task: Task
     // Merged (by the engine, or on the Git host and confirmed): the task's remote branch goes, when safe.
     const merged = result.ok && run && endsMerged(act.action.kind)
     const gone = merged && await dropMergedBranch(actionShell(deps, runOn(deps, run)), {
-      worktree: run.worktree, branch: run.branch, guards: taskGuards(t, task.type), bases: [p.base, act.action.target, act.action.base, t.taskTypes[task.type]?.start], on: p.deleteBranch !== false,
+      worktree: run.worktree, branch: run.branch, guards, bases: [p.base, act.action.target, act.action.base, t.taskTypes[task.type]?.start], on: p.deleteBranch !== false,
     }).catch((e: Error) => `kept the remote branch ${run.branch}: ${e.message}`)
     // The approval dropped: the worker says why, with new screenshots.
     if (result.unapproved && state.lookAgain) await askWhy(deps, p, task.id, askWhyText(state.lookAgain.why)).catch(() => {})
@@ -355,11 +367,11 @@ export async function worktreeHead(deps: CoreAdminDeps, store: PmStore, task: Ta
 // After a restart: a merge step still marked running was cut by it. The engine
 // runs it again, and runAction asks GitHub where its PR stands first.
 export async function resumeMerges(deps: CoreAdminDeps & { store: PmStore }) {
-  const projects = await deps.store.projects()
-  for (const task of await deps.store.tasks()) {
+  const { projects, templates, tasks } = await boardRecords(deps.store)
+  for (const task of tasks) {
     if (!task.step?.acting || task.step.done || task.stopped) continue
     const p = projects.find(x => x.key === task.project)
-    const step = planOf(p ? await deps.store.workflow(p.key) : null, task, p)[task.step.at]
+    const step = planOf(templates.get(task.project) ?? null, task, p)[task.step.at]
     if (step?.action?.kind === 'github.merge') startAction(deps, task.id, () => {})
   }
 }
@@ -408,10 +420,8 @@ export async function userShot(store: PmStore, id: unknown, data: Buffer, ctype:
 
 // why: added to the log (the coordinator's step back: the user's words).
 export async function userEvent(store: PmStore, id: unknown, ev: StepEvent, by = 'user', why = '') {
-  const task = await store.task(id)
+  const { task, p, t } = await store.taskWorkflow(id)
   if (!task) throw new HerdrError('not_found', 'Unknown task')
-  const p = (await store.projects()).find(x => x.key === task.project)
-  const t = p ? await store.workflow(p.key) : null
   if (!t) throw new HerdrError('not_found', 'The project has no template')
   const r = onEvent(planOf(t, task, p), task.step ?? initialState(), ev, Date.now())
   if (r.refused) throw new HerdrError('refused', r.refused)
@@ -430,15 +440,14 @@ const sameKey = (a: string | undefined, b: unknown) =>
 // reason: the worker's "Back to review because: …" after an approval dropped
 // (askWhy); its shots then rework the step that took them, since the approval.
 export async function uploadShot(store: PmStore, id: unknown, phase: unknown, data: Buffer, ctype: string, token: unknown, head?: (task: Task) => Promise<string | undefined>, reason?: unknown, replaces?: unknown): Promise<Shot> {
-  const task = await store.task(id)
+  const { task, p, t } = await store.taskWorkflow(id)
   // An unknown task and a wrong key answer the same.
   if (!task || !sameKey(task.shotToken, token)) throw new HerdrError('forbidden', 'Unknown task or wrong screenshot key')
   const ext = SHOT_TYPES[ctype]
   if (!ext || !isImage(data, ext)) throw new HerdrError('bad_input', 'A PNG, JPEG or WebP image, matching its Content-Type')
   if (phase !== 'before' && phase !== 'after') throw new HerdrError('bad_input', 'phase: before or after')
   if (replaces !== undefined && (typeof replaces !== 'string' || !SHOT_FILE_RE.test(replaces))) throw new HerdrError('bad_input', 'replaces: the file of a screenshot of this task')
-  const p = (await store.projects()).find(x => x.key === task.project)
-  const plan = planOf(p ? await store.workflow(p.key) : null, task, p)
+  const plan = planOf(t, task, p)
   const open = task.step && plan[task.step.at]
   const commit = head && (phase === 'after' || (open && !needsShots(open))) ? await head(task) : undefined
   const now = open && !needsShots(open) ? commit : undefined

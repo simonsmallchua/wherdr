@@ -15,25 +15,34 @@ import { startTask, type PmLaunchDeps } from './pmLaunch'
 
 // Adds the firing's task and starts it; a refusal stays on the firing.
 async function fire(deps: PmLaunchDeps, p: Project, a: Automation, f: Omit<Firing, 'task' | 'error' | 'held'>): Promise<Firing> {
-  const t = p ? await deps.store.workflow(p.key) : null
-  if (!t) return { ...f, error: 'The project has no template' }
-  // A schedule or an event is automatic work: held by the worker account's pace,
-  // the slot counted as fired (no catch-up, no retry loop). The user's "run now" never is.
-  const pace = f.by !== 'user' ? await paceOf(deps.store, p, { type: a.type || Object.keys(t.taskTypes)[0]! }, f.at) : undefined
-  if (pace?.verdict && !pace.verdict.go) return { ...f, error: `paced: ${paceWait(pace.verdict)}` }
-  try {
-    const task = await deps.store.addTask(firingTask(a, p.key, Object.keys(t.taskTypes)[0]!, f.at, f.cause))
-    const placed = await placeFor(deps, task, { waits: pace?.waits })
-    // "Run now" can force capacity, not a hold for an offline machine.
-    if ('hold' in placed && (placed.waitFor !== undefined || f.by !== 'user')) {
-      const held = await holdStart(deps.store, task, f.by === 'user' ? 'user' : 'engine', placed.hold, { retry: f.by === 'user' ? placed.waitFor : undefined })
-      return { ...f, task: held.id, error: placed.hold, held: true }
+  const { store } = deps
+  return store.withWorkflowPlan(p.key, async () => {
+    const t = await store.workflow(p.key)
+    if (!t) return { ...f, error: 'The project has no template' }
+    // The tick can bring in an automation it selected before the rename. Use
+    // its current route if its previous explicit route has disappeared.
+    if (a.type && !Object.hasOwn(t.taskTypes, a.type)) {
+      const current = (await store.automations(p.key)).automations.find(x => x.id === a.id)
+      if (current) a = { ...a, type: current.type }
     }
-    const { on } = goesTo(placed)
-    if (on !== undefined) forgetMemory(on)
-    const started = await startTask(deps, task.id, on !== undefined ? { on } : {}).catch((e: Error) => ({ ...task, state: 'waiting' as const, waiting: e.message }))
-    return { ...f, task: task.id, ...(started.state === 'waiting' ? { error: started.waiting ?? 'Not started' } : {}) }
-  } catch (e) { return { ...f, error: (e as Error).message } }
+    // A schedule or an event is automatic work: held by the worker account's pace,
+    // the slot counted as fired (no catch-up, no retry loop). The user's "run now" never is.
+    const pace = f.by !== 'user' ? await paceOf(store, p, { type: a.type || Object.keys(t.taskTypes)[0]! }, f.at) : undefined
+    if (pace?.verdict && !pace.verdict.go) return { ...f, error: `paced: ${paceWait(pace.verdict)}` }
+    try {
+      const task = await store.addTask(firingTask(a, p.key, Object.keys(t.taskTypes)[0]!, f.at, f.cause))
+      const placed = await placeFor(deps, task, { waits: pace?.waits })
+      // "Run now" can force capacity, not a hold for an offline machine.
+      if ('hold' in placed && (placed.waitFor !== undefined || f.by !== 'user')) {
+        const held = await holdStart(store, task, f.by === 'user' ? 'user' : 'engine', placed.hold, { retry: f.by === 'user' ? placed.waitFor : undefined })
+        return { ...f, task: held.id, error: placed.hold, held: true }
+      }
+      const { on } = goesTo(placed)
+      if (on !== undefined) forgetMemory(on)
+      const started = await startTask(deps, task.id, on !== undefined ? { on } : {}).catch((e: Error) => ({ ...task, state: 'waiting' as const, waiting: e.message }))
+      return { ...f, task: task.id, ...(started.state === 'waiting' ? { error: started.waiting ?? 'Not started' } : {}) }
+    } catch (e) { return { ...f, error: (e as Error).message } }
+  })
 }
 
 type Seen = ReturnType<typeof taskEvents>['seen'] | undefined

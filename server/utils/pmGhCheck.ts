@@ -19,10 +19,8 @@ import type { PmStore } from './pmStore'
 
 export async function checkOnGithub(deps: CoreAdminDeps & { store: PmStore }, id: unknown, by: string): Promise<{ task: Task, check: GhCheck }> {
   const { store } = deps
-  const task = await store.task(id)
+  const { task, p, t } = await store.taskWorkflow(id)
   if (!task) throw new HerdrError('not_found', 'Unknown task')
-  const p = (await store.projects()).find(x => x.key === task.project)
-  const t = p ? await store.workflow(p.key) : null
   if (!p || !t) throw new HerdrError('not_found', 'The project has no template')
   const plan = taskPlan(t, task, p), s = task.step!
   if (!checkable(plan, s)) throw new HerdrError('refused', 'Only a task with a PR, at its merge step or archived, is checked on GitHub')

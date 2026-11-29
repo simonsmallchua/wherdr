@@ -63,7 +63,7 @@ async function tell(store: PmStore, task: Pick<Task, 'id' | 'project'>, e: Pick<
   const entry: Elsewhere = { id: randomUUID(), task: task.id, shown: showIds(projects, task.id), ...e }
   for (const key of new Set([own, MAIN])) {
     await store.updateReplies(key, list => recordElsewhere(list, woken && key === own ? { ...entry, woken: true } : entry, now))
-    if (e.what !== 'reply') await store.updateCoordinator(key, c => ({ ...c, elsewhere: recordElsewhere(c.elsewhere ?? [], entry, now) }))
+    if (e.what !== 'reply') await store.updateCoordinator(key, c => c && ({ ...c, elsewhere: recordElsewhere(c.elsewhere ?? [], entry, now) }))
   }
 }
 
