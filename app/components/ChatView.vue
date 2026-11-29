@@ -533,8 +533,9 @@ const toolLabel = (tool: ChatItem) => isOtherTool(tool) ? t('Tool') : TOOL_LABEL
 const toolIcon = (tool: ChatItem) => (tool.error ? 'i-lucide-circle-x' : isOtherTool(tool) ? 'i-lucide-wrench' : TOOL_ICON[tool.name || ''] || 'i-lucide-wrench')
 // Collapsed action block: its last action.
 const groupSuffix = (tool: ChatItem) => `${toolLabel(tool)} · ${tool.text}`
+const compactToolLabel = (tool: ChatItem) => toolLabel(tool) || tool.omp?.title || t('Tool')
 // omp's calls: a console of the last ones, the earlier ones unfolded on demand.
-const ompRows = (b: { key: string, list: ChatItem[] }) => ompConsoleRows(b.list, isOpen(b.key))
+const ompRows = (b: { key: string, list: ChatItem[] }) => ompConsoleRows(b.list, compactToolActions.value || isOpen(b.key))
 // omp notes (custom_message shown): [label, icon] per kind.
 const NOTICE: Record<string, [string, string]> = {
   'advisor': ['Advisor', 'i-lucide-lightbulb'],
@@ -599,11 +600,21 @@ const dupeSrcs = computed(() => {
 })
 // At most 6 thumbnails under an action ("+N" opens the rest).
 const TOOL_THUMB_MAX = 6
-// Images of actions whose row is not on screen (collapsed block): kept
-// visible under the block.
-function hiddenToolImages(b: Block & { k: 'tools' }): string[][] {
-  const shown: readonly ChatItem[] = isOmpGroup(b.list) ? ompRows(b).rows : b.list.length <= 3 || isOpen(b.key) ? b.list : []
-  return b.list.filter(x => x.images && !shown.includes(x)).map(itemImageSrcs).filter(s => s.length)
+// Previews whose action rows aren't shown, kept visible at the group.
+function hiddenToolImages(b: Block & { k: 'tools' }, showRows = true): string[][] {
+  let count = b.list.length
+  if (showRows) {
+    if (compactToolActions.value || isOpen(b.key)) return []
+    count = isOmpGroup(b.list) ? count - OMP_CONSOLE_SHOWN : count <= 3 ? 0 : count
+  }
+  const previews: string[][] = []
+  for (let j = 0; j < count; j++) {
+    const tool = b.list[j]!
+    if (!tool.images) continue
+    const srcs = itemImageSrcs(tool)
+    if (srcs.length) previews.push(srcs)
+  }
+  return previews
 }
 
 // A block's HTML, rendered when first read: only the blocks shown (and the last
@@ -614,6 +625,12 @@ function lazyHtml<T extends object>(b: T, render: () => string): T & { html: str
 }
 
 const openTools = reactive(new Set<string>())
+const compactToolActions = computed(() => conversationToolActions.value === 'compact')
+const openCompactTools = reactive(new Set<string>())
+function toggleCompactTools(key: string) {
+  if (!openCompactTools.delete(key)) openCompactTools.add(key)
+}
+const canOpenJobOutput = (out: string) => Boolean(out) && conversationToolActions.value !== 'none'
 // Small flags read by `blocks` instead of the pane itself: a live state push
 // (new preview, new screen…) changes the pane object, but rebuilds the blocks
 // only when one of these flips.
@@ -1462,7 +1479,9 @@ function statusNow() {
   // from the screen; braille spinner animated on the app side (OmpSpinner).
   if (p.status === 'working' && p.agent === 'omp' && p.ompActivity) {
     const a = p.ompActivity
-    return { typing: true, omp: true, since: a.since, text: a.step || `${kindLabel(p.agent)} ${tl('is working…', 'travaille…')}` }
+    // The screen's tool label is free text and can contain the command itself.
+    const step = conversationToolActions.value === 'full' && a.step
+    return { typing: true, omp: true, since: a.since, text: step || `${kindLabel(p.agent)} ${tl('is working…', 'travaille…')}` }
   }
   if (p.status === 'working') return { typing: true, text: `${kindLabel(p.agent)} ${tl('is working…', 'travaille…')}` }
   // Claude's turn is over, only its background jobs run ("1 shell"): a calm line, the composer at rest.
@@ -1849,15 +1868,15 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                 <ChatMarkdown class="md" :html="b.html" :typing="thoughtTyping(b.id)" :speed="reducedMotion ? 'off' : 'fast'" :cipher="false" @done="thoughtDone(b.id)" />
               </UChatReasoning>
 
-              <div v-else-if="b.k === 'job'" class="omp-job" :class="{ err: b.error, open: isOpen(b.key) }">
-                <button type="button" class="omp-job-head" :disabled="!b.out" :aria-expanded="b.out ? isOpen(b.key) : undefined" @click="setOpen(b.key, !isOpen(b.key))">
+              <div v-else-if="b.k === 'job'" class="omp-job" :class="{ err: b.error, open: canOpenJobOutput(b.out) && isOpen(b.key) }">
+                <button type="button" class="omp-job-head" :disabled="!canOpenJobOutput(b.out)" :aria-expanded="canOpenJobOutput(b.out) ? isOpen(b.key) : undefined" @click="setOpen(b.key, !isOpen(b.key))">
                   <span class="omp-job-glyph">{{ b.error ? '✗' : '✓' }}</span>
                   <span class="omp-job-label">{{ tl('Background job completed', 'Tâche de fond terminée') }}</span>
                   <code>[{{ b.tool }}] {{ b.id }}</code>
                   <span v-if="b.ms !== undefined" class="omp-job-wall">{{ ompWall(b.ms) }}</span>
-                  <UIcon v-if="b.out" :name="isOpen(b.key) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
+                  <UIcon v-if="canOpenJobOutput(b.out)" :name="isOpen(b.key) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
                 </button>
-                <div v-if="b.out && isOpen(b.key)" class="omp-tool-out">
+                <div v-if="canOpenJobOutput(b.out) && isOpen(b.key)" class="omp-tool-out">
                   <div class="omp-tool-out-head"><span class="omp-tool-out-label">{{ b.error ? tl('Error', 'Erreur') : tl('Output', 'Sortie') }}</span><span v-if="b.ms !== undefined" class="omp-tool-out-right">wall {{ ompWall(b.ms) }}</span></div>
                   <pre>{{ b.out }}</pre>
                 </div>
@@ -1899,55 +1918,72 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                 <MsgStamp v-if="b.ts" :ts="b.ts" />
               </div>
 
-              <!-- omp: a console, "OMP · N ACTIONS · Σ time", one line per call. -->
-              <div v-else-if="b.k === 'tools' && isOmpGroup(b.list)" class="tools omp-console" :class="{ live: b.live }">
-                <span class="fx-ring omp-ring" aria-hidden="true"><span class="fx-spin" /></span>
-                <div class="omp-console-head">
-                  <span class="omp-console-title">omp</span>
-                  <span>{{ b.list.length }} {{ t('actions') }}</span>
-                  <span v-if="ompTotalMs(b.list)" class="omp-console-total">Σ {{ ompWall(ompTotalMs(b.list)) }}</span>
+              <template v-else-if="b.k === 'tools'">
+                <div v-if="compactToolActions" class="tools" :class="{ live: b.live }">
+                  <button type="button" class="tool tool-trigger inline-flex w-fit items-center pointer-coarse:min-h-[44px]" data-testid="tool-summary" :aria-expanded="openCompactTools.has(b.key)" @click="toggleCompactTools(b.key)">
+                    <UIcon :name="b.live ? 'i-lucide-loader-circle' : 'i-lucide-layers'" class="tool-leading shrink-0" :class="{ spin: b.live }" aria-hidden="true" />
+                    <span v-if="b.live" class="tool-label truncate">{{ compactToolLabel(b.list[b.list.length - 1]!) }}</span>
+                    <span class="shrink-0" :class="b.live ? 'tool-suffix' : 'tool-label'">{{ b.live ? ' · ' : '' }}{{ b.list.length }} {{ b.list.length === 1 ? tl('tool used', 'outil utilisé') : tl('tools used', 'outils utilisés') }}</span>
+                    <span v-if="b.list.some(tool => tool.error)" class="tool-label text-error">· {{ tl('Tool failed', 'Échec d’un outil') }}</span>
+                    <UIcon :name="openCompactTools.has(b.key) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" class="tool-chev shrink-0" aria-hidden="true" />
+                  </button>
                 </div>
-                <button
-                  v-if="ompRows(b).hidden || (b.list.length > OMP_CONSOLE_SHOWN && isOpen(b.key))" type="button" class="omp-console-more"
-                  :aria-expanded="isOpen(b.key)" @click="setOpen(b.key, !isOpen(b.key))"
-                >
-                  <template v-if="ompRows(b).hidden">⋯ {{ tl(`${ompRows(b).hidden} earlier actions`, `${ompRows(b).hidden} actions avant`) }}</template>
-                  <template v-else>⋯ {{ t('Collapse') }}</template>
-                </button>
-                <MsgThumbs v-for="(srcs, j) in hiddenToolImages(b)" :key="`h${j}`" class="tool-thumbs" :srcs="srcs" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
-                <template v-for="(tool, j) in ompRows(b).rows" :key="`${b.key}:${b.list.length - ompRows(b).rows.length + j}`">
-                  <OmpTool :tool="tool as OmpToolItem" :live="b.live && tool === b.list[b.list.length - 1]" />
-                  <MsgThumbs v-if="tool.images" class="tool-thumbs" :srcs="itemImageSrcs(tool)" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
-                </template>
-              </div>
-              <div v-else-if="b.k === 'tools'" class="tools" :class="{ live: b.live }">
-                <template v-if="b.list.length <= 3">
-                  <template v-for="(tool, j) in b.list" :key="j">
-                    <UChatTool
-                      :text="toolLabel(tool)" :suffix="toolText(tool)" :icon="toolIcon(tool)"
-                      :loading="b.live && j === b.list.length - 1" :streaming="b.live && j === b.list.length - 1"
-                      :ui="TOOL_UI"
-                      :class="{ err: tool.error }"
-                    />
-                    <MsgThumbs v-if="tool.images" class="tool-thumbs" :srcs="itemImageSrcs(tool)" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
-                  </template>
-                </template>
-                <UChatTool
-                  v-else :open="isOpen(b.key)" :text="`${b.list.length} ${t('actions')}`"
-                  :suffix="groupSuffix(b.list[b.list.length - 1]!)"
-                  :icon="b.live ? undefined : 'i-lucide-layers'" :loading="b.live" :streaming="b.live" chevron="trailing"
-                  :ui="TOOL_GROUP_UI"
-                  @update:open="setOpen(b.key, $event)"
-                >
-                  <template v-for="(tool, j) in b.list" :key="j">
-                    <div class="tool-row" :class="{ err: tool.error }">
-                      <UIcon :name="toolIcon(tool)" /><b>{{ toolLabel(tool) }}</b><span>{{ toolText(tool) }}</span>
+
+                <template v-if="conversationToolActions === 'full' || (compactToolActions && openCompactTools.has(b.key))">
+                  <!-- omp: a console, "OMP · N ACTIONS · Σ time", one line per call. -->
+                  <div v-if="isOmpGroup(b.list)" class="tools omp-console" :class="{ live: b.live }">
+                    <span class="fx-ring omp-ring" aria-hidden="true"><span class="fx-spin" /></span>
+                    <div class="omp-console-head">
+                      <span class="omp-console-title">omp</span>
+                      <span>{{ b.list.length }} {{ t('actions') }}</span>
+                      <span v-if="ompTotalMs(b.list)" class="omp-console-total">Σ {{ ompWall(ompTotalMs(b.list)) }}</span>
                     </div>
-                    <MsgThumbs v-if="tool.images" class="tool-thumbs" :srcs="itemImageSrcs(tool)" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
-                  </template>
-                </UChatTool>
-                <MsgThumbs v-for="(srcs, j) in hiddenToolImages(b)" :key="`h${j}`" class="tool-thumbs" :srcs="srcs" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
-              </div>
+                    <button
+                      v-if="!compactToolActions && b.list.length > OMP_CONSOLE_SHOWN" type="button" class="omp-console-more"
+                      :aria-expanded="isOpen(b.key)" @click="setOpen(b.key, !isOpen(b.key))"
+                    >
+                      <template v-if="ompRows(b).hidden">⋯ {{ tl(`${ompRows(b).hidden} earlier actions`, `${ompRows(b).hidden} actions avant`) }}</template>
+                      <template v-else>⋯ {{ t('Collapse') }}</template>
+                    </button>
+                    <MsgThumbs v-for="(srcs, j) in hiddenToolImages(b)" :key="`h${j}`" class="tool-thumbs" :srcs="srcs" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
+                    <template v-for="(tool, j) in ompRows(b).rows" :key="`${b.key}:${b.list.length - ompRows(b).rows.length + j}`">
+                      <OmpTool :tool="tool as OmpToolItem" :live="b.live && tool === b.list[b.list.length - 1]" />
+                      <MsgThumbs v-if="tool.images" class="tool-thumbs" :srcs="itemImageSrcs(tool)" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
+                    </template>
+                  </div>
+                  <div v-else class="tools" :class="{ live: b.live }">
+                    <template v-if="compactToolActions || b.list.length <= 3">
+                      <template v-for="(tool, j) in b.list" :key="j">
+                        <UChatTool
+                          :text="toolLabel(tool)" :suffix="toolText(tool)" :icon="toolIcon(tool)"
+                          :loading="b.live && j === b.list.length - 1" :streaming="b.live && j === b.list.length - 1"
+                          :ui="TOOL_UI"
+                          :class="{ err: tool.error }"
+                        />
+                        <MsgThumbs v-if="tool.images" class="tool-thumbs" :srcs="itemImageSrcs(tool)" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
+                      </template>
+                    </template>
+                    <UChatTool
+                      v-else :open="isOpen(b.key)" :text="`${b.list.length} ${t('actions')}`"
+                      :suffix="groupSuffix(b.list[b.list.length - 1]!)"
+                      :icon="b.live ? undefined : 'i-lucide-layers'" :loading="b.live" :streaming="b.live" chevron="trailing"
+                      :ui="TOOL_GROUP_UI"
+                      @update:open="setOpen(b.key, $event)"
+                    >
+                      <template v-for="(tool, j) in b.list" :key="j">
+                        <div class="tool-row" :class="{ err: tool.error }">
+                          <UIcon :name="toolIcon(tool)" /><b>{{ toolLabel(tool) }}</b><span>{{ toolText(tool) }}</span>
+                        </div>
+                        <MsgThumbs v-if="tool.images && isOpen(b.key)" class="tool-thumbs" :srcs="itemImageSrcs(tool)" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
+                      </template>
+                    </UChatTool>
+                    <MsgThumbs v-for="(srcs, j) in hiddenToolImages(b)" :key="`h${j}`" class="tool-thumbs" :srcs="srcs" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
+                  </div>
+                </template>
+                <template v-else>
+                  <MsgThumbs v-for="(srcs, j) in hiddenToolImages(b, false)" :key="`h${j}`" class="tool-thumbs" :srcs="srcs" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
+                </template>
+              </template>
             </template>
             <div v-if="rendered && !steadyList.length && !loadError" class="chat-empty">
               <UIcon name="i-lucide-message-square-dashed" class="chat-empty-icon" />

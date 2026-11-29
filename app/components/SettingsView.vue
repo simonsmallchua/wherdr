@@ -205,6 +205,12 @@ const defaultPaneItems = [
   { label: t('Conversation'), description: t('Read the transcript first.'), value: 'chat' },
   { label: t('Terminal'), description: t('Type straight into the pane.'), value: 'term' },
 ]
+const toolActions = conversationToolActions
+const toolActionItems = [
+  { label: t('Compact'), description: t('Show a summary for each group of tool actions. Expand it for details.'), value: 'compact' },
+  { label: t('Full'), description: t('Show tool action rows and their details.'), value: 'full' },
+  { label: t('None'), description: t('Hide the agent’s tool actions.'), value: 'none' },
+]
 const quotaMode = quotaDisplay
 const quotaItems = computed(() => [
   { label: t('Remaining'), description: t('What is left in each window, like Codex.'), value: 'left' },
@@ -521,6 +527,11 @@ onMounted(() => {
               <h3>{{ t('Default pane view') }}</h3>
               <URadioGroup v-model="defaultPane" :items="defaultPaneItems" variant="table" indicator="end" color="primary" size="lg" class="settings-radio" />
               <p class="muted settings-hint">{{ t('What an agent pane opens on. A pane you switched to Terminal stays there. Follows you on every device.') }}</p>
+            </div>
+            <div class="settings-group">
+              <h3 id="tool-actions-heading">{{ t('Tool actions') }}</h3>
+              <URadioGroup v-model="toolActions" :items="toolActionItems" aria-labelledby="tool-actions-heading" variant="table" indicator="end" color="primary" size="lg" class="settings-radio" />
+              <p class="muted settings-hint">{{ t('Follows you on every device.') }}</p>
             </div>
             <div data-ui-target="conversation.typewriter" class="settings-group settings-typing">
               <h3>{{ t('Typewriter') }}</h3>

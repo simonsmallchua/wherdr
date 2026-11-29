@@ -1,9 +1,11 @@
 // SettingsView sections, in one file: each component test file pays the first
 // mount of the Nuxt app again.
 import { afterEach, expect, it, vi } from 'vitest'
-import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { nextTick } from 'vue'
 import { useRouter } from '#app'
+import { readBody } from 'h3'
+import { cleanSettings, SYNCED_SETTINGS, type SettingsPatch } from '#shared/settings'
 import SettingsView from '~/components/SettingsView.vue'
 import ShortcutsSheet from '~/components/ShortcutsSheet.vue'
 import ShortcutsReference from '~/components/ShortcutsReference.vue'
@@ -11,6 +13,7 @@ import { shortcutBindings, shortcutKbds } from '~/composables/useShortcuts'
 import { customThemes } from '~/composables/useTheme'
 import { themeById } from '~/utils/themes'
 import { coarse, defaultViewMode, desk, encryptedText, reducedMotion, sidePanelRoom, smoothTouchScrolling, typewriterSpeed } from '~/composables/useHerdr'
+import { settingsSync } from '~/composables/useSyncedSettings'
 
 const global = { stubs: { UTooltip: { template: '<span><slot /></span>' } } }
 const original = {
@@ -30,6 +33,53 @@ afterEach(async () => {
   smoothTouchScrolling.value = original.smooth
   await nextTick()
   localStorage.removeItem('smoothTouchScrolling')
+})
+
+it('Conversation Display: offers Tool actions and syncs the selected value', async () => {
+  desk.value = true
+  const key = 'conversationToolActions'
+  const saved = localStorage.getItem(key)
+  const posts: { settings: SettingsPatch, migrate: boolean }[] = []
+  const unregister = registerEndpoint('/api/settings', {
+    method: 'POST',
+    handler: async (e) => {
+      posts.push(await readBody(e))
+      // Keep the other settings as they were; a POST returns the entire map.
+      const settings = cleanSettings(Object.fromEntries(SYNCED_SETTINGS.map(k => [k, localStorage.getItem(k)])))
+      return { settings }
+    },
+  })
+  settingsSync.receive({ [key]: null })
+  const w = await mountSuspended(SettingsView, { route: '/settings?section=conversation&tab=display', global })
+  try {
+    const group = w.get('#conversation-panel-display').findAll('.settings-group').find(g => g.get('h3').text() === 'Tool actions')!
+    expect(group.isVisible()).toBe(true)
+    expect(group.findAll('[data-slot="label"]').map(label => label.text())).toEqual(['Compact', 'Full', 'None'])
+    const radios = group.findAll('[role="radio"]')
+    expect(radios[1]!.attributes('aria-checked')).toBe('true')
+
+    for (const [index, value] of [[0, 'compact'], [2, 'none'], [1, 'full']] as const) {
+      await radios[index]!.trigger('click')
+      expect(radios[index]!.attributes('aria-checked')).toBe('true')
+      expect(await settingsSync.flush()).toBe(true)
+      expect(posts.pop()).toEqual({ settings: { [key]: value }, migrate: false })
+    }
+
+    for (const fallback of ['unrecognized', null]) {
+      settingsSync.receive({ [key]: 'none' })
+      await nextTick()
+      expect(radios[2]!.attributes('aria-checked')).toBe('true')
+      settingsSync.receive({ [key]: fallback })
+      await nextTick()
+      expect(radios[1]!.attributes('aria-checked')).toBe('true')
+    }
+    expect(await settingsSync.flush()).toBe(true)
+    expect(posts).toEqual([])
+  } finally {
+    w.unmount()
+    settingsSync.receive({ [key]: saved })
+    unregister()
+  }
 })
 
 for (const device of ['desktop', 'phone', 'tablet']) {
