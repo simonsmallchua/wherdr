@@ -683,6 +683,9 @@ function onlyOwnLabels(text: string, images: number): boolean {
 export function parseCodex(lines: Lines): Parsed {
   const items: Parsed = []
   const calls = new Map<string, ChatItem>()
+  // A paginated rollout can record completion before the raw local shell call.
+  // Keep both orders without adding rows for command events alone.
+  const localShells = new Map<string, ChatItem | null>()
   const placeholders = codexPlaceholders(lines)
   for (let li = 0; li < lines.length; li++) {
     const line = lines[li]
@@ -693,8 +696,18 @@ export function parseCodex(lines: Lines): Parsed {
     catch { continue }
     // Turn stopped by Escape (or by anything Codex took for it): shown like
     // Claude's "[Request interrupted by user]".
-    if (d.type === 'event_msg' && d.payload?.type === 'turn_aborted') {
-      if (d.payload.reason === 'interrupted') items.push({ role: 'system', text: 'Interrupted', ts: d.timestamp || null })
+    if (d.type === 'event_msg') {
+      const event = d.payload
+      if (event?.type === 'turn_aborted' && event.reason === 'interrupted') {
+        items.push({ role: 'system', text: 'Interrupted', ts: d.timestamp || null })
+      } else if (event?.type === 'item_completed' && event.item?.type === 'CommandExecution') {
+        const { id, source } = event.item
+        if (typeof id === 'string' && id && source === 'agent') {
+          const call = localShells.get(id)
+          if (call) call.toolPending = false
+          else localShells.set(id, null)
+        }
+      }
       continue
     }
     if (d.type !== 'response_item' || !d.payload) continue
@@ -737,15 +750,28 @@ export function parseCodex(lines: Lines): Parsed {
         } catch { summary = firstLine(p.arguments) }
       } else if (p.action && p.action.command) summary = ([] as string[]).concat(p.action.command).join(' ')
       const t: ChatItem = { role: 'tool', name: p.name || 'shell', text: clip(String(summary), 300), ts }
-      if (typeof p.call_id === 'string') calls.set(p.call_id, t)
+      const local = p.type === 'local_shell_call'
+      // Legacy local shell calls use `id` when no `call_id` is supplied.
+      const id = p.call_id ?? (local ? p.id : undefined)
+      if (typeof id === 'string' && id) {
+        // A response item's status describes model output, not tool execution.
+        t.toolPending = !local || localShells.get(id) !== null
+        calls.set(id, t)
+        if (local) localShells.set(id, t)
+      }
       items.push(t)
-    } else if ((p.type === 'function_call_output' || p.type === 'custom_tool_call_output') && Array.isArray(p.output)) {
-      // Images a tool returned (view_image…), re-read on demand from this line.
+    } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output') {
       const t = calls.get(p.call_id)
-      const images = p.output.filter((o: Json) => o && o.type === 'input_image').length
-      if (t && images && ref) {
-        t.images = images
-        t.ref = ref
+      if (!t || (typeof p.output !== 'string' && !Array.isArray(p.output))) continue
+      t.toolPending = false
+      if (ref && Array.isArray(p.output)) {
+        // Images a tool returned (view_image…), re-read on demand from this line.
+        let images = 0
+        for (const part of p.output) if (part?.type === 'input_image') images++
+        if (images) {
+          t.images = images
+          t.ref = ref
+        }
       }
     }
   }

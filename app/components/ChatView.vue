@@ -1538,28 +1538,57 @@ function* matchOffsets(text: string, q: string) {
   for (let at = folded.indexOf(q); at >= 0; at = folded.indexOf(q, at + q.length)) yield at
 }
 
-function appendTextHits(root: Node, q: string, hits: SearchHit[]) {
+function textRange(node: Node, start: number, end: number) {
+  const range = document.createRange()
+  range.setStart(node, start)
+  range.setEnd(node, end)
+  return range
+}
+
+function appendTextHits(root: Node, q: string, hits: SearchHit[], skip?: Element | null) {
   const add = (node: Node) => {
     const text = node.nodeValue || ''
     // fold() keeps offsets for the usual accented letters (NFD, then strip accents).
     for (const at of matchOffsets(text, q)) {
       if (at >= text.length) break
-      const range = document.createRange()
-      range.setStart(node, at)
-      range.setEnd(node, Math.min(at + q.length, text.length))
-      hits.push(range)
+      hits.push(textRange(node, at, Math.min(at + q.length, text.length)))
     }
   }
   if (root.nodeType === Node.TEXT_NODE) add(root)
   else if (root.nodeType === Node.ELEMENT_NODE) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) add(node)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!skip?.contains(node)) add(node)
+    }
+  }
+}
+
+function appendJobHits(out: string, anchor: HTMLElement, q: string, hits: SearchHit[]) {
+  // Keep the notification's normal DOM matches, but count its output from the
+  // transcript whether or not there is a visible text node to highlight.
+  const pre = anchor.querySelector('.omp-tool-out pre')
+  appendTextHits(anchor, q, hits, pre)
+  const text = pre?.firstChild
+  const length = text?.nodeValue?.length ?? 0
+  for (const at of matchOffsets(out, q)) {
+    hits.push(text && at < length ? textRange(text, at, Math.min(at + q.length, length)) : anchor)
   }
 }
 
 // Only the transcript supplies tool hits. Rendered rows (or Full's last-action
 // preview) can supply ranges for them, but folds and summary labels never add hits.
 function appendToolHits(b: ToolBlock, anchor: HTMLElement, details: Element, q: string, hits: SearchHit[]) {
+  const totalMs = isOmpGroup(b.list) ? ompTotalMs(b.list) : 0
+  const total = totalMs ? details.querySelector('.omp-console-total') : null
+  // A total with one contributing call repeats that call's wall time. A sum of
+  // several recorded times is a separate hit, even without a rendered console.
+  const hasSum = totalMs !== 0 && b.list.some(tool => tool.omp?.ms && tool.omp.ms !== totalMs)
+  if (hasSum) {
+    const ranges: Range[] = []
+    if (total) appendTextHits(total, q, ranges)
+    let i = 0
+    for (const _ of matchOffsets(ompWall(totalMs), q)) hits.push(ranges[i++] ?? anchor)
+  }
   const rows = new Map<number, Element>()
   const lastPreview = details.querySelector('.tool.group .tool-suffix')
   if (!lastPreview || isOpen(b.key)) {
@@ -1571,13 +1600,13 @@ function appendToolHits(b: ToolBlock, anchor: HTMLElement, details: Element, q: 
     const row = rows.get(i)
     const hasPreview = !row && i === b.list.length - 1
     let previewAt = 0
-    const add = (text: string | undefined, selector?: string, usePreview = false) => {
+    const add = (text: string | undefined, target?: string | Element | null, usePreview = false) => {
       if (!text) return false
       let count = 0
       let ranges: Range[] | undefined
       for (const _ of matchOffsets(text, q)) {
-        if (!ranges && selector) {
-          const el = row?.querySelector(selector)
+        if (!ranges && target) {
+          const el = typeof target === 'string' ? row?.querySelector(target) : target
           ranges = []
           if (el) appendTextHits(el, q, ranges)
         }
@@ -1595,6 +1624,11 @@ function appendToolHits(b: ToolBlock, anchor: HTMLElement, details: Element, q: 
       if (!command && !add(omp.title)) add(tool.name)
       add(ompToolMeta(omp).join(' · '), '.omp-tool-result')
       if (omp.exit) add(`exit ${omp.exit}`, '.omp-tool-result .omp-tool-exit')
+      if (omp.ms !== undefined) {
+        // The output header and action row show the same recorded duration.
+        const wall = row?.classList.contains('live') ? null : row?.querySelector('.omp-tool-wall')
+        add(ompWall(omp.ms), wall ?? (!hasSum && omp.ms === totalMs ? total : null))
+      }
       add(omp.out, '.omp-tool-out pre')
     } else {
       if (!add(toolLabel(tool), '.tool-label, :scope > b', true)) add(tool.name)
@@ -1622,6 +1656,9 @@ function applySearchMarks({ newest = false, target, scroll = true }: { newest?: 
       const block = shownBlocks.value[Number(at)]
       if (block?.k === 'tools') appendToolHits(block, node, details, q, hits)
       node = details
+    } else if (node instanceof HTMLElement && node.dataset.searchJob !== undefined) {
+      const block = shownBlocks.value[Number(node.dataset.searchJob)]
+      if (block?.k === 'job') appendJobHits(block.out, node, q, hits)
     } else if (!(node instanceof Element && node.classList.contains('tool-thumbs'))) {
       appendTextHits(node, q, hits)
     }
@@ -1982,7 +2019,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                 <ChatMarkdown class="md" :html="b.html" :typing="thoughtTyping(b.id)" :speed="reducedMotion ? 'off' : 'fast'" :cipher="false" @done="thoughtDone(b.id)" />
               </UChatReasoning>
 
-              <div v-else-if="b.k === 'job'" class="omp-job" :class="{ err: b.error, open: canOpenJobOutput(b.out) && isOpen(b.key) }">
+              <div v-else-if="b.k === 'job'" class="omp-job" :class="{ err: b.error, open: canOpenJobOutput(b.out) && isOpen(b.key) }" :data-search-job="searching ? bi : undefined">
                 <button type="button" class="omp-job-head" :disabled="!canOpenJobOutput(b.out)" :aria-expanded="canOpenJobOutput(b.out) ? isOpen(b.key) : undefined" @click="setOpen(b.key, !isOpen(b.key))">
                   <span class="omp-job-glyph">{{ b.error ? '✗' : '✓' }}</span>
                   <span class="omp-job-label">{{ tl('Background job completed', 'Tâche de fond terminée') }}</span>

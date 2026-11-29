@@ -148,6 +148,36 @@ describe('Codex daemon history', () => {
     expect(item).toMatchObject({ role: 'tool', name: 'shell', text: 'pwd' })
     expect(item?.toolPending).toBe(pending)
   })
+  it.each([
+    ['mcpToolCall', 'lookup', { tool: 'lookup', arguments: { key: 'a' } }],
+    ['dynamicToolCall', 'lookup', { tool: 'lookup', arguments: { key: 'a' } }],
+    ['fileChange', 'apply_patch', { changes: [{ path: 'a.txt' }] }],
+  ] satisfies [string, string, Partial<Entry['item']>][])('reports %s progress from recognized statuses, not from input or start time', (type, name, detail) => {
+    const statuses: [string | undefined, boolean | undefined][] = [
+      ['inProgress', true], ['completed', false], ['failed', false], ['unrecognized', undefined], [undefined, undefined],
+    ]
+    for (const [status, pending] of statuses) {
+      const [item] = codexHistoryItems([{ startedAtMs: 1000, item: { ...detail, id: 'action', type, status } }])
+      expect(item).toMatchObject({ role: 'tool', name })
+      expect(item?.toolPending).toBe(pending)
+    }
+  })
+  it('uses recorded completion or terminal results when a status is not available', () => {
+    const cases: Entry[] = [
+      { item: { id: 'shell', type: 'commandExecution', exitCode: 0 } },
+      { item: { id: 'mcp', type: 'mcpToolCall', result: { content: [] } } },
+      { item: { id: 'mcp-error', type: 'mcpToolCall', error: { message: 'not found' } } },
+      { item: { id: 'dynamic', type: 'dynamicToolCall', success: false } },
+      { item: { id: 'dynamic-output', type: 'dynamicToolCall', contentItems: [] } },
+      { completedAtMs: 1000, item: { id: 'patch', type: 'fileChange', status: 'unrecognized' } },
+      { item: { id: 'patch-nested', type: 'fileChange', completedAtMs: 1000 } },
+      { item: { id: 'unknown', type: 'dynamicToolCall', success: undefined, contentItems: null } },
+      { completedAtMs: 0, item: { id: 'unknown-time', type: 'fileChange' } },
+    ]
+    const items = codexHistoryItems(cases)
+    expect(items.map(item => item.toolPending)).toEqual([false, false, false, false, false, false, false, undefined, undefined])
+    expect(items.every(item => item.out === undefined && item.omp === undefined)).toBe(true)
+  })
   it('keeps the tail anchor stable while new items arrive and pages older history separately', async () => {
     const { adapter, append } = fixture()
     const first = (await adapter.chat(pane))!

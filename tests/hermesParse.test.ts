@@ -42,7 +42,21 @@ describe('hermesParse', () => {
       ['user', 'Fresh start'],
       ['assistant', 'Hello again.'],
     ])
-    expect(items[1]).toMatchObject({ name: 'terminal', ts: '2026-01-01T12:00:01.000Z' })
+    expect(items[1]).toMatchObject({ name: 'terminal', ts: '2026-01-01T12:00:01.000Z', toolPending: false })
+  })
+
+  it('completes the matched call even when its tool result has no output', () => {
+    const fn = { name: 'terminal', arguments: '{"command":"npm test"}' }
+    const call = { id: 1, session_id: 'session-a', role: 'assistant', tool_calls: JSON.stringify([
+      { id: 'call-1', function: fn }, { id: 'call-2', function: fn }, { function: fn },
+    ]) }
+    const result = { id: 2, session_id: 'session-a', role: 'tool', tool_call_id: 'call-1', content: '' }
+    expect(parseHermes([call]).map(i => i.toolPending)).toEqual([true, true, undefined])
+    expect(parseHermes([call, result]).map(i => [i.ref, i.toolPending, i.out])).toEqual([
+      ['1:t0', false, undefined],
+      ['1:t1', true, undefined],
+      ['1:t2', undefined, undefined],
+    ])
   })
 
   it('reads an old schema without message_uid or receipt: compression only, deduplicating by id', () => {

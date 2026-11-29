@@ -154,10 +154,10 @@ it('updates a tool in place and recovers its result even on an older page', asyn
   const tail = await reader.chat(pane)
   const older = await reader.chat(pane, { before: tail.start })
   const tool = older.items?.find(i => i.role === 'tool')
-  expect(tool).toMatchObject({ name: 'exec', text: 'npm test', ref: '1:t0' })
+  expect(tool).toMatchObject({ name: 'exec', text: 'npm test', ref: '1:t0', toolPending: true })
   writeDevinFixture(home, { rows: [{ id: 131, parent: 130, message: devinMessage('tool', 'One test failed', { tool_call_id: call.id, metadata: { extensions: { 'chisel/tool_result_meta': { success: false }, 'chisel/terminal_output': { exit: { exit_code: 1 } } } } }) }] })
   const updated = (await reader.chat(pane, { before: tail.start })).items?.find(i => i.role === 'tool')
-  expect(updated).toMatchObject({ ...tool, out: 'One test failed', error: true })
+  expect(updated).toMatchObject({ ...tool, out: 'One test failed', error: true, toolPending: false })
   expect(updated?.ref).toBe(tool?.ref)
 })
 
@@ -540,7 +540,7 @@ it('never opens transcript image paths, including protected files and relative e
   expect(opened.every(p => p === file)).toBe(true)
 })
 
-it('invalidates the page holding a tool when its observation arrives in a later step', async () => {
+it.each(['12 passed', ''])('invalidates the page holding a tool when a later observation returns %j', async (output) => {
   const { home } = fixture()
   const file = writeDevinFixture(home)
   const doc = JSON.parse(readFileSync(new URL('./fixtures/devin-atif-later-result.json', import.meta.url), 'utf8'))
@@ -550,12 +550,15 @@ it('invalidates the page holding a tool when its observation arrives in a later 
   const reader = createDevinTranscripts({ home })
   const tail = await reader.chat(pane)
   const older = await reader.chat(pane, { before: tail.start, anchor: tail.token })
-  expect(older.items?.find(i => i.role === 'tool')).toMatchObject({ text: 'npm test' })
+  expect(older.items?.find(i => i.role === 'tool')).toMatchObject({ text: 'npm test', ref: '1:t0', toolPending: true })
+  result.observation.results[0].content = output
   doc.steps.push(result)
   writeFileSync(file, JSON.stringify(doc))
   expect(await reader.chat(pane, { from: tail.start, since: tail.token, anchor: tail.token })).toMatchObject({ rewritten: true })
   expect(await reader.chat(pane, { before: tail.start, anchor: tail.token })).toMatchObject({ rewritten: true, items: [] })
-  expect((await reader.chat(pane, { before: tail.start })).items?.find(i => i.role === 'tool')).toMatchObject({ out: '12 passed' })
+  const updated = (await reader.chat(pane, { before: tail.start })).items?.find(i => i.role === 'tool')
+  expect(updated).toMatchObject({ ref: '1:t0', toolPending: false })
+  expect(updated?.out).toBe(output || undefined)
 })
 
 it('bounds full-history scans for 40000 hidden steps on initial and cached reads', async () => {

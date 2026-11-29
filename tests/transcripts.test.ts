@@ -95,6 +95,49 @@ describe('Codex', () => {
     const tools = items.filter(i => i.role === 'tool').map(i => `${i.name}:${i.text}`)
     expect(tools).toEqual(['shell:bash -lc ls -la', 'exec:git status --short', 'exec:write_stdin', 'shell:npm test'])
   })
+  it.each([true, false])('completes only the returned call (function output uses an array: %s)', functionArray => {
+    const response = (payload: object) => JSON.stringify({ type: 'response_item', payload })
+    const output = [{ type: 'input_text', text: 'tool output' }]
+    const lines = [
+      response({ type: 'function_call', call_id: 'a', name: 'shell', arguments: '{"command":"pwd"}', status: 'completed' }),
+      response({ type: 'custom_tool_call', call_id: 'b', name: 'exec', input: 'ls' }),
+      response({ type: 'function_call_output', call_id: 'missing', output: 'unmatched result' }),
+      response({ type: 'custom_tool_call_output', call_id: 'b', output: functionArray ? '' : output }),
+      response({ type: 'function_call_output', call_id: 'a', output: functionArray ? output : '' }),
+    ]
+    const started = parseLines(lines.slice(0, 3).join('\n'), 'codex')
+    expect(started.map(item => item.toolPending)).toEqual([true, true])
+    expect(parseLines(lines.slice(0, 4).join('\n'), 'codex').map(item => item.toolPending)).toEqual([true, false])
+    const finished = parseLines(lines.join('\n'), 'codex')
+    expect(finished.map(item => ({ text: item.text, pending: item.toolPending }))).toEqual([
+      { text: 'pwd', pending: false }, { text: 'ls', pending: false },
+    ])
+    expect(finished.every(item => item.out === undefined && item.omp === undefined)).toBe(true)
+    expect(started.map(item => item.toolPending)).toEqual([true, true])
+  })
+  it('keeps progress unknown for tool calls without an identifier', () => {
+    expect(items.filter(item => item.role === 'tool').map(item => item.toolPending))
+      .toEqual([undefined, undefined, undefined, undefined])
+  })
+  it('tracks local shell completion from matching execution events or a function result', () => {
+    const call = (ids: object) => JSON.stringify({ type: 'response_item', payload: {
+      type: 'local_shell_call', status: 'completed', action: { type: 'exec', command: ['pwd'] }, ...ids,
+    } })
+    const completed = (id: string, source = 'agent') => JSON.stringify({ type: 'event_msg', payload: {
+      type: 'item_completed', item: { type: 'CommandExecution', source, id, status: 'failed', exit_code: 1 },
+    } })
+    const result = JSON.stringify({ type: 'response_item', payload: {
+      type: 'function_call_output', call_id: 'legacy', output: '/work/demo',
+    } })
+    const lines = [
+      completed('a'), call({ call_id: 'a' }), call({ call_id: 'b', id: 'item-b' }), call({ id: 'legacy' }),
+      completed('item-b'), completed('b', 'user_shell'), completed('b'), result,
+    ]
+    const pending = (count: number) => parseLines(lines.slice(0, count).join('\n'), 'codex').map(item => item.toolPending)
+    expect(pending(6)).toEqual([false, true, true])
+    expect(pending(7)).toEqual([false, false, true])
+    expect(pending(8)).toEqual([false, false, false])
+  })
   it('compte les images', () => {
     const img = items.find(i => i.images)!
     expect(img.text).toBe('Regarde ça')
@@ -131,6 +174,7 @@ describe('extractImage', () => {
     ].join('\n')
     const xt = parseLines(codex, 'codex').find(i => i.role === 'tool')!
     expect(xt.images).toBe(1)
+    expect(xt.toolPending).toBe(false)
     expect(extractImage(JSON.parse(codex.split('\n')[1]!), 0)!.type).toBe('image/webp')
   })
 })

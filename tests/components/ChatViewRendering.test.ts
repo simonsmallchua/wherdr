@@ -187,6 +187,37 @@ describe('conversation rendering', () => {
     } finally { w.unmount() }
   })
 
+  it('keeps the earlier Codex call current until its own result arrives', async () => {
+    const active: Pane = { ...pane, agent: 'codex', status: 'working' }
+    herdrState.value = { ok: true, workspaces: [], panes: [active] }
+    conversationToolActions.value = 'compact'
+    const response = (second: number, payload: object) => JSON.stringify({ type: 'response_item', timestamp: `2026-01-01T00:00:0${second}Z`, payload })
+    const lines = [
+      response(0, { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Check the draft.' }] }),
+      response(1, { type: 'function_call', name: 'read_file', call_id: 'read', arguments: '{"path":"draft.txt"}' }),
+      response(2, { type: 'function_call', name: 'grep_search', call_id: 'grep', arguments: '{"pattern":"theme"}' }),
+      response(3, { type: 'function_call_output', call_id: 'grep', output: 'One match.' }),
+    ]
+    items = parseLines(lines.join('\n'), 'codex')
+    const w = await mountSuspended(ChatView, { props: { pane: active, localQueued: [] } })
+    try {
+      const summary = () => w.get('[data-testid="tool-summary"]')
+      await expect.poll(() => w.find('[data-testid="tool-summary"]').exists()).toBe(true)
+      expect(summary().text()).toMatch(/^Read\s*· 1 tool used$/)
+      expect(summary().get('.tool-leading').classes()).toContain('spin')
+
+      lines.push(response(4, { type: 'function_call_output', call_id: 'read', output: 'Theme: dark.' }))
+      items = parseLines(lines.join('\n'), 'codex')
+      const finishing = { ...active, preview: 'Reviewing the draft' }
+      herdrState.value = { ok: true, workspaces: [], panes: [finishing] }
+      await w.setProps({ pane: finishing })
+      await expect.poll(() => summary().text()).toBe('2 tools used')
+      expect(summary().get('.tool-leading').classes()).not.toContain('spin')
+      expect(summary().attributes('aria-expanded')).toBe('false')
+      expect(w.get('.chat').text()).not.toContain('draft.txt')
+    } finally { w.unmount() }
+  })
+
   it('keeps user commands, replies, job notifications, and working status in None', async () => {
     const command = 'printf agent-only'
     const active: Pane = { ...pane, status: 'working', ompActivity: { step: command, since: null } }
@@ -331,6 +362,100 @@ describe('conversation rendering', () => {
       await input.setValue(path)
       await expect.poll(() => w.get('.search-count').text()).toBe('1/1')
       expect(w.get('.chat').text()).not.toContain(target)
+    } finally { w.unmount() }
+  })
+
+  it('finds background job output once without opening or losing the notification', async () => {
+    const idle = { ...pane, status: 'idle' as const }
+    const output = 'artifact accepted'
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    items = [
+      { role: 'job', text: '', job: { tool: 'bash', id: 'bg_artifact', out: output }, ts: '2026-01-01T00:00:00Z' },
+    ]
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [], search: true } })
+    try {
+      await expect.poll(() => w.find('.omp-job').exists()).toBe(true)
+      const input = w.get('.search-bar input')
+      const count = () => w.get('.search-count').text()
+      const head = w.get('.omp-job-head')
+      await input.setValue(output)
+      await expect.poll(count).toBe('1/1')
+      expect(head.attributes('aria-expanded')).toBe('false')
+      expect(w.find('.omp-job pre').exists()).toBe(false)
+
+      await head.trigger('click')
+      expect(w.get('.omp-job pre').text()).toBe(output)
+      expect(count()).toBe('1/1')
+      await input.setValue('artifact')
+      await expect.poll(count).toBe('2/2') // Job ID and output are separate fields.
+      await input.setValue('Output')
+      await expect.poll(count).toBe('1/1')
+
+      conversationToolActions.value = 'compact'
+      await nextTick()
+      expect(w.get('.omp-job pre').text()).toBe(output)
+      expect(count()).toBe('1/1')
+      await head.trigger('click')
+      expect(w.find('.omp-job pre').exists()).toBe(false)
+      expect(count()).toBe('no results') // The output header is still a DOM match.
+      await input.setValue(output)
+      await expect.poll(count).toBe('1/1')
+      await head.trigger('click')
+      expect(w.get('.omp-job pre').text()).toBe(output)
+
+      conversationToolActions.value = 'none'
+      await nextTick()
+      expect(w.get('.chat').text()).not.toContain(output)
+      expect(head.attributes('aria-expanded')).toBeUndefined()
+      expect(count()).toBe('1/1')
+      await input.setValue('artifact')
+      await expect.poll(count).toBe('2/2')
+    } finally { w.unmount() }
+  })
+
+  it('finds recorded OMP wall time and a matching group sum without counting repeats', async () => {
+    const idle = { ...pane, status: 'idle' as const }
+    const wall = '0.71s'
+    const call = (second: number, target: string, ms: number): ChatItem => ({
+      role: 'tool', name: 'Bash', text: target, toolPending: false, ts: `2026-01-01T00:00:0${second}Z`,
+      omp: { title: 'Bash', target, ms, out: 'Usage report ready.' },
+    })
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    items = [
+      call(0, 'du -sh build', 710),
+      { role: 'assistant', text: 'Checking one more thing.', ts: '2026-01-01T00:00:01Z' },
+      call(2, 'du -sh src', 320),
+      call(3, 'du -sh docs', 390),
+    ]
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [], search: true } })
+    try {
+      await expect.poll(() => w.findAll('.omp-console')).toHaveLength(2)
+      const count = () => w.get('.search-count').text()
+      expect(w.findAll('.omp-console-total').map(total => total.text())).toEqual([`Σ ${wall}`, `Σ ${wall}`])
+      expect(w.get('.omp-tool-wall').text()).toBe(wall)
+      await w.get('.search-bar input').setValue(wall)
+      await expect.poll(count).toBe('2/2')
+      await w.get('button[aria-label="Previous"]').trigger('click')
+      expect(count()).toBe('1/2')
+      await w.get('.omp-tool-head').trigger('click')
+      expect(w.get('.omp-tool-out-right').text()).toBe(wall)
+      expect(count()).toBe('1/2')
+
+      conversationToolActions.value = 'compact'
+      await nextTick()
+      expect(w.get('.chat').text()).not.toContain(wall)
+      expect(count()).toBe('1/2')
+      await w.get('[data-testid="tool-summary"]').trigger('click')
+      expect(w.get('.omp-tool-wall').text()).toBe(wall)
+      expect(count()).toBe('1/2')
+
+      conversationToolActions.value = 'none'
+      await nextTick()
+      expect(w.get('.chat').text()).not.toContain(wall)
+      expect(count()).toBe('1/2')
+      conversationToolActions.value = 'full'
+      await nextTick()
+      expect(count()).toBe('1/2')
     } finally { w.unmount() }
   })
 
