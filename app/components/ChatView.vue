@@ -1545,7 +1545,7 @@ function textRange(node: Node, start: number, end: number) {
   return range
 }
 
-function appendTextHits(root: Node, q: string, hits: SearchHit[], skip?: Element | null) {
+function appendTextHits(root: Node, q: string, hits: SearchHit[]) {
   const add = (node: Node) => {
     const text = node.nodeValue || ''
     // fold() keeps offsets for the usual accented letters (NFD, then strip accents).
@@ -1557,17 +1557,19 @@ function appendTextHits(root: Node, q: string, hits: SearchHit[], skip?: Element
   if (root.nodeType === Node.TEXT_NODE) add(root)
   else if (root.nodeType === Node.ELEMENT_NODE) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!skip?.contains(node)) add(node)
-    }
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) add(node)
   }
 }
 
 function appendJobHits(out: string, anchor: HTMLElement, q: string, hits: SearchHit[]) {
-  // Keep the notification's normal DOM matches, but count its output from the
-  // transcript whether or not there is a visible text node to highlight.
-  const pre = anchor.querySelector('.omp-tool-out pre')
-  appendTextHits(anchor, q, hits, pre)
+  // The notification owns the wall time; the expanded header only adds its
+  // Output/Error label. Count output from the transcript in every mode.
+  const head = anchor.querySelector('.omp-job-head')
+  const output = anchor.querySelector('.omp-tool-out')
+  const label = output?.querySelector('.omp-tool-out-label')
+  if (head) appendTextHits(head, q, hits)
+  if (label) appendTextHits(label, q, hits)
+  const pre = output?.querySelector('pre')
   const text = pre?.firstChild
   const length = text?.nodeValue?.length ?? 0
   for (const at of matchOffsets(out, q)) {

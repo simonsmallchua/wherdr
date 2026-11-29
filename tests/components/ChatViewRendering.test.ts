@@ -368,9 +368,10 @@ describe('conversation rendering', () => {
   it('finds background job output once without opening or losing the notification', async () => {
     const idle = { ...pane, status: 'idle' as const }
     const output = 'artifact accepted'
+    const wall = '0.71s'
     herdrState.value = { ok: true, workspaces: [], panes: [idle] }
     items = [
-      { role: 'job', text: '', job: { tool: 'bash', id: 'bg_artifact', out: output }, ts: '2026-01-01T00:00:00Z' },
+      { role: 'job', text: '', job: { tool: 'bash', id: 'bg_artifact', out: output }, ms: 710, ts: '2026-01-01T00:00:00Z' },
     ]
     const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [], search: true } })
     try {
@@ -397,7 +398,7 @@ describe('conversation rendering', () => {
       expect(count()).toBe('1/1')
       await head.trigger('click')
       expect(w.find('.omp-job pre').exists()).toBe(false)
-      expect(count()).toBe('no results') // The output header is still a DOM match.
+      expect(count()).toBe('no results') // The output label only matches while visible.
       await input.setValue(output)
       await expect.poll(count).toBe('1/1')
       await head.trigger('click')
@@ -410,6 +411,25 @@ describe('conversation rendering', () => {
       expect(count()).toBe('1/1')
       await input.setValue('artifact')
       await expect.poll(count).toBe('2/2')
+
+      conversationToolActions.value = 'full'
+      await nextTick()
+      expect(head.attributes('aria-expanded')).toBe('true')
+      expect(head.get('.omp-job-wall').text()).toBe(wall)
+      expect(w.get('.omp-job .omp-tool-out-right').text()).toBe(`wall ${wall}`)
+      await input.setValue(wall)
+      await expect.poll(count).toBe('1/1')
+
+      conversationToolActions.value = 'compact'
+      await nextTick()
+      expect(head.attributes('aria-expanded')).toBe('true')
+      expect(count()).toBe('1/1')
+
+      conversationToolActions.value = 'none'
+      await nextTick()
+      expect(head.get('.omp-job-wall').text()).toBe(wall)
+      expect(w.find('.omp-job .omp-tool-out-right').exists()).toBe(false)
+      expect(count()).toBe('1/1')
     } finally { w.unmount() }
   })
 

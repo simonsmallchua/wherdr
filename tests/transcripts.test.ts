@@ -263,6 +263,56 @@ describe('createTranscripts', () => {
     expect(img!.type).toBe('image/png')
   })
 
+  it.each(['initial', 'older'] as const)('matches Codex tool results across read windows on the %s page', async page => {
+    const id = page === 'initial' ? '00000000-0000-4000-8000-0000000000a1' : '00000000-0000-4000-8000-0000000000b2'
+    const codex = { id: `codex:${page}`, agent: 'codex', cwd: '/x', agentSession: id }
+    const response = (payload: object) => `${JSON.stringify({ type: 'response_item', payload })}\n`
+    const call = (call_id: string, input: string) => response({ type: 'custom_tool_call', call_id, name: 'exec', input })
+    const output = (call_id: string, output: unknown) => response({ type: 'custom_tool_call_output', call_id, output })
+    const shell = (id: string, command: string) => response({ type: 'local_shell_call', id, action: { command: [command] } })
+    const completed = (id: string, source = 'agent') => `${JSON.stringify({
+      type: 'event_msg', payload: { type: 'item_completed', item: { type: 'CommandExecution', id, source } },
+    })}\n`
+    const windowBytes = 2 * 1024 * 1024
+    const gap = `${JSON.stringify({ type: 'turn_context', padding: 'x'.repeat(windowBytes / 2) })}\n`.repeat(2)
+    const rollout = [
+      call('a', 'first call'), call('b', 'second call'), call('reused', 'earlier call'),
+      shell('shell-late', 'first shell'), shell('user-shell', 'second shell'),
+      completed('shell-early'), output('start-later', 'premature result'),
+      gap,
+      output('a', { invalid: true }),
+      output('b', [{ type: 'input_image', image_url: 'data:image/png;base64,AQID' }]),
+      output('b', 'no more images'), completed('shell-late'), completed('user-shell', 'user_shell'),
+      call('reused', 'later call'), output('reused', ''), shell('shell-early', 'third shell'),
+      call('start-later', 'started after result'),
+    ].join('')
+    // On the older-page path, the initial read stops at the start of this
+    // full page. Use its actual cursor, just like loadOlder.
+    const newer = output('a', 'outside the requested older page') + Array.from({ length: 120 }, () => response({
+      type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Newer reply' }],
+    })).join('')
+    const newestPage = `${'{}'.padEnd(windowBytes - newer.length - 1)}\n${newer}`
+    writeFileSync(path.join(codexDir, `rollout-2026-09-25T21-30-00-${id}.jsonl`), rollout + (page === 'older' ? newestPage : ''))
+
+    let r = await t.chat(codex, {})
+    if (page === 'older') {
+      expect(r.items).toHaveLength(120)
+      expect(r.start).toBe(Buffer.byteLength(rollout))
+      r = await t.chat(codex, { before: r.start })
+      expect(r.older).toBe(true)
+    }
+    expect(r.start).toBe(0)
+    expect(r.items?.map(item => [item.text, item.toolPending])).toEqual([
+      ['first call', true], ['second call', false], ['earlier call', true],
+      ['first shell', false], ['second shell', true],
+      ['later call', false], ['third shell', false], ['started after result', true],
+    ])
+    const image = r.items![1]!
+    expect(image.images).toBe(1)
+    expect(image.hashes).toEqual(['039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81'])
+    expect(await t.image(codex, r.file!, image.ref!, 0)).toEqual({ type: 'image/png', body: Buffer.from([1, 2, 3]) })
+  })
+
   it('answers "no conversation" when the session path is a directory', async () => {
     // A folder named like a rollout (or a Claude transcript): no EISDIR.
     const id = '00000000-0000-4000-8000-0000000d1e00'
