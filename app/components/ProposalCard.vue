@@ -42,9 +42,11 @@ const outcome = computed(() => {
       <ProposalOrigin :c="c" :can-goto="canGoto" @goto="emit('goto')" />
       <div class="proposal-actions">
         <UButton color="neutral" variant="ghost" size="lg" data-testid="proposal-see" @click="review = true">{{ tl('See all changes') }}</UButton>
-        <span class="proposal-gap" />
-        <UButton color="neutral" variant="outline" size="lg" :loading="busy === 'refuse'" :disabled="busy !== ''" data-testid="proposal-card-refuse" @click="send(false)">{{ tl('Refuse') }}</UButton>
-        <UButton color="primary" size="lg" :loading="busy === 'accept'" :disabled="busy !== ''" data-testid="proposal-card-accept" @click="send(true)">{{ tl('Accept') }}</UButton>
+        <template v-if="!pending.renames">
+          <span class="proposal-gap" />
+          <UButton color="neutral" variant="outline" size="lg" :loading="busy === 'refuse'" :disabled="busy !== ''" data-testid="proposal-card-refuse" @click="send(false, pending?.id)">{{ tl('Refuse') }}</UButton>
+          <UButton color="primary" variant="solid" size="lg" :loading="busy === 'accept'" :disabled="busy !== ''" data-testid="proposal-card-accept" @click="send(true, pending?.id)">{{ tl('Accept') }}</UButton>
+        </template>
       </div>
       <p v-if="error" class="form-error" role="alert">{{ t(error) }}</p>
       <ProposalReview v-model:open="review" :c="c" :can-goto="canGoto" @goto="review = false; emit('goto')" />

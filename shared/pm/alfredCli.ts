@@ -10,6 +10,7 @@ import { MEMORY_CAP, sameGuards, type Turn } from './coordinator'
 import { READY_SORTS } from '../spaces'
 import { NOTES_COMMANDS, NOTES_RULE, parseNotes, type NotesCommand } from '../notes'
 import { THEMES, THEME_MODES } from '../../app/utils/themes'
+import { validateWorkflowRenames } from './workflowNames'
 
 // The settings Alfred may change, each with the values the app reads (any
 // other value would be ignored by it). Lists (groups, hidden agents, folds…)
@@ -50,6 +51,7 @@ export type AlfredCommand =
   | { name: 'tell', key: string, text: string }
   // A proposal the user answers in wherdr (the workflow JSON comes as the call's input).
   | { name: 'project workflow edit', key: string }
+  | { name: 'project workflow rename', key: string, renames: { from: string, to: string }[] }
   // Changes: a dry run unless apply; propose: a card in the reply, the user clicks Apply.
   | { name: 'project add', apply: boolean, propose?: true, input: { key: string, machine: string, path: string, name?: string, template?: string } }
   // roots: the clone root on each machine (by key or label), its home first.
@@ -92,6 +94,7 @@ export const ALFRED_COMMANDS: { usage: string, does: string }[] = [
   { usage: 'workspace add <KEY> --root <folder,folder> [--machine <key,key>] [--name <name>] [--group <tab group>]', does: 'add a workspace (docs/workspaces.md): a project with no git whose coordinator runs the repositories cloned under its root folder (~/work); --machine and --root pair up, the first machine its home (none: this machine); --group: the tab group (id or name) it shows in. Once applied, its coordinator starts and offers to build the map' },
   { usage: 'project template <KEY> <example:id|none>', does: 'replace the project\'s workflow with a copy of a built-in example (its guards come with it), or none (a workspace\'s project with its own workflow then follows its workspace\'s again). To reuse another project\'s workflow: read it (wherdr pm template show --project <KEY>), then project workflow edit' },
   { usage: 'project workflow edit <KEY> < workflow.json', does: 'propose a new workflow for the project (the whole JSON on stdin, guards unchanged): the user accepts or refuses it in wherdr, like a coordinator\'s proposal. Only in a turn that comes from the user, on their request in this chat. Write it from the current one (wherdr pm template show --project <KEY>) or from another project\'s, adapted (a project with only the minimal default takes that copy\'s guards too); guards change through project guards, after the user\'s yes, never here' },
+  { usage: 'project workflow rename <KEY> old=new [old=new ...]', does: 'propose renaming task type keys in an accepted workflow. Give each old and new name explicitly, with no repeated or occupied names. Only on the user\'s request in Alfred\'s chat. In Settings › Projects › the project › Workflow, the user opens See all changes › List to review the mapping and references, then accepts or refuses. Accept renames the stored keys and updates affected current and archived tasks, child types and automation references without changing how they work. No --apply or --propose' },
   { usage: 'project memory <KEY> < note.md', does: 'add the lines on stdin (at most 30, blank ones left out) to the end of the project coordinator\'s memory.md, on its machine; it is created when missing. For what the user wants it to know (a v2 handover note, a goal)' },
   { usage: 'project guards <KEY> [--protect <branch,branch|none>] [--merge-protected user|engine] [--merge-others user|engine] [--contributor-prs off|others|all]', does: 'the project\'s guards: protected branches, who merges into them and into the others (user: the user, engine: wherdr), and whether its coordinator may merge an outside contributor\'s PR after the user\'s yes (others: not into a branch reserved for the user; all: into any); without an option, shown only; a change only with --propose, as a card the user applies (never --apply). A project coordinator never changes them' },
   { usage: 'project machine add <KEY> <machine> --clone <folder>', does: 'let the project\'s tasks run on another machine (its key or label), in its clone of the repo there: ask the user for the path of the repository\'s clone there first; once applied, the machine\'s readiness check runs and its result is in the answer (`ready`): tell the user what it says is missing' },
@@ -156,6 +159,7 @@ function parseWords(argv: unknown): AlfredCommand | { error: string } {
   const verb = `${w0} ${w1}`
   const extra = Object.keys(flags).find(f => !(FLAGS[verb] ?? []).includes(f))
   if (extra) return { error: `unknown option --${extra}` }
+  if (verb === 'project workflow' && w2 === 'rename' && (apply || propose)) return { error: 'project workflow rename takes no --apply or --propose: accept or refuse it in the project\'s Workflow tab' }
   if (apply && verb === 'setting set') return { error: 'A setting is never changed by Alfred: setting set --propose puts a card the user applies' }
   if (apply && CARD_ONLY.includes(verb)) return { error: `${verb} is never changed by Alfred: ${verb} --propose puts a card the user applies` }
   if (apply && !CHANGES.includes(verb)) return { error: '--apply is for a change only' }
@@ -208,6 +212,18 @@ function parseWords(argv: unknown): AlfredCommand | { error: string } {
   if (verb === 'project workflow' && w2 === 'edit') {
     if (!key(w3) || rest.length) return { error: 'usage: wherdr alfred project workflow edit <KEY> < workflow.json' }
     return { name: 'project workflow edit', key: key(w3) }
+  }
+  if (verb === 'project workflow' && w2 === 'rename') {
+    const project = key(w3)
+    if (!project || !rest.length) return usage('project workflow rename')
+    const renames: { from: string, to: string }[] = []
+    for (const word of rest) {
+      const [from, to, extra] = word.split('=')
+      if (!from || !to || extra !== undefined) return { error: 'Each workflow rename must be old=new' }
+      renames.push({ from, to })
+    }
+    const error = validateWorkflowRenames(renames)
+    return error ? { error } : { name: 'project workflow rename', key: project, renames }
   }
   if (verb === 'project guards') {
     const { protect, 'merge-protected': mp, 'merge-others': mo, 'contributor-prs': cp } = flags

@@ -341,11 +341,15 @@ async function liveWorker(deps: PmLaunchDeps, id: string) {
 // Tasks that only wait for their merge (past their work and review), from each
 // one's plan: their files no longer hold others (shared/pm/files.ts).
 export async function mergingOf(store: PmStore): Promise<(t: Task) => boolean> {
-  const projects = await store.projects()
-  const flows = new Map(await Promise.all(projects.map(async p => [p.key, await store.workflow(p.key).catch(() => null)] as const)))
+  const { projects, flows, types } = await store.readWorkflowSnapshot(async (read) => {
+    const projects = await read.projects()
+    const [flows, tasks] = await Promise.all([Promise.all(projects.map(async p => [p.key, await read.workflow(p.key).catch(() => null)] as const)), read.tasks()])
+    return { projects, flows: new Map(flows), types: new Map(tasks.map(t => [t.id, t.type])) }
+  })
   return (t) => {
     const flow = flows.get(t.project)
-    return !!flow && !!t.step && pastAgents(taskPlan(flow, t, projects.find(p => p.key === t.project)), t.step.at)
+    const type = types.get(t.id) ?? t.type
+    return !!flow && !!t.step && pastAgents(taskPlan(flow, type === t.type ? t : { ...t, type }, projects.find(p => p.key === t.project)), t.step.at)
   }
 }
 
@@ -395,23 +399,27 @@ async function machineHold(deps: PmLaunchDeps, task: Task, machine: string, now 
 type StartOpts = { handover?: string, revive?: true, on?: string, startOn?: string, by?: string, anyway?: true, resume?: { session: string, text: string } }
 export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts = {}): Promise<Task> {
   return oneStart(String(id), 'worker', async () => {
-    const before = await deps.store.task(id)
-    try { return await startOnce(deps, id, opts) } catch (e) {
-      // The engine's first start, its machine out of reach: the task as it was before, held for it.
-      if (!before || !outOfReach(e) || (opts.by ?? 'engine') !== 'engine' || opts.revive || before.step?.started || before.state === 'working') throw e
-      const p = (await deps.store.projects()).find(x => x.key === before.project)
-      const placed = p ? taskMachine(before, p, opts.on) : undefined
-      if (!placed || 'refused' in placed) throw e
-      const now = (await deps.store.task(id)) ?? before
-      return machineHold(deps, { ...now, step: before.step, run: before.run, state: before.state, startOn: now.machine === undefined ? opts.startOn ?? now.startOn : undefined }, placed.machine)
-    }
+    const { store } = deps
+    const task = await store.task(id)
+    if (!task) throw new HerdrError('not_found', 'Unknown task')
+    return store.withWorkflowPlan(task.project, async () => {
+      const before = await store.task(task.id)
+      if (!before) throw new HerdrError('not_found', 'Unknown task')
+      try { return await startOnce(deps, before, opts) } catch (e) {
+        // The engine's first start, its machine out of reach: the task as it was before, held for it.
+        if (!outOfReach(e) || (opts.by ?? 'engine') !== 'engine' || opts.revive || before.step?.started || before.state === 'working') throw e
+        const p = (await store.projects()).find(x => x.key === before.project)
+        const placed = p ? taskMachine(before, p, opts.on) : undefined
+        if (!placed || 'refused' in placed) throw e
+        const now = (await store.task(before.id)) ?? before
+        return machineHold(deps, { ...now, step: before.step, run: before.run, state: before.state, startOn: now.machine === undefined ? opts.startOn ?? now.startOn : undefined }, placed.machine)
+      }
+    })
   })
 }
 
-async function startOnce(deps: PmLaunchDeps, id: unknown, { handover, revive, on: asked, startOn, by = 'engine', anyway, resume }: StartOpts): Promise<Task> {
+async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, on: asked, startOn, by = 'engine', anyway, resume }: StartOpts): Promise<Task> {
   const { store } = deps
-  const asRead = await store.task(id)
-  if (!asRead) throw new HerdrError('not_found', 'Unknown task')
   if (asRead.kind === 'feature') throw new HerdrError('refused', `${asRead.id} is a feature: it runs no agent, start its sub-tasks`)
   let task = asRead.machine === undefined && !asRead.run && startOn !== undefined ? { ...asRead, startOn } : asRead
   if (task.state === 'working' && !revive) throw new HerdrError('busy', 'This task is already working')

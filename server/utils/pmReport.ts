@@ -18,7 +18,7 @@ type Deps = CoreAdminDeps & { store: PmStore }
 
 export async function userReport(deps: Deps, body: { id?: unknown, text?: unknown, shots?: unknown, block?: unknown }, urls: CoordinatorUrls) {
   const { store } = deps
-  const task = await store.task(body.id)
+  const { task, p, t } = await store.taskWorkflow(body.id)
   if (!task) throw new HerdrError('not_found', 'Unknown task')
   const text = typeof body.text === 'string' ? body.text.trim() : ''
   if (!text || text.length > REPORT_MAX) throw new HerdrError('bad_input', `text: what is wrong, ${REPORT_MAX} characters at most`)
@@ -27,8 +27,6 @@ export async function userReport(deps: Deps, body: { id?: unknown, text?: unknow
   const own = new Set(Object.values(task.step.shots ?? {}).flat().map(s => s.file))
   const shots = Array.isArray(body.shots) ? [...new Set(body.shots.filter((f): f is string => typeof f === 'string' && own.has(f)))] : []
   const projects = await store.projects()
-  const p = projects.find(x => x.key === task.project)
-  const t = p ? await store.workflow(p.key) : null
   if (!t) throw new HerdrError('not_found', 'The project has no template')
   const plan = taskPlan(t, task, p), state = task.step ?? initialState()
   const card = cardOf(task, plan, await store.runs())
@@ -48,11 +46,9 @@ export async function userReport(deps: Deps, body: { id?: unknown, text?: unknow
 // over from the step's own, and a time limit passed is back to work (noteBack).
 export async function askCoordinator(deps: Deps, id: unknown, urls: CoordinatorUrls) {
   const { store } = deps
-  const task = await store.task(id)
+  const { task, p, t } = await store.taskWorkflow(id)
   if (!task) throw new HerdrError('not_found', 'Unknown task')
   const projects = await store.projects()
-  const p = projects.find(x => x.key === task.project)
-  const t = p ? await store.workflow(p.key) : null
   if (!t) throw new HerdrError('not_found', 'The project has no template')
   const plan = taskPlan(t, task, p), now = Date.now()
   const wait = coordinatorWait(cardOf(task, plan, await store.runs(), now))

@@ -12,11 +12,9 @@ import { roomParked, roomPauseRefusal, roomResumeText } from '../../shared/pm/pa
 import { currentStep } from '../../shared/pm/steps'
 
 export async function load(deps: PmLaunchDeps, id: unknown) {
-  const task = await deps.store.task(id)
+  const { task, p, t } = await deps.store.taskWorkflow(id)
   if (!task) throw new HerdrError('not_found', 'Unknown task')
-  const p = (await deps.store.projects()).find(x => x.key === task.project)
-  const t = p ? await deps.store.workflow(p.key) : null
-  return { task, plan: t ? taskPlan(t, task, p) : [] }
+  return { task, plan: t ? taskPlan(t, task, p) : [], workflow: t }
 }
 
 // logBy: the task log's author ('user', 'coordinator KEY').

@@ -86,13 +86,16 @@ export const sameAgent = (a?: CoordinatorAgent, b?: CoordinatorAgent) => !!a && 
 // the user's message it follows and when they sent it.
 // changes: what it changes, from the template it was made against to the one it
 // proposes (a change made before it never shows in it).
-export interface Proposal { template: Template, diff: string, at: number, base: number, by?: string, said?: string, saidAt?: number, changes?: WorkflowChanges }
+// id and renames: an explicit name-only migration. The owner must answer
+// that exact proposal, even if another one replaces it against the same base.
+// renameBase: the stored workflow's server-only identity, even across recreation.
+export interface Proposal { template: Template, diff: string, at: number, base: number, by?: string, said?: string, saidAt?: number, changes?: WorkflowChanges, id?: string, renames?: Record<string, string>, renameBase?: string }
 // What became of one, for the coordinator's `template show`; replaced: the
 // coordinator proposed another before the user answered.
 export type ProposalOutcome = 'accepted' | 'refused' | 'replaced' | 'outdated: the template changed since, propose again'
 // An answer, kept for its card in the coordinator's conversation:
 // proposedAt places it, summary says what that proposal changed.
-export interface ProposalAnswer { outcome: ProposalOutcome, at: number, by?: string, proposedAt?: number, summary?: string[] }
+export interface ProposalAnswer { outcome: ProposalOutcome, at: number, by?: string, proposedAt?: number, proposalId?: string, summary?: string[] }
 // The last answers kept, oldest first.
 export const PROPOSAL_ANSWERS = 10
 
@@ -110,7 +113,7 @@ export interface CoordinatorView {
   undelivered?: { why: string, at: number }
   // proposal: the change waiting for the user, as a person reads it too (template: the
   // workflow it proposes, drawn with its changes); answers: the last ones, oldest first.
-  proposal?: Omit<Proposal, 'template' | 'base'> & { template?: Template }, answers?: ProposalAnswer[]
+  proposal?: Omit<Proposal, 'template' | 'base' | 'renameBase'> & { template?: Template }, answers?: ProposalAnswer[]
   // The automation changes it proposed (`automation propose`), waiting or answered.
   automationProposals?: AutomationProposal[]
   // What the user did on its tasks elsewhere (their agent's session, a step button, Mark done), newest last;

@@ -16,6 +16,7 @@
 // Workflow and Autopilot start with their name, what each is and a link to the
 // other (PartHead).
 import type { Project } from '#shared/pm/project'
+import type { CoordinatorView } from '#shared/pm/coordinator'
 import { PROJECT_COLORS, shownKey } from '#shared/pm/projectKey'
 import { ARCHIVE_DAYS, archiveDays } from '#shared/pm/archive'
 import { liftShared, type SharedField } from '#shared/pm/workspace'
@@ -42,6 +43,7 @@ const p = computed(() => props.project)
 
 const workflow = ref<Template | null>(null)
 const inherited = ref('') // a member's workspace, when it runs that workspace's workflow
+const loadedRename = shallowRef<CoordinatorView['proposal']>()
 const log = ref<LogEntry[]>([])
 const ready = ref<Record<string, string>>({}) // each other machine's last readiness check
 const loaded = ref(false)
@@ -55,9 +57,10 @@ const others = computed(() => (props.projects ?? []).filter(x => x.key !== p.val
 const last = shallowRef(props.project)
 watch(() => props.project, (v) => { last.value = v })
 async function read() {
-  const r = await api<{ workflow: Template | null, inherited?: string, log: LogEntry[], ready?: Record<string, string> }>(`/api/pm/project?key=${encodeURIComponent(p.value.key)}`)
+  const r = await api<{ workflow: Template | null, inherited?: string, log: LogEntry[], ready?: Record<string, string>, proposal?: CoordinatorView['proposal'] }>(`/api/pm/project?key=${encodeURIComponent(p.value.key)}`)
   workflow.value = r.workflow
   inherited.value = r.inherited ?? ''
+  loadedRename.value = r.proposal?.renames ? r.proposal : undefined
   log.value = r.log
   ready.value = r.ready ?? {}
 }
@@ -293,6 +296,8 @@ const workflowChanged = () => { load().catch((e) => { error.value = (e as Error)
 const workflowTab = ref<InstanceType<typeof ProjectWorkflow>>()
 
 const coordinator = computed(() => projectCoordinators.value.find(c => c.project === p.value.key))
+// A member's own saved workflow can be renamed without giving the member a coordinator.
+const proposalOwner = computed(() => coordinator.value ?? (loadedRename.value && { project: p.value.key, name: p.value.name, proposal: loadedRename.value }))
 const reviewOpen = ref(!!props.review)
 // A project target (`&target=project.guards`, shared/uiTargets.ts): its tab's
 // part, highlighted once shown (utils/uiHalo.ts).
@@ -307,7 +312,10 @@ watch(() => `${props.tab}|${route.query.target}|${!!sheet.value}`, async () => {
   if (el && uiTarget(route.query.target) === id) { el.scrollIntoView({ block: 'nearest' }); endHalo = showHalo(el) }
 }, { immediate: true })
 onBeforeUnmount(() => endHalo())
-const reviewed = (accepted: boolean) => { if (accepted) workflowChanged() }
+const reviewed = (accepted: boolean) => {
+  if (accepted) workflowChanged()
+  else loadedRename.value = undefined
+}
 // Accept / Refuse on the Workflow tab's proposal row, as on its card in the chat.
 const { busy: answerBusy, error: answerError, answer } = useProposalAnswer(() => p.value.key, reviewed)
 const menu = (): MenuItem[] => [
@@ -547,16 +555,18 @@ async function remove() {
         <template v-if="tab === 'workflow'">
           <PartHead part="workflow" :project="p.key" class="pm-part" />
         </template>
-        <div v-if="tab === 'workflow' && coordinator?.proposal" class="settings-card pm-proposal" data-testid="workflow-proposal">
+        <div v-if="tab === 'workflow' && proposalOwner?.proposal" class="settings-card pm-proposal" data-testid="workflow-proposal">
           <span class="pm-proposal-head">
             <span class="card-state blocked" aria-hidden="true"><i /></span>
             <span class="pm-proposal-text">{{ tl('Change proposed by the coordinator') }}</span>
           </span>
           <span class="pm-proposal-actions">
             <UButton color="neutral" variant="ghost" size="lg" data-testid="workflow-proposal-review" @click="reviewOpen = true">{{ tl('See all changes') }}</UButton>
-            <span class="pm-proposal-gap" />
-            <UButton color="neutral" variant="outline" size="lg" :loading="answerBusy === 'refuse'" :disabled="answerBusy !== ''" data-testid="workflow-proposal-refuse" @click="answer(false)">{{ tl('Refuse') }}</UButton>
-            <UButton color="primary" size="lg" :loading="answerBusy === 'accept'" :disabled="answerBusy !== ''" data-testid="workflow-proposal-accept" @click="answer(true)">{{ tl('Accept') }}</UButton>
+            <template v-if="!proposalOwner.proposal.renames">
+              <span class="pm-proposal-gap" />
+              <UButton color="neutral" variant="outline" size="lg" :loading="answerBusy === 'refuse'" :disabled="answerBusy !== ''" data-testid="workflow-proposal-refuse" @click="answer(false, proposalOwner?.proposal?.id)">{{ tl('Refuse') }}</UButton>
+              <UButton color="primary" variant="solid" size="lg" :loading="answerBusy === 'accept'" :disabled="answerBusy !== ''" data-testid="workflow-proposal-accept" @click="answer(true, proposalOwner?.proposal?.id)">{{ tl('Accept') }}</UButton>
+            </template>
           </span>
           <p v-if="answerError" class="form-error" role="alert">{{ t(answerError) }}</p>
         </div>
@@ -576,7 +586,7 @@ async function remove() {
         <p v-if="error" class="form-error" role="alert">{{ t(error) }}</p>
       </div>
     </div>
-    <ProposalReview v-if="coordinator" v-model:open="reviewOpen" :c="coordinator" @answered="reviewed" />
+    <ProposalReview v-if="proposalOwner" v-model:open="reviewOpen" :c="proposalOwner" @answered="reviewed" />
   </AppSheet>
 </template>
 

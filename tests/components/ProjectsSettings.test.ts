@@ -4,7 +4,9 @@ import { getQuery, readBody, setResponseStatus } from 'h3'
 import { nextTick } from 'vue'
 import ProjectsSettings from '~/components/ProjectsSettings.vue'
 import { appConfig, hiddenAgents } from '~/composables/useHerdr'
+import { loadCoordinators } from '~/composables/useCoordinators'
 import { NONE } from '~/utils/selectNone'
+import type { CoordinatorView } from '#shared/pm/coordinator'
 import type { PmOverview, Project } from '#shared/pm/project'
 import type { Prefs } from '#shared/pm/workflow'
 import { pick, selectLabels, selectValue } from '../helpers/select'
@@ -75,12 +77,18 @@ registerEndpoint('/api/pm/project-update', { method: 'POST', handler: async (eve
   return { error: refuse }
 } })
 post('/api/pm/project-guards', (b) => { guards = b.guards as Record<string, unknown>; return {} })
-let coordinators: { project: string, name: string, proposal?: { diff: string, at: number, said?: string } }[] = []
+let coordinators: CoordinatorView[] = []
 let coordinatorReads = 0
 registerEndpoint('/api/pm/coordinators', () => { coordinatorReads++; return coordinators })
 let outdated = false
 registerEndpoint('/api/pm/template-proposal', { method: 'POST', handler: async (event) => {
-  calls.push({ url: '/api/pm/template-proposal', body: await readBody(event) })
+  const body = await readBody(event)
+  calls.push({ url: '/api/pm/template-proposal', body })
+  const current = coordinators.find(c => c.project === body.project)?.proposal
+  if (body.proposalId && current?.id !== body.proposalId) {
+    setResponseStatus(event, 409)
+    return { error: 'This workflow proposal no longer waits for you' }
+  }
   coordinators = [{ project: 'WEB', name: 'Web' }] // answered either way: the server drops it
   if (!outdated) return { accepted: true }
   setResponseStatus(event, 409)
@@ -210,6 +218,41 @@ it('a coordinator\'s proposal: badge on the row and on Workflow, the URL opens i
     mounted = null
   }
   outdated = false
+})
+
+it('a name-only Workflow proposal shows all names and reference intent, and a refresh cannot change what gets answered', async () => {
+  state = { ...state, enabled: true, projects: [web()] }
+  const scope = 'Current and archived tasks, inherited members, childType and supported automations'
+  coordinators = [{ project: 'WEB', name: 'Web', proposal: {
+    id: 'rename-1', at: 1, by: 'main', renames: { 'type-1': 'config', 'type-2': 'local' },
+    diff: '- "type-1"\n+ "config"',
+    template: { id: 'web', taskTypes: { config: { steps: [{ id: 'todo' }] }, local: { steps: [{ id: 'todo' }] } } },
+    changes: { all: [
+      { field: 'Task type key: type-1', before: 'type-1', after: 'config' },
+      { field: 'Task type key: type-2', before: 'type-2', after: 'local' },
+      { field: 'References', after: scope },
+    ], types: [] },
+  } }]
+  mounted = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=workflow' })
+  await vi.waitFor(() => expect(inSheet('workflow-proposal-review')).not.toBeNull())
+  expect(inSheet('workflow-proposal-accept')).toBeNull()
+  expect(inSheet('workflow-proposal-refuse')).toBeNull()
+  inSheet('workflow-proposal-review')!.click()
+  await vi.waitFor(() => expect(inSheet('proposal-changes')?.textContent).toContain(scope))
+  const names = inSheet('proposal-changes')!
+  expect([...names.querySelectorAll('del')].map(n => n.textContent)).toEqual(['type-1', 'type-2'])
+  expect([...names.querySelectorAll('ins')].map(n => n.textContent)).toEqual(['config', 'local', scope])
+  expect(calls).toEqual([])
+  const shown = coordinators[0]!
+  coordinators = [{ ...shown, proposal: { ...shown.proposal!, id: 'rename-2', renames: { 'type-1': 'elsewhere' }, changes: {
+    all: [{ field: 'Task type key: type-1', before: 'type-1', after: 'elsewhere' }], types: [],
+  } } }]
+  await loadCoordinators()
+  await nextTick()
+  expect(inSheet('proposal-changes')?.textContent).toContain(scope)
+  inSheet('proposal-accept')!.click()
+  await vi.waitFor(() => expect(calls.at(-1)).toEqual({ url: '/api/pm/template-proposal', body: { project: 'WEB', accept: true, proposalId: 'rename-1' } }))
+  await vi.waitFor(() => expect(inSheet('proposal-review')?.textContent).toContain('This workflow proposal no longer waits for you'))
 })
 
 // WHR-400: no Save button. A typed field saves after a pause in typing or on

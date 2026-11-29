@@ -507,6 +507,11 @@ text diff), *JSON* the raw diff. A proposal made before the workflow changed aga
 review says so: ask the coordinator to propose again. The proposal's card in the coordinator's chat links to this review. [Alfred](alfred.md) can propose
 a change too, on your request in its chat: you answer it in the same review.
 
+For a name-only change, ask Alfred to [rename task types](alfred.md#rename-task-types) with
+explicit old and new keys. In the same review, open *List* to see the mapping and the
+references it would update. *Accept* changes the stored names without moving tasks or running
+workflow steps.
+
 In the coordinator's conversation, a *Workflow change* card sits under the last
 reply of the turn that made the proposal (never a later one): what that
 proposal changes in one line (from the workflow it was made against, so a change

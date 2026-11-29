@@ -26,8 +26,7 @@ const latest = (runs: Run[], task: string, role: Run['role']) =>
 // next advance pass starts a new one on the branch's current head.
 export async function restartReview(deps: PmLaunchDeps, id: string, by: string, text: string): Promise<Task> {
   const { store } = deps
-  const task = await store.task(id), p = task && (await store.projects()).find(x => x.key === task.project)
-  const t = p && await store.workflow(p.key).catch(() => null)
+  const { task, p, t } = await store.taskWorkflow(id)
   if (!task || !p || !t) throw new HerdrError('not_found', 'Unknown task')
   const plan = taskPlan(t, task, p)
   const why = reviewRestartRefusal(task, plan)
@@ -54,10 +53,14 @@ export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: st
   // A start never confirmed: its terminal adopted by its labels, else the run ends (lost).
   for (const f of staleStarts(await store.runs(), terminals, await store.install(), now))
     await store.saveRun(f.state === 'running' ? { ...f.run, terminal: f.terminal, state: 'running' } : { ...f.run, state: 'ended', endedBy: f.state })
-  const runs = await store.runs(), projects = await store.projects(), restarted: string[] = []
-  for (const task of await store.tasks()) {
-    const p = projects.find(x => x.key === task.project)
-    const t = p ? await store.workflow(p.key).catch(() => null) : null
+  const runs = await store.runs(), restarted: string[] = []
+  const { projects, workflows, tasks } = await store.readWorkflowSnapshot(async (read) => {
+    const projects = await read.projects()
+    const [templates, tasks] = await Promise.all([Promise.all(projects.map(async p => [p.key, await read.workflow(p.key).catch(() => null)] as const)), read.tasks()])
+    return { projects, workflows: new Map(templates), tasks }
+  })
+  for (const task of tasks) {
+    const p = projects.find(x => x.key === task.project), t = workflows.get(task.project)
     const role = p && t ? agentNeeded(task, taskPlan(t, task, p)) : undefined
     const run = role && latest(runs, task.id, role)
     // A run still starting has no terminal yet: there (for STARTING_MS, staleStarts above).

@@ -57,10 +57,31 @@ Proposing and delegating (no `--apply`):
 | Command | Does |
 | --- | --- |
 | `wherdr alfred project workflow edit <KEY> < workflow.json` | proposes a new workflow for the project (the whole JSON, guards unchanged, except on a project with only the minimal default, which takes the new workflow's guards). To reuse another project's workflow, Alfred reads it (`wherdr pm template show --project <KEY>`) and proposes it here. Nothing changes yet: you accept or refuse it in the project's [Workflow tab](project-management.md#workflow), in the same review as a coordinator's proposal. Only on your request in Alfred's chat, never in a wake |
+| `wherdr alfred project workflow rename <KEY> old=new [old=new ...]` | proposes renaming the task type keys of an accepted workflow, without changing its behavior. Only on your request in Alfred's chat. No options or stdin; you answer in the project's Workflow tab. See [Rename task types](#rename-task-types) |
 | `wherdr alfred tell <KEY> "<text>"` | sends a message to the project's coordinator, starting it when it does not run, and writes it to the project's log as from Alfred. When Alfred relays your message, it reaches the coordinator as *From Alfred, for the user: …*: it may add the task you asked for as yours, but the relay is never your yes (it cannot end a step that waits for you, step back, merge a contributor's PR, change a task's spec, the workflow or an automation, or start past the autopilot's limits); otherwise *From Alfred: …*, as a wake |
 
 So you can ask Alfred "propose a workflow for WEB": it tells WEB's coordinator, reads its reply
 with `last`, and reports back; the proposal itself waits for your answer in wherdr.
+
+### Rename task types
+
+For a name-only change, ask Alfred to propose it with explicit `old=new` pairs rather than
+editing the whole workflow. For example:
+
+```sh
+wherdr alfred project workflow rename WEB patch=fix cleanup=maintenance
+```
+
+Each old key must exist and each new key must be unused. List each old and new key only
+once, even if two types have identical steps. If a project's workflow is inherited, make the
+proposal for the workspace that owns it; members with their own workflow are unaffected.
+
+Open **Settings › Projects › the project › Workflow › See all changes › List** to review the
+old → new mapping and which references would change. Only **Accept** in wherdr changes the
+stored keys and affected current and archived tasks, inherited member references, `childType`,
+and supported automation references. Workflow steps, guards, task runtime state and history
+are unchanged. There is no `--apply` or `--propose` flag. If the reviewed proposal was replaced
+or the workflow or affected references changed, review a fresh proposal before accepting.
 
 ### Requests about a project
 

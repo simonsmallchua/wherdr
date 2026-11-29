@@ -2,13 +2,13 @@
 // Guards are changed by the user or by Alfred only: a project coordinator's
 // token is refused, and a workflow save (the user's or a coordinator's
 // proposal) may not touch them.
-import { MAIN, sameGuards } from '../../shared/pm/coordinator'
+import { MAIN } from '../../shared/pm/coordinator'
 import { projectPlace } from '../../shared/pm/places'
 import { freedMerge } from '../../shared/pm/guardEffects'
 import { allowedMachines, cleanProjectUpdate, type Project } from '../../shared/pm/project'
 import { taskPlan } from '../../shared/pm/run'
 import { ownWorkflow } from '../../shared/pm/workspace'
-import { PREF_KEYS, checkSetup, isDefaultWorkflow, type Guards, type Prefs, type Template, type WorkflowError, type WorktreeSetup } from '../../shared/pm/workflow'
+import { PREF_KEYS, isDefaultWorkflow, type Guards, type Prefs, type Template, type WorktreeSetup } from '../../shared/pm/workflow'
 import { HerdrError } from './herdr'
 import { alfredTokenOk, scopeOf } from './pmCoordinator'
 import { homeOf, machineOn, type CoreAdminDeps } from './coreCreate'
@@ -32,14 +32,6 @@ export async function guardsAuthor(store: PmStore, authorization: unknown): Prom
   throw new HerdrError('forbidden', 'Guards are changed by the user or by Alfred only')
 }
 
-async function workflowOf(store: PmStore, key: unknown) {
-  const p = await store.project(key)
-  if (!p) throw new HerdrError('not_found', 'Unknown project')
-  const t = await store.workflow(p.key)
-  if (!t) throw new HerdrError('not_found', 'The project has no workflow: ask its coordinator to propose one')
-  return { p, t }
-}
-
 // GET /api/pm/project?key=: one load for the project sheet. A member without
 // its own workflow gets its workspace's, the one its tasks follow, with
 // `inherited` naming the workspace (its first saved change becomes its own).
@@ -54,7 +46,10 @@ export async function projectView(store: PmStore, key: string) {
   const inherited = shared && !isDefaultWorkflow(shared) ? ownWorkflow(shared) : null
   return {
     project: p, workflow: saved ?? inherited, ...(inherited ? { inherited: p.workspace } : {}), log: await store.workflowLog(p.key), ready,
-    ...(proposal ? { proposal: { diff: proposal.diff, at: proposal.at, base: proposal.base, ...(proposal.said ? { said: proposal.said } : {}) } } : {}),
+    ...(proposal ? { proposal: {
+      diff: proposal.diff, at: proposal.at, base: proposal.base, ...(proposal.said ? { said: proposal.said } : {}),
+      ...(proposal.renames ? { id: proposal.id, renames: proposal.renames, by: proposal.by, saidAt: proposal.saidAt, template: proposal.template, changes: proposal.changes } : {}),
+    } } : {}),
   }
 }
 
@@ -98,24 +93,8 @@ export async function updateProject(store: PmStore, key: unknown, body: Record<s
   if (!update) throw new HerdrError('bad_input', errors.map(e => `${e.path}: ${e.message}`).join('; '))
   // A member without a workflow of its own: its agents and worktree setup are
   // kept on it (overrides), never a copy of its workspace's workflow.
-  const p = await store.project(key)
-  const member = !!p?.workspace && !(await store.savedWorkflow(p.key))
-  if (body.prefs !== undefined) {
-    const { t } = await workflowOf(store, key)
-    const prefs = cleanPrefs(body.prefs)
-    const { prefs: _old, ...rest } = t
-    if (member) await store.setMemberSetup(key, { prefs })
-    else await store.saveWorkflow(t.id.toUpperCase(), Object.keys(prefs).length ? { ...rest, prefs } : rest)
-  }
-  if (body.worktree !== undefined) {
-    if (!member) await saveWorktreeSetup(store, key, body.worktree)
-    else {
-      const w = cleanSetup(body.worktree), errors: WorkflowError[] = []
-      checkSetup(w, errors)
-      if (errors.length) throw new HerdrError('bad_input', errors.map(e => `${e.path}: ${e.message}`).join('; '))
-      await store.setMemberSetup(key, { worktree: w as WorktreeSetup })
-    }
-  }
+  if (body.prefs !== undefined) await store.setWorkflowSetup(key, { prefs: cleanPrefs(body.prefs) })
+  if (body.worktree !== undefined) await store.setWorkflowSetup(key, { worktree: cleanSetup(body.worktree) as WorktreeSetup })
   const project = await store.updateProject(key, update, deps && update.preferredMachine !== undefined ? homeDirectoryCheck(deps) : undefined)
   // A shorter delay archives at once what it now covers.
   if (update.archiveAfter !== undefined) await archiveDone(store)
@@ -130,13 +109,6 @@ function cleanPrefs(body: unknown): Prefs {
   const raw = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>
   return Object.fromEntries(PREF_KEYS.flatMap(k => (typeof raw[k] === 'string' && raw[k] ? [[k, raw[k]]] : []))) as Prefs
 }
-async function saveWorktreeSetup(store: PmStore, key: unknown, raw: unknown) {
-  const { p, t } = await workflowOf(store, key)
-  const w = cleanSetup(raw)
-  const { worktree: _old, ...rest } = t
-  const next = Object.keys(w).length ? { ...rest, worktree: w as WorktreeSetup } : rest
-  await store.saveWorkflow(p.key, next) // checked there
-}
 
 // A member back on its workspace's workflow: its own file removed (logged).
 export async function resetMemberWorkflow(store: PmStore, key: unknown) {
@@ -148,19 +120,15 @@ export async function resetMemberWorkflow(store: PmStore, key: unknown) {
 
 // The user's save of the workflow: everything but the guards.
 export async function saveProjectWorkflow(store: PmStore, key: unknown, next: unknown) {
-  const { p, t } = await workflowOf(store, key)
-  if (!sameGuards(t, next as Template)) throw new HerdrError('refused', `Guards are saved in ${projectPlace(p.key, 'guards')}, not with the workflow`)
-  return { workflow: await store.saveWorkflow(p.key, next, { by: 'user' }) }
+  return { workflow: await store.saveWorkflow(key, next, { preserveGuards: true }) }
 }
 
 // The project's own guards (each task type's stay in its workflow). With
 // deps, the merges they now give the engine are tried again at once (retryFreedMerges).
 export async function saveProjectGuards(store: PmStore, key: unknown, guards: unknown, by: 'user' | 'Alfred', deps?: CoreAdminDeps) {
-  const { p, t } = await workflowOf(store, key)
-  const { guards: _old, ...rest } = t
-  const next = guards && typeof guards === 'object' && Object.keys(guards).length ? { ...rest, guards: guards as Guards } : rest
-  const workflow = await store.saveWorkflow(p.key, next, { by })
-  if (deps) void retryFreedMerges({ ...deps, store }, p, t, next).catch(() => {})
+  const own = guards && typeof guards === 'object' && Object.keys(guards).length ? guards as Guards : undefined
+  const { workflow, p, before, after } = await store.setWorkflowGuards(key, own, by)
+  if (deps) void retryFreedMerges({ ...deps, store }, p, before, after).catch(() => {})
   return { workflow }
 }
 

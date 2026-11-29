@@ -134,10 +134,9 @@ export async function cleanTask(deps: Deps, id: string) {
 
 async function clean(deps: Deps, id: string) {
   const { store } = deps
-  const task = await store.task(id)
+  const { task, p, t } = await store.taskWorkflow(id)
   const kind = task && cleanupOf(task)
   if (!task || !kind || task.cleanup?.done) return
-  const p = (await store.projects()).find(x => x.key === task.project)
   if (!p) return
   const runs = await store.runs()
   const run = runs.filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
@@ -160,7 +159,6 @@ async function clean(deps: Deps, id: string) {
   const refused = cleanupRefusal(task, runs, run.worktree, root)
   if (refused) return keep(refused)
   // Squash-merged, its commits are on no other branch: the commit its merge step proved merged covers them.
-  const t = await store.workflow(p.key)
   const merged = (t && mergedCommit(taskPlan(t, task, p), task.step)) || ''
   const probe = await exec(deps, on, WORKTREE_PROBE_SCRIPT, [repo, run.worktree, run.branch, merged])
   const facts = probe.code === 0 ? parseFacts(probe.out) : undefined

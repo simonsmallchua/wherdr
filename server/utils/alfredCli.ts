@@ -2,17 +2,19 @@
 // (never in its environment, never sent off this machine), and its commands.
 // A change is only described unless the call says --apply; Alfred applies it
 // after the user's yes. Nothing here removes data.
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { CHANGES, SETTING_TARGETS, SETTING_VALUES, alfredCommandList, dryRun, memoryLines, parseAlfredCommand, workflowEditRefusal, type AlfredPlan } from '../../shared/pm/alfredCli'
-import { GUARDED_PROGRAMS, MAIN, TOOL_GUARDED_PROGRAMS, defaultProjectProgram, templateDiff, type CoordinatorAgent } from '../../shared/pm/coordinator'
+import { GUARDED_PROGRAMS, MAIN, TOOL_GUARDED_PROGRAMS, defaultProjectProgram, templateDiff, type CoordinatorAgent, type Proposal } from '../../shared/pm/coordinator'
 import { validateTemplate, type Template } from '../../shared/pm/workflow'
 import { templateChanges } from '../../shared/pm/templateText'
+import { workflowRenameChanges } from '../../shared/pm/workflowNames'
 import { ALFRED } from '../../shared/pm/alfred'
 import { offeredAgents, readAgentOrder, readHiddenAgents } from '../../shared/agentList'
 import { allowedMachines, cleanProjectInput, cleanProjectUpdate, machinesOf } from '../../shared/pm/project'
 import { keyClash, projectOf as findProject, shownKey } from '../../shared/pm/projectKey'
 import { HerdrError } from './herdr'
-import { alfredTokenOk, appendCoordinatorMemory, coordinatorsView, noteTurn, startCoordinator, v2Projects, type CoordinatorUrls } from './pmCoordinator'
+import { alfredTokenOk, appendCoordinatorMemory, coordinatorsView, noteTurn, saveWorkflowProposal, startCoordinator, v2Projects, type CoordinatorUrls } from './pmCoordinator'
 import type { V2Candidate } from './v2Board'
 import type { CoreAdminDeps } from './coreCreate'
 import { resendFirst } from './coordinatorFirst'
@@ -294,13 +296,28 @@ async function alfredCommand(deps: Deps, argv: unknown, input: unknown, card?: s
       const errors = validateTemplate(next)
       if (errors.length) throw new HerdrError('bad_input', errors.map(e => `${e.path}: ${e.message}`).join('; '))
       // Saved where the coordinator's proposal waits: the user answers it in the same review.
-      const rec = await store.coordinator(p.key)
       const proposal = { template: next, diff: templateDiff(old, next), at: Date.now(), base: old!.version ?? 1, by: 'main', ...(turn?.said ? { said: turn.said, saidAt: turn.at } : {}) }
-      await store.saveCoordinator({ project: p.key, tokenHash: '', ...rec, proposal })
+      const replaced = await saveWorkflowProposal(store, p.key, proposal)
       return {
         proposed: true, changes: templateChanges(old, next), diff: proposal.diff,
-        ...(rec?.proposal ? { replaced: `the change proposed by ${rec.proposal.by === 'main' ? 'you' : 'the coordinator'} that waited` } : {}),
+        ...(replaced ? { replaced: `the change proposed by ${replaced.by === 'main' ? 'you' : 'the coordinator'} that waited` } : {}),
         next: `The user accepts or refuses it in ${projectPlace(p.key, 'workflow', true)}; wherdr alfred project ${p.key} shows whether it still waits`,
+      }
+    }
+    case 'project workflow rename': {
+      if (card) throw new HerdrError('refused', 'Task type renames can only be answered in the Workflow review')
+      if (input !== undefined && input !== '') throw new HerdrError('bad_input', 'Give only old=new task type mappings, no workflow JSON or other input')
+      await needPm()
+      const p = projectOf(cmd.key), turn = await alfredTurn()
+      if (turn?.kind !== 'user') throw new HerdrError('refused', 'project workflow rename is only for a turn that comes from the user, never a wake')
+      const { base, baseRef: renameBase, before, template, renames } = await store.previewWorkflowTypeRename(p.key, Object.fromEntries(cmd.renames.map(({ from, to }) => [from, to])))
+      const id = randomUUID(), changes = workflowRenameChanges(p.key, template, renames), diff = templateDiff(before, template)
+      const proposal: Proposal = { id, renames, template, base, renameBase, changes, diff, at: Date.now(), by: 'main', ...(turn.said ? { said: turn.said, saidAt: turn.at } : {}) }
+      const replaced = await saveWorkflowProposal(store, p.key, proposal)
+      return {
+        proposed: true, id, renames, changes, diff,
+        ...(replaced ? { replaced: 'the earlier task type rename that waited' } : {}),
+        next: `The user accepts or refuses these names in ${projectPlace(p.key, 'workflow', true)}.`,
       }
     }
     case 'tell': {

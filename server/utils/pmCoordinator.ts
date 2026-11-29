@@ -5,6 +5,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { projectPlace } from '../../shared/pm/places'
 import { notesStore, runNotes, type NotesStore } from './notesStore'
 import { FIRST_REPLY, MAIN, canResume, canRunCoordinator, coordinatorBy, commandList, coordinatorArgs, updateNotice, isCoordinatorProgram, promptAsArg, mainRoleFiles, OWN_ROLE_FILES, parseCommand, roleFiles, ROOT_RULE_FILES, isPlainFolder, citedSpecChange, specChangeRefusal, specChangedText, specDiff, tellTarget, stepBackRefusal, stepDoneEvent, templateDiff, templateEditRefusal, type CoordinatorAgent, type CoordinatorProgram, type CoordinatorView, type Proposal, type ProposalAnswer, type ProposalOutcome, type Turn, type NotedTurn, PROPOSAL_ANSWERS, workspaceView } from '../../shared/pm/coordinator'
@@ -203,6 +204,16 @@ export async function runCommand(deps: Deps, token: unknown, body: CliBody) {
 export const inScope = (projects: Project[], scope: string, project: string) =>
   project === scope || membersOf(scope, projects).some(m => m.key === project)
 
+// The selection identifies the project; the task used for pacing and
+// placement must be read after taking the lease, not before a possible rename.
+function withTaskStartPlan<T>(store: PmStore, { id, project }: Pick<Task, 'id' | 'project'>, start: (task: Task) => Promise<T>) {
+  return store.withWorkflowPlan(project, async () => {
+    const task = await store.task(id)
+    if (!task) throw new HerdrError('not_found', 'Unknown task')
+    return start(task)
+  })
+}
+
 async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: string, by?: string, what?: string } = {}) {
   const { store } = deps
   const scope = await scopeOf(store, token)
@@ -228,17 +239,18 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
   }
   if (named && projects.some(x => x.key === named)) reach(named)
   else if (!main && named && named !== scope) throw new HerdrError('refused', `Your token acts on project ${scope} only`)
+  const taskContext = 'task' in cmd ? await store.taskWorkflow(cmd.task) : undefined
   const taskOf = async (id: string) => {
-    const task = await store.task(id)
+    const task = 'task' in cmd && id === cmd.task ? taskContext?.task : await store.task(id)
     if (!task) throw new HerdrError('not_found', 'Unknown task')
     reach(task.project)
     return task
   }
   // The command's project: its task's, the one named, or the token's.
   const key = 'task' in cmd ? (await taskOf(cmd.task)).project : named ?? (main ? '' : scope)
-  const p = projects.find(x => x.key === key)
+  const p = taskContext ? taskContext.p : projects.find(x => x.key === key)
   if (key && !p) throw new HerdrError('not_found', 'Unknown project')
-  const t = p ? await store.workflow(p.key) : null
+  const t = taskContext ? taskContext.t : p ? await store.workflow(p.key) : null
   const rec = await store.coordinator(scope)
   // A turn the server saw start over an hour ago is not trusted any more.
   const turn: Turn = rec?.turn && Date.now() - rec.turn.at < TURN_MS ? rec.turn.kind : 'none'
@@ -281,7 +293,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       const why = addRefusal(pilot, turn !== 'user')
       if (why) throw new HerdrError('refused', why)
       const wake = turn !== 'user'
-      const split = await splitFeature(deps, p, await taskOf(cmd.task), body.input, { by, origin: wake ? 'coordinator' : 'user', ...(cmd.from ? { from: cmd.from } : {}) }, async (t) => {
+      const split = await splitFeature(deps, p, await taskOf(cmd.task), body.input, { by, origin: wake ? 'coordinator' : 'user', ...(cmd.from ? { from: cmd.from } : {}) }, selected => withTaskStartPlan(store, selected, async (t) => {
         const project = wake ? await store.project(t.project) : undefined
         const pace = project ? await paceOf(store, project, t) : undefined
         const refused = wake ? coordinatorStartRefusal(pilot, t, await mineOf(), await store.runs(), Date.now(), true, { pace: pace?.verdict, holds: await slotsOf(store, held) }) : undefined
@@ -294,7 +306,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
         const { on } = goesTo(placed)
         if (on !== undefined) forgetMemory(on)
         await store.logTask(await startTask(deps, t.id, { by, on }), by, 'started the task')
-      })
+      }))
       if (split.adopted) await writeRoleFiles(deps, pk).catch(() => {})
       return split
     }
@@ -314,13 +326,13 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
     case 'ui show': return showUi({ ...deps, clients: deps.clients ?? (() => []) }, { scope, turn, by: main ? ALFRED : `${shownKey(p ?? { key: scope })} coordinator`, ...(cmd.what === 'file' ? { what: cmd.what, path: cmd.path } : { what: cmd.what, task: await taskOf(cmd.task) }) })
     case 'ui open': return openUi({ ...deps, clients: deps.clients ?? (() => []) }, { scope, main, raw: cmd.link, turn, by: main ? ALFRED : `${scope} coordinator` })
     case 'notes': return runNotes(deps.notes ?? notesStore(), cmd.notes, body.input, main ? { by: ALFRED } : { by, project: needProject() }, deps.settingsFile, deps.machines())
-    case 'list': {
-      const ts = new Map(await Promise.all(projects.map(async x => [x.key, x ? await store.workflow(x.key) : null] as const)))
+    case 'list': return store.readWorkflowSnapshot(async (snapshot) => {
+      const ts = new Map(await Promise.all(projects.map(async x => [x.key, await snapshot.workflow(x.key)] as const)))
       // Archived tasks only with --archived, newest archived first.
-      const all = await store.tasks(), tasks = all.filter(x => (!key || x.project === key) && !!x.archived === !!cmd.archived)
+      const all = await snapshot.tasks(), tasks = all.filter(x => (!key || x.project === key) && !!x.archived === !!cmd.archived)
       // A feature's state is derived from its sub-tasks.
       return { tasks: (cmd.archived ? tasks.sort((a, b) => b.archived! - a.archived!) : boardOrder(tasks)).map(x => ({ ...summary(ts.get(x.project) ?? null, x, projects.find(y => y.key === x.project)), ...(x.kind === 'feature' ? { state: featureState(x, all) } : {}), ...(x.feature ? { feature: x.feature } : {}) })) }
-    }
+    })
     case 'show': { const task = await taskOf(cmd.task); return { task: { ...summary(t, task, p), weight: weightText(weightOf(t, task)), machine: machineOf(task, p, deps.machines()), description: task.description, log: task.log ?? [] }, plan: t ? planOf(t, task, p) : [] } }
     case 'docs': return readDocs(findDocsDir(), cmd.page)
     case 'plan': return { template: t && { id: t.id, version: t.version }, ...await runsOf(p), workingBranch: workingBranch(p), plans: Object.fromEntries(Object.keys(needPlan().taskTypes).map(type => [type, planSteps(t!, { type }, p?.base)])) }
@@ -345,7 +357,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       const changes = workflowChanges(t && ownWorkflow(t), next)
       const proposal = { template: next, diff: templateDiff(t, next), at: Date.now(), base: t?.version ?? 1, by: main ? 'main' : scope, changes, ...(rec?.turn?.said ? { said: rec.turn.said, saidAt: rec.turn.at } : {}) }
       // One still waiting is replaced: its card says so.
-      await store.saveCoordinator({ ...withAnswer(rec!, rec?.proposal && answerOf(rec.proposal, 'replaced', rec.proposal.by === 'main' ? ALFRED : coordinatorBy(scope))), proposal })
+      await saveWorkflowProposal(store, key, proposal)
       return { proposed: true, changes: templateChanges(t, next), diff: proposal.diff, next: 'Its card shows at the end of your reply, where the user accepts or refuses it: do not open the Workflow tab (ui open) for it. template show tells you what they chose' }
     }
     case 'task tag': {
@@ -517,16 +529,17 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       if (!said) throw new HerdrError('unreachable', `Nothing to read from the task's ${run.role}: its conversation and its terminal are out of reach`)
       return { task: p ? shownTaskId([p], task.id) : task.id, agent: run.role, running: run.state !== 'ended', ...(task.state === 'waiting' && task.waitKind ? { waits: task.waitKind } : {}), ...said }
     }
-    case 'task start': {
-      const task = await taskOf(cmd.task)
+    case 'task start': return withTaskStartPlan(store, await taskOf(cmd.task), async (task) => {
       if (task.kind === 'feature') throw new HerdrError('refused', `${task.id} is a feature: it runs no agent, start its sub-tasks`)
+      const p = await store.project(task.project)
+      if (!p) throw new HerdrError('not_found', 'Unknown project')
       // --on: a machine the project allows, for a task never started (a started one stays on its own).
-      const named = cmd.on === undefined ? undefined : machineNamed(p!, deps.machines(), cmd.on)
-      const placed = named && ('refused' in named ? named : taskMachine(task, p!, named.machine))
+      const named = cmd.on === undefined ? undefined : machineNamed(p, deps.machines(), cmd.on)
+      const placed = named && ('refused' in named ? named : taskMachine(task, p, named.machine))
       if (placed && 'refused' in placed) throw new HerdrError('refused', placed.refused)
       const mine = await mineOf()
       const wake = turn !== 'user', who = { who: 'coordinator' as const, wake }, now = Date.now()
-      const pace = pacedStart(task, wake ? 'wake' : 'user') ? await paceOf(store, p!, task, now) : undefined
+      const pace = pacedStart(task, wake ? 'wake' : 'user') ? await paceOf(store, p, task, now) : undefined
       const runs = await store.runs(), holds = await slotsOf(store, held)
       const why = (task.stopped ? resumeRefusal(task, 'continue', who, undefined) : undefined)
         ?? coordinatorStartRefusal(pilot, task, mine, runs, now, wake, { pace: pace?.verdict, holds })
@@ -549,7 +562,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       const started = await startTask(deps, task.id, { by, on, startOn: requested })
       if (started.sameFiles) return { task: started, held: `${sameFilesText(started.sameFiles)}: it starts by itself once that task no longer touches them` }
       return { task: await store.logTask(started, by, started.state === 'working' ? (!wake ? 'started the task' : await launched(store, started) ? AUTOPILOT_STARTED.wake : UNCONFIRMED) : `could not start the task: ${started.waiting ?? ''}`), ...said }
-    }
+    })
     case 'task edit': case 'task note': {
       if (cmd.name === 'task edit' && cmd.after !== undefined) {
         const task = await taskOf(cmd.task), ids = afterIds({ after: cmd.after }).map(a => storedTaskId(projects, a) ?? a)
@@ -589,18 +602,25 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       }
       const why = specChangeRefusal(turn)
       if (why) throw new HerdrError('refused', why)
-      const task = await taskOf(cmd.task), at = Date.now()
-      const next = cmd.name === 'task edit'
-        ? { ...task, title: cmd.title ?? task.title, description: cmd.description ?? task.description }
-        : { ...task, specNotes: [...(task.specNotes ?? []), { at, by, text: cmd.text }] }
-      const saved = cmd.name === 'task edit'
-        ? await store.logTask(next, by, `edited the spec (${cmd.reason}):\n${specDiff(task, next)}`)
-        : await store.logTask(next, by, `spec change: ${cmd.text.slice(0, 300)}`)
+      const { id } = await taskOf(cmd.task)
+      // Apply the spec on the task as it is now, including any dependency
+      // changes (and their audit entries) saved earlier in this command.
+      const saved = await store.updateTask(id, (task) => {
+        const at = Date.now()
+        const next = cmd.name === 'task edit'
+          ? { ...task, title: cmd.title ?? task.title, description: cmd.description ?? task.description }
+          : { ...task, specNotes: [...(task.specNotes ?? []), { at, by, text: cmd.text }] }
+        const text = cmd.name === 'task edit'
+          ? `edited the spec (${cmd.reason}):\n${specDiff(task, next)}`
+          : `spec change: ${cmd.text.slice(0, 300)}`
+        return { ...next, log: [...(task.log ?? []), { at, by, text: showIds(projects, text) }].slice(-200) }
+      })
+      if (!saved) throw new HerdrError('not_found', 'Unknown task')
       // Its running agents read it at once; the next ones get it in their instructions.
       const what = cmd.name === 'task note' ? cmd.text
         : [cmd.title !== undefined && `its title is now "${cmd.title}".`, cmd.description !== undefined && `its description is now:\n\n${cmd.description}`].filter(Boolean).join('\n')
       const told: string[] = []
-      for (const r of (await store.runs()).filter(r => r.task === task.id && r.state !== 'ended' && r.terminal)) {
+      for (const r of (await store.runs()).filter(r => r.task === id && r.state !== 'ended' && r.terminal)) {
         await deps.call('terminal.send', { terminal: r.terminal, text: showIds(projects, specChangedText(what)) }, 30000).then(() => told.push(r.role), () => {})
       }
       return { task: saved, told }
@@ -695,7 +715,7 @@ function editRefusal(t: Template | null, next: Template, turn: Turn, key?: strin
 // What became of a proposal; summary: its own changes (an older proposal,
 // without them, against the workflow as it is now).
 const answerOf = (p: Proposal, outcome: ProposalOutcome, by: string, t?: Template | null): ProposalAnswer =>
-  ({ outcome, at: Date.now(), by, proposedAt: p.at, summary: changeSummary(p.changes ?? workflowChanges(t ?? null, p.template)) })
+  ({ outcome, at: Date.now(), by, proposedAt: p.at, ...(p.id ? { proposalId: p.id } : {}), summary: changeSummary(p.changes ?? workflowChanges(t ?? null, p.template)) })
 const answersOf = (rec?: CoordinatorRecord | null) => rec?.answers ?? (rec?.answered ? [rec.answered] : [])
 // The record with one more answer, the oldest dropped past PROPOSAL_ANSWERS.
 function withAnswer<R extends CoordinatorRecord>(rec: R, a?: ProposalAnswer | false): R {
@@ -704,23 +724,63 @@ function withAnswer<R extends CoordinatorRecord>(rec: R, a?: ProposalAnswer | fa
   return { ...rest, answers: [...answersOf(rec), a].slice(-PROPOSAL_ANSWERS) } as R
 }
 
+// Install the proposal and mark the one actually displaced, not a snapshot
+// that may have been answered while the next proposal was being prepared.
+export async function saveWorkflowProposal(store: PmStore, key: string, proposal: Proposal) {
+  let replaced: Proposal | undefined
+  await store.updateCoordinator(key, (current) => {
+    replaced = current?.proposal
+    if (proposal.renames && replaced && !replaced.renames)
+      throw new HerdrError('refused', 'Another workflow proposal is waiting: answer it before proposing task type renames')
+    const record = current ?? { project: key, tokenHash: '' }
+    const answer = replaced && (proposal.by !== 'main' || proposal.renames || replaced.renames)
+      ? answerOf(replaced, 'replaced', replaced.by === 'main' ? ALFRED : coordinatorBy(key))
+      : undefined
+    return { ...withAnswer(record, answer), proposal }
+  })
+  return replaced
+}
+
 // The user's answer to the coordinator's template change. Accepted: saved,
 // written to the workflow's log (by the coordinator, with the user's sentence),
-// and the role files show the new plans at once.
-export async function answerProposal(deps: Deps, key: unknown, accept: unknown) {
+// and the coordinator's role files refreshed.
+export async function answerProposal(deps: Deps, key: unknown, accept: unknown, proposalId?: unknown) {
   const { store } = deps
   const rec = typeof key === 'string' ? await store.coordinator(key) : null
   if (!rec?.proposal) throw new HerdrError('not_found', 'No template change waits for you')
-  const { proposal, ...rest } = rec
+  const { proposal } = rec
+  const replaced = 'This workflow proposal no longer waits for you: review the current proposal'
+  if (proposalId !== proposal.id) throw new HerdrError('refused', replaced)
+  if (proposal.id !== undefined || proposal.renames !== undefined || proposal.renameBase !== undefined) {
+    if (typeof proposal.id !== 'string' || !proposal.id || !proposal.renames) throw new HerdrError('refused', 'Invalid workflow rename proposal')
+    if (typeof accept !== 'boolean') throw new HerdrError('bad_input', 'accept must be true or false')
+    if (!accept) {
+      await store.closeWorkflowRenameProposal(rec.project, proposal.id, 'refused')
+      return { accepted: false }
+    }
+    await store.renameWorkflowTypes(rec.project, proposal.renames, {
+      base: proposal.base, proposalId: proposal.id, by: coordinatorBy(proposal.by === 'main' ? MAIN : rec.project), said: proposal.said,
+    })
+    if (rec.terminal) await writeRoleFiles(deps, rec.project, { generatedOnly: true }).catch(() => {})
+    return { accepted: true }
+  }
   const p = (await store.projects()).find(x => x.key === rec.project)
   const t = p ? await store.workflow(p.key) : null
   // The proposer learns the answer in its conversation (cardOutcome.ts).
-  const done = async (outcome: ProposalOutcome) => {
-    const a = answerOf(proposal, outcome, 'user', t)
-    await store.saveCoordinator(withAnswer(rest, a))
+  const tell = async (a: ProposalAnswer) => {
+    const { outcome } = a
     const what = `Workflow change${a.summary?.length ? ` (${a.summary.join('; ')})` : ''}`
     const said = outcome === 'accepted' ? 'Applied' : outcome === 'refused' ? 'Cancelled' : 'Not applied'
     await tellCardOutcome(deps, proposal.by === 'main' ? MAIN : rec.project, `${said}: ${what}${said === 'Not applied' ? `: ${outcome}` : ''}`).catch(() => {})
+  }
+  const done = async (outcome: ProposalOutcome) => {
+    const a = answerOf(proposal, outcome, 'user', t)
+    await store.updateCoordinator(rec.project, (current) => {
+      if (!current || !isDeepStrictEqual(current.proposal, proposal)) throw new HerdrError('refused', replaced)
+      const { proposal: _proposal, ...rest } = current
+      return withAnswer(rest, a)
+    })
+    await tell(a)
   }
   if (accept !== true) { await done('refused'); return { accepted: false } }
   // Its diff was made against that version: saved over a newer one, it would
@@ -732,8 +792,11 @@ export async function answerProposal(deps: Deps, key: unknown, accept: unknown) 
   // The project's own workflow (a proposal made before workflows names the template it was copied from).
   const next = t ? { ...proposal.template, id: t.id } : proposal.template
   editRefusal(t, next, 'user', rec.project)
-  await store.saveWorkflow(rec.project, next, { by: coordinatorBy(proposal.by === 'main' ? MAIN : rec.project), said: proposal.said })
-  await done('accepted')
+  const a = answerOf(proposal, 'accepted', 'user', t)
+  await store.saveWorkflow(rec.project, next, {
+    by: coordinatorBy(proposal.by === 'main' ? MAIN : rec.project), said: proposal.said, proposal: { expected: proposal, answer: a },
+  })
+  await tell(a)
   await writeRoleFiles(deps, rec.project).catch(() => {})
   return { accepted: true }
 }
@@ -796,7 +859,7 @@ export async function coordinatorsView(store: PmStore): Promise<CoordinatorView[
     const c = await store.coordinator(p.key)
     const current = c?.proposal ? await store.workflow(p.key) : null
     const changes = c?.proposal ? c.proposal.changes ?? workflowChanges(current, c.proposal.template) : undefined
-    const moot = c?.proposal && p.key !== MAIN ? proposalMoot(c.proposal, current, await store.workflowLog(p.key), answersOf(c), p.key) : undefined
+    const moot = c?.proposal && !c.proposal.renames && p.key !== MAIN ? proposalMoot(c.proposal, current, await store.workflowLog(p.key), answersOf(c), p.key) : undefined
     const elsewhere = (c?.elsewhere ?? []).filter(e => now - e.at <= ELSEWHERE_MAX_AGE)
     const held = handledBy(p.key, projects), autopilot = c?.autopilot ?? DEFAULT_AUTOPILOT, mine = tasks.filter(t => held.some(x => x.key === t.project))
     const next = nextWakeAt(c?.autopilot, c?.ranAt, { ...(c?.atRan ? { at: c.atRan } : {}), ...c?.routineRan }, now)
@@ -817,7 +880,7 @@ export async function coordinatorsView(store: PmStore): Promise<CoordinatorView[
       project: p.key, name: p.name, ...('coordinatorName' in p && p.coordinatorName ? { coordinatorName: p.coordinatorName } : {}), ...('machine' in p ? { machines: allowedMachines(p) } : {}), ...(paused.length ? { paused } : {}), ...(busy.length ? { busy } : {}), ...('git' in p && p.git === false ? { git: false as const } : {}), ...(c?.agent ? { agent: agentOf(c.agent) ?? FALLBACK } : {}), ...('from' in p && p.from ? { template: p.from.template } : {}),
       ...(c?.ran ? { ran: agentOf(c.ran) ?? FALLBACK } : {}), ...(c?.terminal ? { terminal: c.terminal } : {}),
       ...(c?.undelivered && !c.undelivered.queued ? { undelivered: { why: c.undelivered.why, at: c.undelivered.at } } : {}),
-      ...(c?.proposal ? { proposal: { diff: c.proposal.diff, at: c.proposal.at, changes, template: c.proposal.template, by: c.proposal.by ?? (p.key === MAIN ? 'main' : p.key), ...(c.proposal.said ? { said: c.proposal.said } : {}), ...(c.proposal.saidAt ? { saidAt: c.proposal.saidAt } : {}) } } : {}),
+      ...(c?.proposal ? { proposal: { diff: c.proposal.diff, at: c.proposal.at, changes, template: c.proposal.template, by: c.proposal.by ?? (p.key === MAIN ? 'main' : p.key), ...(c.proposal.said ? { said: c.proposal.said } : {}), ...(c.proposal.saidAt ? { saidAt: c.proposal.saidAt } : {}), ...(c.proposal.renames ? { id: c.proposal.id, renames: c.proposal.renames } : {}) } } : {}),
       ...('label' in p && p.label ? { label: p.label } : {}), ...('color' in p && p.color ? { color: p.color } : {}),
       ...(answersOf(c).length ? { answers: answersOf(c) } : {}),
       ...(moot ? { proposalElsewhere: moot } : {}),
@@ -832,12 +895,14 @@ export async function coordinatorsView(store: PmStore): Promise<CoordinatorView[
 // ~/.wherdr/pm/coordinators/<KEY> (pmHome.ts) on the project's machine; never ~/.claude
 // or ~/.codex.
 // The main coordinator's: Alfred's home (writeAlfredHome).
-export async function writeRoleFiles(deps: Deps, key: string) {
+// generatedOnly: refresh an existing coordinator without changing project
+// visibility or creating its personal files.
+export async function writeRoleFiles(deps: Deps, key: string, { generatedOnly = false } = {}) {
   const { store } = deps
   if (key === MAIN) return { p: undefined, local: true, on: undefined, ...await writeAlfredHome(deps) }
   const projects = await store.projects()
   const found = projects.find(x => x.key === key)
-  const p = found && await ensureVisibility(deps, found)
+  const p = found && (generatedOnly ? found : await ensureVisibility(deps, found))
   if (!p) throw new HerdrError('not_found', 'Unknown project')
   const t = p ? await store.workflow(p.key) : null
   const { m, on } = machineOn(deps, p.machine)
@@ -855,8 +920,10 @@ export async function writeRoleFiles(deps: Deps, key: string) {
   } : {}
   for (const [file, text] of Object.entries(roleFiles(p, t, EXAMPLES, m.local ? docsDir() : undefined, k => { const x = projects.find(y => y.key === k); return x && shownKey(x) }, ws)))
     if ((await exec(deps, on, WRITE_SCRIPT, [`${folder}/${file}`], text)).code !== 0) throw new HerdrError('core', `Could not write ${file}`)
-  for (const [file, text] of Object.entries(OWN_ROLE_FILES))
-    if ((await exec(deps, on, CREATE_SCRIPT, [`${folder}/${file}`], text)).code !== 0) throw new HerdrError('core', `Could not create ${file}`)
+  if (!generatedOnly) {
+    for (const [file, text] of Object.entries(OWN_ROLE_FILES))
+      if ((await exec(deps, on, CREATE_SCRIPT, [`${folder}/${file}`], text)).code !== 0) throw new HerdrError('core', `Could not create ${file}`)
+  }
   await exec(deps, on, 'chmod 755 "$1"', [`${folder}/bin/wherdr`])
   return { p, local: !!m.local, on, folder, first: false, v2: false, none: false }
 }

@@ -24,8 +24,8 @@ import { prNow, requiredChecks } from '../../shared/pm/board'
 import { exec, runOn, startTask, type PmLaunchDeps, launched } from './pmLaunch'
 import { busyNext, busyQueue, coordinatorStartRefusal, AUTOPILOT_STARTED, UNCONFIRMED } from '../../shared/pm/autopilot'
 import { originOf, pacedStart, paceRefusal } from '../../shared/pm/pace'
-import { paceOf, pilotOf, placeFor, slotsOf } from './pmPlace'
-import { coordinatorKey } from '../../shared/pm/workspace'
+import { paceOf, pilotOf, placeFor } from './pmPlace'
+import { coordinatorKey, handledBy, isWorkspace } from '../../shared/pm/workspace'
 import { CHAIN_WAIT, chainState } from '../../shared/pm/advance'
 import { isResumeWait, resumeWait } from '../../shared/pm/recovery'
 import { loginExpired, resumeInterrupted, wakeIncidents } from './pmRecovery'
@@ -125,14 +125,22 @@ export async function startChained(deps: PmLaunchDeps, now = Date.now()) {
     const held = c && c !== 'go' && 'wait' in c ? c.wait : undefined
     // One before it is resumed by the engine after an incident: it waits quietly, still to do.
     const quiet = c && c !== 'go' && 'resumes' in c ? resumeWait(c.resumes) : undefined
-    if (t.state === 'todo' && held) await store.logTask({ ...t, state: 'waiting', waiting: held }, 'engine', held)
+    let patch: Partial<Task> | undefined, text: string | undefined
+    if (t.state === 'todo' && held) {
+      patch = { state: 'waiting', waiting: held }
+      text = held
     // Held by its chain, and the task before it goes on again: to do, the engine starts it once that one is done.
-    else if (t.state === 'waiting' && !held && t.waiting?.includes(CHAIN_WAIT)) await store.logTask({ ...t, state: 'todo', waiting: undefined, held: quiet }, 'engine', 'to do again: the tasks before it go on')
-    else if (t.state === 'todo' && quiet && t.held !== quiet) await store.logTask({ ...t, held: quiet }, 'engine', quiet)
-    else if (t.state === 'todo' && !quiet && isResumeWait(t.held)) await store.saveTask({ ...t, held: undefined })
+    } else if (t.state === 'waiting' && !held && t.waiting?.includes(CHAIN_WAIT)) {
+      patch = { state: 'todo', waiting: undefined, held: quiet }
+      text = 'to do again: the tasks before it go on'
+    } else if (t.state === 'todo' && quiet && t.held !== quiet) patch = { held: quiet }
+    else if (t.state === 'todo' && !quiet && isResumeWait(t.held)) patch = { held: undefined }
+    // This pass does not need the workflow; write onto the current row in case its type was renamed.
+    if (patch) await store.updateTask(t.id, x => x.after === t.after && !x.step?.started && x.state === t.state
+      && x.waiting === t.waiting && x.held === t.held ? { ...x, ...patch } : null, text ? { by: 'engine', text } : undefined)
   }
   const machines = new Set<string>() // one start per machine and tick: the next reading counts the new agent
-  for (const p of projects) await perProject(store, p.key, async () => {
+  for (const p of projects) await perProject(store, p.key, () => store.withWorkflowPlan(p.key, async () => {
     // A member's: its workspace's autopilot, whose limits count all its projects' tasks.
     // Runs read again: a member started above counts in its workspace's limits.
     const { ap, all, holds } = await pilotOf(store, projects, p.key), runs = await store.runs()
@@ -157,7 +165,7 @@ export async function startChained(deps: PmLaunchDeps, now = Date.now()) {
     if (!r) return
     if (!r.sameFiles) await store.logTask((await store.task(next.id))!, 'engine', r.state === 'working' ? `started: ${next.after} done` : `could not start after ${next.after}: ${r.waiting ?? r.held ?? ''}`)
     started.push(next.id)
-  })
+  }))
   return started
 }
 
@@ -169,9 +177,12 @@ export async function startChained(deps: PmLaunchDeps, now = Date.now()) {
 export async function startHeld(deps: PmLaunchDeps, now = Date.now()) {
   const { store } = deps
   const projects = await store.projects(), started: string[] = [], machines = new Set<string>()
-  for (const t of ((await store.tasks()).filter(x => x.held && x.state === 'todo' && !x.after && !x.sameFiles))) await perProject(store, t.project, async () => {
-    const p = projects.find(x => x.key === t.project), runs = await store.runs() // a start above counts in the limits
+  for (const pick of ((await store.tasks()).filter(x => x.held && x.state === 'todo' && !x.after && !x.sameFiles))) await perProject(store, pick.project, () => store.withWorkflowPlan(pick.project, async () => {
+    const t = await store.task(pick.id)
+    if (!t?.held || t.project !== pick.project || t.state !== 'todo' || t.after || t.sameFiles) return
+    const p = projects.find(x => x.key === t.project)
     if (!p) return
+    const runs = await store.runs() // a start above counts in the limits
     const pace = pacedStart(t, 'wake') ? await paceOf(store, p, t, now) : undefined
     // An already authorized start only waits for an eligible machine ('' is a machine key).
     const authorized = t.machineWait !== undefined
@@ -187,7 +198,7 @@ export async function startHeld(deps: PmLaunchDeps, now = Date.now()) {
     if (!r) return
     if (!r.sameFiles) await store.logTask((await store.task(t.id))!, 'engine', r.state === 'working' ? (authorized ? 'started: a machine is back' : t.autopilot && !(await launched(store, r)) ? UNCONFIRMED : AUTOPILOT_STARTED.room) : `could not start: ${r.waiting ?? r.held ?? ''}`)
     started.push(t.id)
-  })
+  }))
   return started
 }
 
@@ -324,25 +335,33 @@ async function handedWaits(deps: PmLaunchDeps, task: Task, why: string, now: num
 // A workspace's: one autopilot for it and its members, their tasks in board order.
 export async function startNext(deps: PmLaunchDeps, now = Date.now()) {
   const { store } = deps
-  const runs = await store.runs(), started: string[] = [], machines = new Set<string>(), projects = await store.projects()
+  const started: string[] = [], machines = new Set<string>(), projects = await store.projects()
+  const queue = busyQueue(await store.tasks())
   for (const p of projects.filter(x => coordinatorKey(x.key, projects) === x.key)) await perProject(store, p.key, async () => {
-    const { ap, all: mine, holds, held } = await pilotOf(store, projects, p.key)
-    const first = ap?.on ? busyQueue(mine)[0] : undefined
+    const scope = handledBy(p.key, projects)
+    const first = queue.find(t => scope.some(x => x.key === t.project && !isWorkspace(x)))
     if (!first) return
-    const pace = await paceOf(store, held.find(x => x.key === first.project)!, first, now)
-    const next = busyNext(ap, mine, runs, now, { pace: pace.verdict, holds })
-    if (!('task' in next)) return
-    const placed = await placeFor(deps, first, { waits: pace.waits })
-    if ('hold' in placed || machines.has(placed.machine)) return
-    machines.add(placed.machine)
-    forgetMemory(placed.machine)
-    const r = await startTask(deps, first.id, { on: placed.machine })
-      .catch((e: Error) => (startedElsewhere(e) ? null : { ...first, state: 'waiting' as const, waiting: e.message }))
-    if (!r || r.sameFiles) return
-    const label = deps.machines().find(m => m.key === placed.machine)?.label ?? placed.machine
-    const t = (await store.task(first.id))!
-    await store.logTask(r.state === 'working' ? { ...t, autopilot: true } : t, 'engine', r.state === 'working' ? (await launched(store, r) ? `${AUTOPILOT_STARTED.busy}room on ${label}` : UNCONFIRMED) : `the autopilot could not start it: ${r.waiting ?? r.held ?? ''}`)
-    started.push(first.id)
+    // The initial queue only picks a project to lease. Read the actual
+    // dispatch candidate and every occupied slot again under that lease.
+    await store.withWorkflowPlan(first.project, async () => {
+      const { ap, all: mine, holds, held } = await pilotOf(store, projects, p.key)
+      const task = ap?.on ? busyQueue(mine)[0] : undefined
+      if (!task || task.project !== first.project) return
+      const runs = await store.runs(), pace = await paceOf(store, held.find(x => x.key === task.project)!, task, now)
+      const next = busyNext(ap, mine, runs, now, { pace: pace.verdict, holds })
+      if (!('task' in next)) return
+      const placed = await placeFor(deps, task, { waits: pace.waits })
+      if ('hold' in placed || machines.has(placed.machine)) return
+      machines.add(placed.machine)
+      forgetMemory(placed.machine)
+      const r = await startTask(deps, task.id, { on: placed.machine })
+        .catch((e: Error) => (startedElsewhere(e) ? null : { ...task, state: 'waiting' as const, waiting: e.message }))
+      if (!r || r.sameFiles) return
+      const label = deps.machines().find(m => m.key === placed.machine)?.label ?? placed.machine
+      const t = (await store.task(task.id))!
+      await store.logTask(r.state === 'working' ? { ...t, autopilot: true } : t, 'engine', r.state === 'working' ? (await launched(store, r) ? `${AUTOPILOT_STARTED.busy}room on ${label}` : UNCONFIRMED) : `the autopilot could not start it: ${r.waiting ?? r.held ?? ''}`)
+      started.push(task.id)
+    })
   })
   return started
 }
@@ -398,12 +417,12 @@ export async function mechanicTick(deps: PmLaunchDeps, now = Date.now(), doing: 
   await stage('samplePeaks', () => samplePeaks(deps))
   await stage('watchAgents', () => watchAgents(deps, (task, why) => wakeCoordinators(deps, task, why, now), now))
   doing('the tasks\' moves')
-  const projects = await store.projects(), runs = await store.runs()
+  const runs = await store.runs()
   const made: { task: string, move: Move['kind'] }[] = []
   const seen: Seen[] = []
   for (const each of await store.tasks()) {
     // One task's error is logged on it, once, and never stops the others' pass.
-    const one = await followTask(deps, each, projects, runs, now).catch(async (e) => { await noteTaskError(store, each.id, e) })
+    const one = await followTask(deps, each.id, runs, now).catch(async (e) => { await noteTaskError(store, each.id, e) })
     if (one) seen.push(one)
   }
   await queueTick(deps, seen)
@@ -417,8 +436,11 @@ export async function mechanicTick(deps: PmLaunchDeps, now = Date.now(), doing: 
 }
 
 // One task's facts for this tick; undefined: nothing to move (why, if any, on its card).
-async function followTask(deps: PmLaunchDeps, task: Task, projects: Project[], runs: Run[], now: number): Promise<Seen | undefined> {
+async function followTask(deps: PmLaunchDeps, id: string, runs: Run[], now: number): Promise<Seen | undefined> {
   const { store } = deps
+  const { task: current, p, t } = await store.taskWorkflow(id)
+  if (!current) return
+  let task = current
   if (task.state === 'todo' || task.step?.done) {
     prSeen.delete(task.id)
     if (task.queue) { const { queue: _, queueOut: __, ...t } = task; await store.saveTask(t) }
@@ -427,12 +449,11 @@ async function followTask(deps: PmLaunchDeps, task: Task, projects: Project[], r
   // Its step action runs (outside the tick): followed once it ended, never from an older copy.
   // Parked on another task (park.ts): no move until it goes on.
   if (actionRunning(task.id) || task.parked) return
-  const p = projects.find(x => x.key === task.project)
-  const t = p ? await store.workflow(p.key) : null
   if (!p || !t) { await noteCannotFollow(store, task, 'its project or workflow is missing'); return }
   const run = runs.filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
   if (!run) { await noteCannotFollow(store, task, 'it has no worker run'); return }
   const plan = taskPlan(t, task, p)
+  const guards = taskGuards(t, task.type)
   // Before the machine is reached: work handed to a worker on a machine gone offline says so.
   task = await noteHandedWork(deps, task, plan, run, now)
   let on: string | undefined
@@ -440,7 +461,7 @@ async function followTask(deps: PmLaunchDeps, task: Task, projects: Project[], r
   const sh = actionShell(deps, on)
   task = await noteIdle(deps, task, plan, runs, now)
   task = await noteFixWork(deps, task, plan, run, now)
-  const facts: MechFacts = { task, plan, guards: taskGuards(t, task.type), branch: run.branch, agentBusy: false, now }
+  const facts: MechFacts = { task, plan, guards, branch: run.branch, agentBusy: false, now }
   if (task.state === 'waiting' && task.waitKind === 'auth') {
     facts.loggedIn = (await exec(deps, on, `${PATH_SETUP}\n${LOGIN_SCRIPT}`, [run.program]).catch(() => null))?.code === 0
   } else if (task.step && plan.slice(0, task.step.at).some(s => s.action?.kind === 'github.pr')) {

@@ -13,28 +13,45 @@ const props = defineProps<{ c: CoordinatorView, canGoto?: boolean }>()
 const emit = defineEmits<{ answered: [accepted: boolean], goto: [] }>()
 const open = defineModel<boolean>('open', { default: false })
 const { busy, error, answer } = useProposalAnswer(() => props.c.project, (accepted) => { open.value = false; emit('answered', accepted) })
-const lines = computed(() => diffLines(props.c.proposal?.diff ?? ''))
-// The diagram first; JSON when there is nothing else to show.
+// Keep the exact name-only proposal shown when the review opened. A polling
+// update can replace it; that must not turn this click into an answer to its successor.
+const pinned = shallowRef<CoordinatorView['proposal']>()
+const current = computed(() => pinned.value ? { ...props.c, proposal: pinned.value } : props.c)
+const lines = computed(() => diffLines(current.value.proposal?.diff ?? ''))
+// Ordinary edits open on the diagram; a rename opens on its mapping and references.
 const view = ref<'diagram' | 'readable' | 'json'>('diagram')
-const proposed = computed(() => props.c.proposal?.template)
+const proposed = computed(() => current.value.proposal?.template)
 // Nothing readable (a change the builder does not describe): the JSON diff only.
-const changes = computed(() => { const c = props.c.proposal?.changes; return c && (c.all.length || c.types.length) ? c : undefined })
-const VIEWS = computed(() => [...(changes.value && proposed.value ? ['diagram' as const] : []), ...(changes.value ? ['readable' as const] : []), 'json' as const])
-const headline = computed(() => changeHeadline(props.c.proposal?.changes ?? { all: [], types: [] }))
+const changes = computed(() => { const c = current.value.proposal?.changes; return c && (c.all.length || c.types.length) ? c : undefined })
+const VIEWS = computed(() => {
+  const diagram = changes.value && proposed.value ? ['diagram' as const] : []
+  const readable = changes.value ? ['readable' as const] : []
+  return current.value.proposal?.renames ? [...readable, ...diagram, 'json' as const] : [...diagram, ...readable, 'json' as const]
+})
+const headline = computed(() => changeHeadline(current.value.proposal?.changes ?? { all: [], types: [] }))
 // The task types it changes (a change to them all: every type).
 const types = computed(() => (changes.value?.types.length ? changes.value.types.map(x => x.type) : Object.keys(proposed.value?.taskTypes ?? {})))
 const type = ref('')
-watch(open, (o) => { if (o) { error.value = ''; view.value = VIEWS.value[0]!; type.value = types.value[0] ?? '' } }, { immediate: true })
+let captured = false
+watch([open, () => props.c.proposal], ([o, proposal]) => {
+  if (!o) { captured = false; pinned.value = undefined; return }
+  if (captured) return
+  captured = !!proposal
+  if (proposal?.renames) pinned.value = proposal
+  error.value = ''
+  view.value = VIEWS.value[0]!
+  type.value = types.value[0] ?? ''
+}, { immediate: true })
 const VIEW_LABEL = { diagram: 'Diagram', readable: 'List', json: 'JSON' }
 </script>
 
 <template>
   <AppSheet v-model:open="open" :title="tl('Workflow change proposed')" tall wide top hide-close>
     <div class="review" data-testid="proposal-review">
-      <template v-if="c.proposal">
+      <template v-if="current.proposal">
         <p v-if="headline" class="review-headline" data-testid="proposal-headline">{{ headline }}</p>
-        <ProposalOrigin :c="c" :can-goto="canGoto" @goto="emit('goto')" />
-        <span class="mono-label muted">{{ tl('Proposed') }} · {{ fmtDateTime(c.proposal.at) }}</span>
+        <ProposalOrigin :c="current" :can-goto="canGoto" @goto="emit('goto')" />
+        <span class="mono-label muted">{{ tl('Proposed') }} · {{ fmtDateTime(current.proposal.at) }}</span>
         <div v-if="VIEWS.length > 1" class="segmented review-tabs" role="tablist" :style="{ '--segment-count': VIEWS.length }">
           <button v-for="k in VIEWS" :key="k" type="button" role="tab" :class="{ on: view === k }" :aria-selected="view === k" :data-testid="`proposal-view-${k}`" @click="view = k">
             <span>{{ tl(VIEW_LABEL[k]) }}</span>
@@ -50,8 +67,8 @@ const VIEW_LABEL = { diagram: 'Diagram', readable: 'List', json: 'JSON' }
         <pre v-else class="review-diff" data-testid="proposal-diff"><span v-for="(d, i) in lines" :key="i" :class="d.k">{{ d.l }}
 </span></pre>
         <div class="review-actions">
-          <UButton color="neutral" variant="outline" size="xl" :loading="busy === 'refuse'" :disabled="busy !== ''" data-testid="proposal-refuse" @click="answer(false)">{{ tl('Refuse') }}</UButton>
-          <UButton color="primary" size="xl" :loading="busy === 'accept'" :disabled="busy !== ''" data-testid="proposal-accept" @click="answer(true)">{{ tl('Accept') }}</UButton>
+          <UButton color="neutral" variant="outline" size="xl" :loading="busy === 'refuse'" :disabled="busy !== ''" data-testid="proposal-refuse" @click="answer(false, pinned?.id)">{{ tl('Refuse') }}</UButton>
+          <UButton color="primary" variant="solid" size="xl" :loading="busy === 'accept'" :disabled="busy !== ''" data-testid="proposal-accept" @click="answer(true, pinned?.id)">{{ tl('Accept') }}</UButton>
         </div>
       </template>
       <p v-else-if="!error" class="muted settings-hint">{{ tl('This proposal was answered.') }}</p>

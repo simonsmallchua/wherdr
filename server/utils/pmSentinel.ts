@@ -65,12 +65,11 @@ export async function sentinelTick(deps: PmLaunchDeps, now = Date.now(), opts: S
     if (fresh?.step?.acting) await store.logTask({ ...fresh, step: { ...fresh.step, acting: undefined } }, 'engine', `cleared its running mark (running its action again failed: ${e.message})`)
   }
   const act = opts.act ?? (async (id: string) => { startAction(deps, id, e => clear(id, e)) })
-  const projects = await store.projects(), fired: string[] = []
-  for (const task of await store.tasks()) {
+  const fired: string[] = []
+  for (const { id } of await store.tasks()) {
     try {
-      const p = projects.find(x => x.key === task.project)
-      const t = p ? await store.workflow(p.key).catch(() => null) : null
-      if (!p || !t) continue
+      const { task, p, t } = await store.taskWorkflow(id)
+      if (!task || !p || !t) continue
       const plan = taskPlan(t, task, p)
       const key = sentinelDue(task, plan, now, ms)
       if (!key || actionRunning(task.id) || await agentWorking(deps, task)) continue
@@ -103,7 +102,7 @@ export async function sentinelTick(deps: PmLaunchDeps, now = Date.now(), opts: S
       const said = state.woke ? '' : woken.length ? ` Woke ${woken.join(' and ')}.` : ' No coordinator to wake.'
       const fresh = (await store.task(task.id))!
       await store.logTask({ ...fresh, sentinel: { ...state, woke: true } }, 'engine', `${SENTINEL_LOG} ${mins} min: ${sees}. It ${tried}; it looks again in ${again} min.${said}`)
-    } catch (e) { await noteTaskError(store, task.id, e) }
+    } catch (e) { await noteTaskError(store, id, e) }
   }
   return fired
 }

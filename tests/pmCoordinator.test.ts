@@ -6,7 +6,8 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Quotas } from '../shared/types'
 import { createPmStore } from '../server/utils/pmStore'
-import { alfredView, answerOwnTrust, answerProposal, coordinatorsView, issueToken, noteTurn, ompPathPrefix, runCommand, setCoordinatorAgent, startCoordinator, takeUpdateNotice, userMessageTo } from '../server/utils/pmCoordinator'
+import { ALFRED_TOKEN_FILE, alfredView, answerOwnTrust, answerProposal, coordinatorsView, issueAlfredToken, issueToken, noteTurn, ompPathPrefix, runCommand, setCoordinatorAgent, startCoordinator, takeUpdateNotice, userMessageTo } from '../server/utils/pmCoordinator'
+import { runAlfredCommand } from '../server/utils/alfredCli'
 import { REMOTE_SCRIPT } from '../server/utils/pmVisibility'
 import { inTurn } from '../server/utils/terminalTurns'
 import { CREATE_SCRIPT, launched } from '../server/utils/pmLaunch'
@@ -42,12 +43,27 @@ company.taskTypes.feature!.steps.splice(-2, 1, { id: 'deploy', column: 'Deploy',
 const quotas = vi.hoisted(() => ({ q: null as Quotas | null }))
 vi.mock('../server/utils/quotas', async orig => ({ ...(await orig<object>()), readQuotas: async () => quotas.q ?? { claude: null, codex: null } }))
 afterEach(() => { quotas.q = null; vi.unstubAllEnvs() })
+const limitClaude = () => {
+  const now = Date.now()
+  quotas.q = {
+    codex: null, accounts: [{ key: 'claude:ab12cd34', program: 'claude', machines: [''] }],
+    claude: { at: now, limited: { resetsAt: now + 3_600_000 }, five: { used: 100, resetsAt: now + 3_600_000, minutes: 300 }, week: { used: 20, resetsAt: now + 3 * 86_400_000, minutes: 10080 } },
+  }
+}
 
 let dir = '', store: ReturnType<typeof createPmStore>, token = ''
 const deps = () => ({ store, machines: () => [] }) as unknown as CoreAdminDeps & { store: typeof store }
 const cli = (argv: string[], input?: string, tk = token) => runCommand(deps(), tk, { argv, ...(input !== undefined ? { input } : {}) })
 const refused = (p: Promise<unknown>, message: RegExp | string) => expect(p).rejects.toThrow(message)
 const state = (at: number, more: Partial<StepState> = {}): StepState => ({ at, started: true, proofs: {}, rounds: {}, ...more })
+const stageTypeRename = async (d: Parameters<typeof runCommand>[0], project = 'CO', mapping = 'feature=delivery') => {
+  await issueAlfredToken(store, dir)
+  await noteTurn(store, MAIN, 'user', `Rename ${mapping}`)
+  const alfredToken = (await fs.readFile(path.join(dir, ALFRED_TOKEN_FILE), 'utf8')).trim()
+  return await runAlfredCommand({ ...d, check: async (_m, f) => f, urls: { local: 'http://127.0.0.1:7690' } }, alfredToken, {
+    argv: ['project', 'workflow', 'rename', project, mapping],
+  }) as { id: string }
+}
 
 beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-coord-'))
@@ -199,6 +215,30 @@ describe('workspaces (WHR-314)', () => {
     await store.saveTask({ ...qa, state: 'working' })
     const pa = await store.addTask({ project: 'PA', title: 'Pay', type: 'feature' })
     await refused(cli(['task', 'start', pa.id]), '1 tasks already work at once (limit 1)')
+  })
+
+  it('holds the member workflow plan while pacing a sub-task from a feature split', async () => {
+    await store.saveWorkflow('WS', { ...company, taskTypes: { ...company.taskTypes, prepare: company.taskTypes.feature! } })
+    const feature = await store.addTask({ project: 'WS', title: 'Feature', type: 'feature' })
+    const { id } = await stageTypeRename(deps(), 'WS', 'prepare=delivery')
+    await store.saveCoordinator({ ...(await store.coordinator('WS'))!, autopilot: { ...DEFAULT_AUTOPILOT, on: true }, turn: { kind: 'wake', at: Date.now() } })
+    limitClaude()
+    const split = store.splitFeature, workflow = store.workflow
+    vi.spyOn(store, 'splitFeature').mockImplementationOnce(async (...args) => {
+      const added = await split(...args)
+      vi.spyOn(store, 'workflow').mockImplementationOnce(async (key) => {
+        await refused(answerProposal(deps(), 'WS', true, id), 'PA is preparing a task or step')
+        return workflow(key)
+      })
+      return added
+    })
+    const plan = { order: 'One member', tasks: [{ repo: 'PA', title: 'First sub-task', type: 'prepare' }] }
+    expect(await cli(['feature', 'split', feature.id], JSON.stringify(plan))).toMatchObject({
+      started: [], notStarted: { 'PA-1': expect.stringContaining('Paced: the account hit its limit') },
+    })
+    expect(await store.runs()).toEqual([])
+    await expect(answerProposal(deps(), 'WS', true, id)).resolves.toEqual({ accepted: true })
+    expect(await store.task('PA-1')).toMatchObject({ type: 'delivery', state: 'todo' })
   })
 
   it('no coordinator for a member: none starts, none listed; its wakes go to the workspace\'s', async () => {
@@ -491,6 +531,20 @@ describe('template edit', () => {
     expect(answers[1]!.summary).toEqual(['+ type v2 (2 steps)'])
   })
 
+  it('a task type rename does not replace an unrelated proposal installed before its atomic write', async () => {
+    await noteTurn(store, 'CO', 'user', 'add instructions')
+    const update = store.updateCoordinator
+    let waiting: unknown
+    vi.spyOn(store, 'updateCoordinator').mockImplementationOnce(async (key, change) => {
+      await cli(['template', 'edit'], moreInstructions)
+      waiting = await store.coordinator('CO')
+      return update(key, change)
+    })
+    await refused(stageTypeRename(deps()), 'Another workflow proposal is waiting')
+    expect(waiting).toMatchObject({ proposal: { by: 'CO', template: { instructions: JSON.parse(moreInstructions).instructions } } })
+    expect(await store.coordinator('CO')).toEqual(waiting)
+  })
+
   it('works on a project with no workflow yet: its diff is against the default, and its guards come with it', async () => {
     const projects = JSON.parse(await fs.readFile(store.files.projects, 'utf8'))
     await fs.writeFile(store.files.projects, JSON.stringify({ ...projects, projects: [...projects.projects, { key: 'NW', name: 'New', machine: '', path: '/src/nw', addedAt: 1 }] }))
@@ -681,6 +735,7 @@ describe('role files', () => {
   // ended: its terminals end at once (a session that never comes up).
   const fakeCore = (local = true, ended = false, agyModel = { code: 0, stdout: '', stderr: '' }) => {
     const written: string[] = [], runs: Record<string, unknown>[] = [], modelChecks: Record<string, unknown>[] = [], scripts = new Map<string, string>()
+    const contents = new Map<string, string>()
     const call = async (method: string, params: Record<string, unknown>) => {
       const argv = params.argv as string[] | undefined
       if (method === 'machine.exec' && argv?.[2] === 'printf %s "$HOME"') return { code: 0, stdout: Buffer.from('/h').toString('base64') }
@@ -688,7 +743,13 @@ describe('role files', () => {
       if (method === 'machine.exec' && argv?.[2] === REMOTE_SCRIPT) return { code: 0, stdout: Buffer.from('git@github.com:o/co.git\n{"visibility":"PUBLIC"}').toString('base64') }
       if (method === 'machine.exec' && argv?.[2]?.includes('.omp/agent/sessions')) return { code: 0, stdout: Buffer.from(`/h/.omp/agent/sessions/x/${argv[4]!.split('/').pop()}.jsonl`).toString('base64') }
       if (method === 'machine.exec' && argv?.[2]?.includes('agy models')) return modelChecks.push(params), agyModel
-      if (method === 'machine.exec') return written.push(argv![4]!), scripts.set(argv![4]!, argv![2]!), { code: 0, stdout: '' }
+      if (method === 'machine.exec') {
+        const file = argv![4]!
+        written.push(file)
+        scripts.set(file, argv![2]!)
+        if (typeof params.input === 'string') contents.set(file, Buffer.from(params.input, 'base64').toString('utf8'))
+        return { code: 0, stdout: '' }
+      }
       // Up at once: no trust dialog to answer, the first message delivered.
       if (method === 'terminal.get') return ended ? { state: 'finished' } : { state: 'live', status: 'idle' }
       if (method === 'terminal.read') return { text: '> ' }
@@ -696,9 +757,29 @@ describe('role files', () => {
       return { address: `host/t${runs.length + 4}` }
     }
     const machines = () => [{ key: '', label: 'here', local, status: 'online' }]
-    return { written, runs, modelChecks, scripts, deps: { store, call, machines } as unknown as Parameters<typeof startCoordinator>[0] }
+    return { written, runs, modelChecks, scripts, contents, deps: { store, call, machines } as unknown as Parameters<typeof startCoordinator>[0] }
   }
   const urls = { local: 'http://127.0.0.1:7690', remote: 'https://host.tailnet.example' }
+
+  it('refreshes a running coordinator after a type rename without waking it or starting tasks', async () => {
+    const { written, runs, contents, deps } = fakeCore()
+    await store.saveCoordinator({ ...(await store.coordinator('CO'))!, terminal: 'host/t9' })
+    await store.saveCoordinator({ project: 'ST', tokenHash: '', terminal: 'host/t10' })
+    const project = await store.project('CO')
+    const task = await store.addTask({ project: 'CO', title: 'Keep in the queue', type: 'feature' })
+    const { id } = await stageTypeRename(deps)
+    expect(written).toEqual([])
+    await expect(answerProposal(deps, 'CO', true, id)).resolves.toEqual({ accepted: true })
+    const folder = '/h/.wherdr/pm/coordinators/CO/'
+    const instructions = contents.get(`${folder}AGENTS.md`)
+    expect(instructions).toContain('### delivery\n')
+    expect(instructions).not.toContain('### feature\n')
+    expect(written.every(file => file.startsWith(folder))).toBe(true)
+    expect(written).not.toContain(`${folder}memory.md`)
+    expect(await store.project('CO')).toEqual(project)
+    expect(await store.task(task.id)).toEqual({ ...task, type: 'delivery' })
+    expect([runs, await store.runs(), await store.wakes()]).toEqual([[], [], []])
+  })
 
   it('are written in the coordinator\'s own folder when it starts, with a new token and its wherdr script in its environment', async () => {
     const { written, runs, scripts, deps } = fakeCore()
@@ -1470,6 +1551,22 @@ describe('commands of lot 10', () => {
     await refused(cli(['autopilot', 'set', '--perDay', '50']), 'change only in wherdr')
   })
 
+  it('paces the current task type if a rename was accepted before a wake start could take its lease', async () => {
+    const task = await store.addTask({ project: 'CO', title: 'Wait for capacity', type: 'feature' })
+    const { id } = await stageTypeRename(deps())
+    await store.saveCoordinator({ ...(await store.coordinator('CO'))!, autopilot: { ...DEFAULT_AUTOPILOT, on: true }, turn: { kind: 'wake', at: Date.now() } })
+    limitClaude()
+    const taskWorkflow = store.taskWorkflow
+    vi.spyOn(store, 'taskWorkflow').mockImplementationOnce(async (key) => {
+      const selected = await taskWorkflow(key)
+      await answerProposal(deps(), 'CO', true, id)
+      return selected
+    })
+    await refused(cli(['task', 'start', task.id]), 'Paced: the account hit its limit')
+    expect(await store.task(task.id)).toEqual({ ...task, type: 'delivery' })
+    expect(await store.runs()).toEqual([])
+  })
+
   it('autopilot show gives the goal and what is left today', async () => {
     await store.saveCoordinator({ ...(await store.coordinator('CO'))!, autopilot: { on: true, goal: 'Ship', events: [], perDay: 4, atOnce: 2 } })
     await store.saveTask({ ...(await store.addTask({ project: 'CO', title: 'Fix', type: 'feature' })), state: 'working' })
@@ -1596,6 +1693,19 @@ describe('commands of lot 10', () => {
     expect(saved.waiting).toBeUndefined()
     expect(parkWaits(saved)).toEqual([first.id])
     await refused(cli(['task', 'edit', first.id, '--after', second.id, '--reason', 'Cycle']), /cycle/)
+  })
+
+  it('keeps the dependency and both audits when changing the title and --after together', async () => {
+    await noteTurn(store, 'CO', 'user', 'Rename and defer the second task')
+    const first = await store.addTask({ project: 'CO', title: 'First', type: 'feature' })
+    const second = await store.addTask({ project: 'CO', title: 'Second', type: 'feature' })
+    const result = await cli(['task', 'edit', second.id, '--after', first.id, '--title', 'Follow-up', '--reason', 'Wait for the first'])
+    const expected = { title: 'Follow-up', after: first.id, log: [
+      expect.objectContaining({ by: 'coordinator CO', text: `starts after ${first.id} (Wait for the first)` }),
+      expect.objectContaining({ by: 'coordinator CO', text: 'edited the spec (Wait for the first):\ntitle: "Second" → "Follow-up"' }),
+    ] }
+    expect(result).toMatchObject({ task: expected })
+    expect(await store.task(second.id)).toMatchObject(expected)
   })
 
   it('spec changes: task edit, task note and tell --spec reach the running agent and the reviewer\'s next prompt; never in a wake', async () => {

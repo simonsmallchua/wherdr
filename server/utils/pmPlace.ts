@@ -185,13 +185,17 @@ export async function machinesNow(deps: PmLaunchDeps, p: Project, now = Date.now
 // limits count: its own, or a member's workspace's, over all the projects it
 // handles (held), and which of their tasks hold a slot. A workspace's own
 // tasks (features, no agent) are never started, so left out.
-export async function pilotOf(store: PmStore, projects: Project[], key: string) {
+export function pilotOf(store: PmStore, projects: Project[], key: string) {
   const pk = coordinatorKey(key, projects), held = handledBy(pk, projects)
-  const all = (await store.tasks()).filter(t => held.some(x => x.key === t.project && !isWorkspace(x)))
-  return { ap: (await store.coordinator(pk))?.autopilot, all, held, holds: await slotsOf(store, held) }
+  // Task types and the workflows that give them slots must come from the
+  // same side of a rename, including for other members in this workspace.
+  return store.readWorkflowSnapshot(async read => {
+    const all = (await read.tasks()).filter(t => held.some(x => x.key === t.project && !isWorkspace(x)))
+    return { ap: (await read.coordinator(pk))?.autopilot, all, held, holds: await slotsOf(read, held) }
+  })
 }
 
-export async function slotsOf(store: PmStore, projects: Project[]): Promise<SlotOf> {
+export async function slotsOf(store: Pick<PmStore, 'workflow'>, projects: Project[]): Promise<SlotOf> {
   const tpl = new Map(await Promise.all(projects.map(async p => [p.key, { p, t: await store.workflow(p.key).catch(() => null) }] as const)))
   return (task) => {
     const x = tpl.get(task.project)

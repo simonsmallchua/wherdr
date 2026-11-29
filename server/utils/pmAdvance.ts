@@ -62,9 +62,7 @@ const FOLLOW_SCRIPT = `for k in wherdrstart wherdrtaken; do s=$(git -C "$1" conf
 type Ctx = { task: Task, p: Project, on: string | undefined, plan: PlannedStep[], t: NonNullable<Awaited<ReturnType<PmLaunchDeps['store']['template']>>> }
 
 async function context(deps: PmLaunchDeps, id: string): Promise<Ctx | null> {
-  const task = await deps.store.task(id)
-  const p = task && (await deps.store.projects()).find(x => x.key === task.project)
-  const t = p ? await deps.store.workflow(p.key) : null
+  const { task, p, t } = await deps.store.taskWorkflow(id)
   if (!task?.step?.started || !p || !t) return null
   // The worker's machine (its reviewer runs there too); no worker yet: the project's.
   const worker = latest(await deps.store.runs(), id, 'worker')
@@ -275,6 +273,7 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
 async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: string, live: Run | undefined | false, out?: string) {
   const { store } = deps
   const worker = latest(await store.runs(), task.id, 'worker')
+  const type = task.type // names can change while this already resolved plan runs
   const main = reviewerPlan(t, task), now = Date.now(), q = await readAccounts(deps)
   let handover = !!out
   const fallback = !!prefOf(t, task, 'reviewFallbackAgent'), policies = fallback ? await readPolicies() : {}
@@ -315,7 +314,7 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: strin
   const ws = await workspaceFiles(deps, task, p)
   task = ws.task
   // A new reviewer reads the commits its worker read; a running one keeps its own (its folders were allowed at its start).
-  const ctx = live ? { task, folders: live.context ?? [], lines: contextSection(live.context ?? []) } : await contextFolders(deps, task, p, t, worker.machine, worker.context)
+  const ctx = live ? { task, folders: live.context ?? [], lines: contextSection(live.context ?? []) } : await contextFolders(deps, task.type === type ? task : { ...task, type }, p, t, worker.machine, worker.context)
   task = ctx.task
   const files = runFiles(worker.instructions)
   if ((await exec(deps, on, `rm -f "$2" && ${WRITE_SCRIPT}`, [files.review, files.verdict], showIds([p], reviewFile(task, worker, text, files.verdict, isPublic(p), [...ws.lines, ...ctx.lines])))).code !== 0)

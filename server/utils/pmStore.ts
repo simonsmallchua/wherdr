@@ -8,20 +8,24 @@
 // automations/<KEY>.json (the project's automations and where its tasks stood at the last tick),
 // incidents.json (why agents were gone, newest last: shared/pm/incident.ts),
 // maps/<WS>.json (a workspace's map: shared/pm/workspaceMap.ts).
-// Atomic writes (temp file + rename), one at a time. Switched off, every
+// Atomic writes (temp file + rename), one at a time. Accepted type renames
+// additionally use a redo journal and a reader barrier. Switched off, every
 // write is refused except turning it back on.
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { UiCard } from '../../shared/uiActions'
 import { allowedMachines, cleanProjectInput, cloneOn, isBranch, isGitBranch, isPaused, machinesOf, preferredMachineOf, isTemplateId, KEY_RE, type PmOverview, type Project, type ProjectUpdate, type TemplateInfo } from '../../shared/pm/project'
 import { defaultColor, keyClash, projectOf, renamed, showIds, shownKey, storedTaskId } from '../../shared/pm/projectKey'
+import { projectPlace } from '../../shared/pm/places'
 import type { RepoVisibility } from '../../shared/pm/visibility'
-import { WEIGHTS, defaultWorkflow, isContextError, isWeight, readContext, startOverFrom, validateTemplate, type Template } from '../../shared/pm/workflow'
+import { WEIGHTS, checkSetup, defaultWorkflow, isContextError, isWeight, readContext, startOverFrom, validateTemplate, type Guards, type Template, type WorkflowError } from '../../shared/pm/workflow'
 import { checkTaskContext } from '../../shared/pm/context'
 import { templateChanges, type LogEntry } from '../../shared/pm/templateText'
 import { publicTask, taskPlan, type Run, type Task, type TaskLogEntry } from '../../shared/pm/run'
 import { replan } from '../../shared/pm/steps'
+import { renameWorkflowTypes as renamedWorkflow } from '../../shared/pm/workflowNames'
 import { afterIds } from '../../shared/pm/advance'
 import { parseFiles } from '../../shared/pm/files'
 import type { Receipt } from '../../shared/pm/actions'
@@ -30,7 +34,7 @@ import { withMark } from '../../shared/pm/times'
 import { HerdrError } from './herdr'
 import type { FolderOptions } from '../../shared/pm/newProject'
 import type { Elsewhere } from '../../shared/pm/elsewhere'
-import { MAIN, type CoordinatorAgent, type NotedTurn, type Proposal, type ProposalAnswer } from '../../shared/pm/coordinator'
+import { MAIN, sameGuards, type CoordinatorAgent, type NotedTurn, type Proposal, type ProposalAnswer } from '../../shared/pm/coordinator'
 import type { Incident } from '../../shared/pm/incident'
 import { NEW_AUTOPILOT, type Autopilot, type DayCount, type LastWake, type TaskStatus } from '../../shared/pm/autopilot'
 import { readQueue, sinceYesterday, type Wake, type WakeSkip } from '../../shared/pm/wakes'
@@ -40,10 +44,12 @@ import { EXAMPLES } from '../../shared/pm/examples'
 import { afterRefusal, subTasks } from '../../shared/pm/feature'
 import { parseRefs } from '../../shared/pm/planRefs'
 import { eventOf, stateChanges, type TaskStateName } from '../../shared/pm/onState'
-import { SHARED_FIELDS, backToWorkspace, effectiveProject, followShared, isSharedField, cleanWorkspaceFields, effectiveProjects, liftShared, needsSink, sinkShared, isWorkspace, memberOverrides, ownWorkflow, workflowOverrides, effectiveWorkflow, sharedSetup, workspaceErrors, workspaceOf, workspaceTaskError, removeRefusal } from '../../shared/pm/workspace'
+import { FEATURE, SHARED_FIELDS, backToWorkspace, effectiveProject, followShared, isSharedField, cleanWorkspaceFields, effectiveProjects, liftShared, needsSink, sinkShared, isWorkspace, memberOverrides, ownWorkflow, workflowOverrides, effectiveWorkflow, sharedSetup, workspaceErrors, workspaceOf, workspaceTaskError, removeRefusal } from '../../shared/pm/workspace'
 import type { MapFile } from '../../shared/pm/workspaceMap'
 import { DATA_DIR } from './env'
 import { writeFileAtomic, writeJsonAtomic } from './atomicWrite'
+import { createWorkflowRenameTransaction } from './pmWorkflowRenameTransaction'
+import { automationTypeReferences, keepRenameProposalState, readRenameBase, recordWorkflowAnswer, renameProposalAnswer, workflowRenameWrites, type WorkflowRenameLog } from './pmWorkflowRenameReferences'
 
 // A project coordinator: the sha256 of its token, its terminal (herdr-core
 // address), where its current turn comes from (said: the user's message), the
@@ -141,11 +147,19 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     coordinators: path.join(dir, 'coordinators'), wakes: path.join(dir, 'wakes.jsonl'), automations: path.join(dir, 'automations'),
     incidents: path.join(dir, 'incidents.json'), maps: path.join(dir, 'maps'),
   }
+  const renameTransaction = createWorkflowRenameTransaction(dir)
+  const read = renameTransaction.read
+  // A staged launch can use a plan again after separate writes (worktree
+  // setup, instructions, finally the start). Don't rename out from under it.
+  const activePlans = new Map<string, number>()
   let queue: Promise<unknown> = Promise.resolve()
   // Told each task's state changes once saved (pmOnState.ts runs the project's command).
   let onStates: ((t: Task, states: TaskStateName[]) => void) | undefined
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
-    const run = queue.then(fn)
+    const run = queue.then(async () => {
+      await renameTransaction.recover()
+      return fn()
+    })
     queue = run.catch(() => {})
     return run
   }
@@ -190,8 +204,13 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   }
   const workflowFile = (key: string) => path.join(files.workflows, `${key}.json`)
   const workflowLogFile = (key: string) => path.join(files.workflowLog, `${key}.json`)
+  const coordinatorFile = (key: string) => path.join(files.coordinators, `${key}.json`)
+  const readCoordinator = (key: string) => readJson<CoordinatorRecord>(coordinatorFile(key))
   const readLog = async (file: string) => (await readJson<{ entries?: LogEntry[] }>(file))?.entries ?? []
-  const appendLog = async (file: string, line: LogEntry) => writeJson(file, { v: 1, entries: [...await readLog(file), line].slice(-200) })
+  const appendLog = async (file: string, line: LogEntry) => {
+    const before = await readJson<WorkflowRenameLog>(file)
+    await writeJson(file, { ...before, v: 1, entries: [...(before?.entries ?? []), line].slice(-200) })
+  }
   // Saves a versioned template (library or workflow): each save that changes
   // something is a new version and a line of its log. keep: the version stays
   // (a copy into a project that had no workflow yet).
@@ -269,13 +288,32 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     if (!await enabled()) throw new HerdrError('pm_off', 'Projects are switched off')
     return fn()
   })
+  // A genuinely new current type can reuse a spelling. A stale input may not
+  // restore an absent type knowingly retired by an owner-approved rename.
+  async function checkRetiredTypes(key: string, types: Iterable<string>, list?: Project[], loaded?: { old: Template | null, current: Template }) {
+    const p = (list ??= await projects()).find(x => x.key === key)
+    if (!p) return
+    const ws = workspaceOf(p, list)
+    const own = ws ? (loaded ? loaded.old : await readJson<Template>(workflowFile(key))) : null
+    const owner = own ? key : ws?.key ?? key
+    const retired = (await readJson<WorkflowRenameLog>(workflowLogFile(owner)))?.retiredTypes
+    if (!retired?.length) return
+    const requested = [...types].filter(type => retired.includes(type))
+    if (!requested.length) return
+    const current = loaded?.current ?? own ?? await readJson<Template>(workflowFile(owner))
+    const stale = requested.find(type => !Object.hasOwn(current?.taskTypes ?? {}, type))
+    if (stale) throw new HerdrError('refused', `Task type ${JSON.stringify(stale)} was renamed: select a current workflow task type`)
+  }
   // The task with the marks on disk (a caller's copy may be older) and a new one if its step or turn changed.
   // Its state changes since (onState.ts) are kept on it, and told once it is saved.
   const writeTask = async (t: Task) => {
     const disk = TASK_ID_RE.test(t.id) ? await readJson<Task>(path.join(files.tasks, `${t.id}.json`)) : null
+    if (!disk) await checkRetiredTypes(t.project, [t.type])
     // The events seen stay seen, even when a caller's copy is older.
     const ran = disk?.stateRan || t.stateRan ? { stateRan: { ...disk?.stateRan, ...t.stateRan } } : {}
-    const now = Date.now(), m = withMark({ ...t, ...ran }, disk?.marks ?? t.marks, now), states = stateChanges(disk, m)
+    // A task's type is immutable outside the rename transaction; normal
+    // writers holding its pre-rename copy still save their intended update.
+    const now = Date.now(), m = withMark({ ...t, ...ran, type: disk?.type ?? t.type }, disk?.marks ?? t.marks, now), states = stateChanges(disk, m)
     const out = states.length ? { ...m, stateRan: { ...m.stateRan, ...Object.fromEntries(states.map(x => [eventOf(x), now])) } } : m
     await writeJson(path.join(files.tasks, `${t.id}.json`), out)
     if (states.length && onStates) setImmediate(() => onStates!(out, states))
@@ -301,6 +339,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     if (!type) throw badInput([{ path: 'type', message: 'is required' }])
     const refused = workspaceTaskError(p, type)
     if (refused) throw badInput([{ path: 'type', message: refused }])
+    await checkRetiredTypes(p.key, [type], list)
     // A removed task's number is never given again.
     const known = [...await tasks(), ...pending]
     const ids = [...known.filter(t => t.project === p.key).map(t => t.id), ...(await projectLog(p.key)).flatMap(e => (e.task ? [e.task] : []))]
@@ -360,11 +399,119 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     return ex ? structuredClone(ex) as Template : knownTemplate(id)
   }
 
+  // The public reads and composite readers share the same raw implementations.
+  // Only raw methods are passed to a snapshot callback, so it never waits for
+  // a nested reader behind a commit that is waiting for the outer reader.
+  const readEffectiveProjects = async () => effectiveProjects(await projects())
+  async function readTask(id: unknown) {
+    const direct = typeof id === 'string' && TASK_ID_RE.test(id) ? await readJson<Task>(path.join(files.tasks, `${id}.json`)) : null
+    const stored = direct ? null : storedTaskId(await projects(), id)
+    return direct ?? (stored ? readJson<Task>(path.join(files.tasks, `${stored}.json`)) : null)
+  }
+  async function readWorkflowState(key: string, p: Project | undefined, ws: Project | undefined) {
+    const old = await readJson<Template>(workflowFile(key)), shared = ws ? await readJson<Template>(workflowFile(ws.key)) : null
+    // With no accepted workflow (its own or its workspace's), the tasks run on the coordinator's own
+    // agent: a member's is its workspace's.
+    const c = old || shared ? null : await readCoordinator(ws?.key ?? key)
+    return { old, shared, current: effectiveWorkflow(key, old, p, ws, shared, c?.ran ?? c?.agent) }
+  }
+  async function readWorkflow(key: string, list?: Project[]) {
+    if (!KEY_RE.test(key)) return null
+    list ??= await projects()
+    const p = list.find(x => x.key === key)
+    return (await readWorkflowState(key, p, p && workspaceOf(p, list))).current
+  }
+  interface WorkflowEdit {
+    list: Project[]
+    i: number
+    p: Project
+    ws: Project | undefined
+    old: Template | null
+    shared: Template | null
+    current: Template
+  }
+  // The read and save of a workflow edit both happen in the write queue.
+  async function workflowEdit(key: unknown): Promise<WorkflowEdit> {
+    const { list, i } = await findProject(key)
+    const p = list[i]!, ws = workspaceOf(p, list)
+    return { list, i, p, ws, ...await readWorkflowState(p.key, p, ws) }
+  }
+  function checkedWorkflow(raw: unknown): Template {
+    const t = raw && typeof raw === 'object' && !Array.isArray(raw) ? ownWorkflow(raw as Template) : raw
+    const errors = validateTemplate(t)
+    if (errors.length) throw badInput(errors)
+    return t as Template
+  }
+  async function writeWorkflow(edit: WorkflowEdit, next: Template, by: string, said = '') {
+    const { list, i, p, ws, old, shared } = edit
+    const key = p.key, id = key.toLowerCase()
+    const version = await saveVersioned(workflowFile(key), workflowLogFile(key), { ...next, id }, old, by, said)
+    await keepOverrides(i, p => workflowOverrides(p, ws, next, shared), list)
+    // Before the first one, the tasks followed the workspace's or the default workflow.
+    await replanTasks(key, old ?? (shared && { ...shared, id }) ?? defaultWorkflow(key), next)
+    // A workspace's: the tasks of its members without their own follow it too.
+    if (isWorkspace(p)) {
+      for (const m of list.filter(x => x.workspace === key)) {
+        if (!await readJson(workflowFile(m.key))) await replanTasks(m.key, { ...(old ?? defaultWorkflow(m.key)), id: m.key.toLowerCase() }, { ...next, id: m.key.toLowerCase() })
+      }
+    }
+    return { id, version }
+  }
+  const readAutomations = async (key: string): Promise<AutomationsFile> =>
+    ({ automations: [], ...(KEY_RE.test(key) ? await readJson<AutomationsFile>(path.join(files.automations, `${key}.json`)) : null) })
+  const readTaskWorkflow = async (id: unknown) => {
+    const task = await readTask(id)
+    if (!task) return { task, p: undefined, t: null }
+    const list = await projects(), p = list.find(p => p.key === task.project)
+    return { task, p: p && effectiveProject(p, workspaceOf(p, list)), t: p ? await readWorkflow(p.key, list) : null }
+  }
+  const snapshot = {
+    projects: readEffectiveProjects, tasks, task: readTask, workflow: (key: string) => readWorkflow(key), automations: readAutomations,
+    coordinator: readCoordinator,
+    savedWorkflow: (key: string) => KEY_RE.test(key) ? readJson<Template>(workflowFile(key)) : Promise.resolve(null),
+    workflowLog: (key: string) => KEY_RE.test(key) ? readLog(workflowLogFile(key)) : Promise.resolve([]),
+  }
+  function planLease(key: string) {
+    activePlans.set(key, (activePlans.get(key) ?? 0) + 1)
+    return () => {
+      const n = activePlans.get(key)!
+      if (n === 1) activePlans.delete(key)
+      else activePlans.set(key, n - 1)
+    }
+  }
+  const replacedProposal = () => new HerdrError('refused', 'This workflow proposal no longer waits or was replaced')
+  const outdatedProposal = () => new HerdrError('refused', 'The workflow changed since this proposal: ask the coordinator to propose again')
+  async function prepareRename(key: string, renames: unknown, expected?: { base: number, ref: string }) {
+    const { list, i } = await findProject(key), owner = list[i]!
+    const saved = await readRenameBase(workflowFile(owner.key))
+    if (!saved) {
+      if (expected) throw outdatedProposal()
+      throw new HerdrError('refused', 'Only a saved workflow can be renamed: propose the change on the project that owns it')
+    }
+    const { before, baseRef } = saved
+    const version = before.version ?? 1
+    if (expected && (expected.base !== version || expected.ref !== baseRef)) throw outdatedProposal()
+    if (!Number.isSafeInteger(version) || version < 0 || version === Number.MAX_SAFE_INTEGER) throw new HerdrError('refused', 'The saved workflow does not have a usable version')
+    const renamed = renamedWorkflow(before, renames)
+    if ('error' in renamed) throw new HerdrError('refused', renamed.error)
+    const affected = [effectiveProject(owner, workspaceOf(owner, list))]
+    if (isWorkspace(owner)) {
+      if (Object.hasOwn(renamed.renames, FEATURE) || Object.values(renamed.renames).includes(FEATURE)) {
+        throw new HerdrError('refused', `The workspace's reserved ${FEATURE} task type must keep its name`)
+      }
+      for (const member of list) {
+        if (member.workspace === owner.key && !await readJson<Template>(workflowFile(member.key))) affected.push(effectiveProject(member, owner))
+      }
+    }
+    const references = await workflowRenameWrites(files, affected, list, renamed.renames)
+    return { ...renamed, before, base: version, baseRef, owner, affected, references }
+  }
+
   return {
     files,
-    async overview(): Promise<PmOverview> {
-      return { enabled: await enabled(), projects: effectiveProjects(await projects()), templates: await templates(), tasks: (await tasks()).map(publicTask) }
-    },
+    overview: (): Promise<PmOverview> => read(async () => ({
+      enabled: await enabled(), projects: await readEffectiveProjects(), templates: await templates(), tasks: (await tasks()).map(publicTask),
+    })),
     setEnabled: (on: boolean) => serial(async () => writeJson(files.pm, { ...await pm(), v: 1, enabled: on })),
     // Marks the terminals this wherdr starts (wherdr.install), so that two
     // instances on one herdr-core never take each other's.
@@ -375,54 +522,106 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       await writeJson(files.pm, { v: 1, ...cur, install })
       return install
     }),
-    enabled,
-    tasks,
+    enabled: () => read(enabled),
+    tasks: () => read(tasks),
     // Each member with its workspace's settings in force (effectiveProject).
-    projects: async () => effectiveProjects(await projects()),
+    projects: () => read(readEffectiveProjects),
     // A task by its id, or by a key the project had or has now (WD-5 finds WHR-5).
-    task: async (id: unknown) => {
-      const direct = typeof id === 'string' && TASK_ID_RE.test(id) ? await readJson<Task>(path.join(files.tasks, `${id}.json`)) : null
-      const stored = direct ? null : storedTaskId(await projects(), id)
-      return direct ?? (stored ? readJson<Task>(path.join(files.tasks, `${stored}.json`)) : null)
+    task: (id: unknown) => read(() => readTask(id)),
+    taskWorkflow: (id: unknown) => read(() => readTaskWorkflow(id)),
+    // Batch planning (board, brief engine passes): collect keys and their
+    // task references under one reader lease with a single project read.
+    workflowTaskSnapshot: (skipInvalid = false) => read(async () => {
+      const list = await projects()
+      const [rows, pairs] = await Promise.all([tasks(), Promise.all(list.map(async p => [
+        p.key, await readWorkflow(p.key, list).catch((error) => { if (!skipInvalid) throw error; return null }),
+      ] as const))])
+      return { projects: effectiveProjects(list), tasks: rows, workflows: new Map(pairs) }
+    }),
+    readWorkflowSnapshot: <T>(fn: (store: typeof snapshot) => Promise<T>) => read(() => fn(snapshot)),
+    // Register before leaving the snapshot. A rename refuses rather than
+    // waiting on an active launch that may itself be waiting on a store write.
+    withWorkflowPlan: async <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+      const release = await read(async () => planLease(key))
+      try { return await fn() } finally { release() }
     },
     // A project by any of its keys (any case), or undefined.
-    project: async (key: unknown) => projectOf(effectiveProjects(await projects()), key),
+    project: (key: unknown) => read(async () => projectOf(await readEffectiveProjects(), key)),
     template: (id: string) => (isTemplateId(id) ? readJson<Template>(path.join(files.templates, `${id}.json`)) : Promise.resolve(null)),
     templateLog: async (id: string) => (isTemplateId(id) ? readLog(path.join(files.templateLog, `${id}.json`)) : []),
     // The project's own workflow (a Template), what its tasks follow: the
     // minimal default until the user accepts one. saved: the accepted one only (null: none yet).
     // A member without its own runs its workspace's (effectiveWorkflow).
-    workflow: async (key: string) => {
-      if (!KEY_RE.test(key)) return null
-      const list = await projects(), p = list.find(x => x.key === key), ws = p && workspaceOf(p, list)
-      const saved = await readJson<Template>(workflowFile(key)), shared = ws ? await readJson<Template>(workflowFile(ws.key)) : null
-      // With no accepted workflow (its own or its workspace's), the tasks run on the coordinator's own
-      // agent: a member's is its workspace's.
-      const c = saved || shared ? null : await readJson<CoordinatorRecord>(path.join(files.coordinators, `${ws?.key ?? key}.json`))
-      return effectiveWorkflow(key, saved, p, ws, shared, c?.ran ?? c?.agent)
-    },
-    savedWorkflow: (key: string) => (KEY_RE.test(key) ? readJson<Template>(workflowFile(key)) : Promise.resolve(null)),
-    workflowLog: (key: string) => (KEY_RE.test(key) ? readLog(workflowLogFile(key)) : Promise.resolve([])),
+    workflow: (key: string) => read(() => readWorkflow(key)),
+    savedWorkflow: (key: string) => read(() => snapshot.savedWorkflow(key)),
+    workflowLog: (key: string) => read(() => snapshot.workflowLog(key)),
+    // Preview and acceptance use the same checked name-only derivation. Only
+    // the owner answer may publish it, on the reviewed coordinator proposal.
+    previewWorkflowTypeRename: (key: string, renames: unknown) => read(async () => {
+      const next = await prepareRename(key, renames)
+      return { base: next.base, baseRef: next.baseRef, before: next.before, template: next.template, renames: next.renames }
+    }),
+    renameWorkflowTypes: (key: string, renames: Record<string, string>, { base, by, said = '', proposalId }: { base: number, by: string, said?: string, proposalId: string }) => write(async () => {
+      const record = KEY_RE.test(key) ? await readCoordinator(key) : null
+      const proposal = record?.proposal
+      if (!record || !proposalId || proposal?.id !== proposalId || !proposal.renames) throw replacedProposal()
+      if (!proposal.renameBase || proposal.base !== base || !isDeepStrictEqual(proposal.renames, renames)) throw outdatedProposal()
+      const next = await prepareRename(key, renames, { base, ref: proposal.renameBase })
+      if (next.owner.key !== record.project || JSON.stringify(proposal.template) !== JSON.stringify(next.template)) throw outdatedProposal()
+      const active = () => {
+        const busy = next.affected.find(p => activePlans.has(p.key))
+        if (busy) throw new HerdrError('busy', `${busy.key} is preparing a task or step: answer again when it finishes`)
+      }
+      const { owner } = next, version = base + 1, at = Date.now()
+      const logFile = workflowLogFile(owner.key), log = await readJson<WorkflowRenameLog>(logFile)
+      const line = { at, by, version, changes: Object.entries(next.renames).map(([from, to]) => `${from} → ${to}`), ...(said ? { said } : {}) }
+      const retiredTypes = [...new Set([...(log?.retiredTypes ?? []), ...Object.keys(next.renames)])]
+      await renameTransaction.commit([
+        { file: workflowFile(owner.key), data: { ...next.template, version } },
+        ...next.references,
+        { file: logFile, data: { ...log, v: 1, entries: [...(log?.entries ?? []), line].slice(-200), retiredTypes } },
+        { file: coordinatorFile(owner.key), data: recordWorkflowAnswer(record, renameProposalAnswer(proposal, 'accepted', at)) },
+      ], active)
+      return { id: next.template.id, version }
+    }),
+    closeWorkflowRenameProposal: (key: string, proposalId: string, outcome: 'refused' | 'outdated: the template changed since, propose again') => write(async () => {
+      const record = KEY_RE.test(key) ? await readCoordinator(key) : null
+      const proposal = record?.proposal
+      if (!record || !proposalId || proposal?.id !== proposalId || !proposal.renames) throw replacedProposal()
+      const answer = renameProposalAnswer(proposal, outcome, Date.now())
+      await writeJson(coordinatorFile(key), recordWorkflowAnswer(record, answer))
+      return answer
+    }),
     // by, said: as saveTemplate. Its id is always the project's (lowercased key).
     // A member's first one becomes its own: its tasks followed its workspace's.
-    saveWorkflow: (key: string, raw: unknown, { by = 'user', said = '' } = {}) => write(async () => {
-      const { list, i } = await findProject(key)
-      const t = raw && typeof raw === 'object' && !Array.isArray(raw) ? ownWorkflow(raw as Template) : raw
-      const errors = validateTemplate(t)
-      if (errors.length) throw badInput(errors)
-      const old = await readJson<Template>(workflowFile(key)), ws = workspaceOf(list[i]!, list)
-      const shared = ws ? await readJson<Template>(workflowFile(ws.key)) : null
-      const version = await saveVersioned(workflowFile(key), workflowLogFile(key), { ...(t as Template), id: key.toLowerCase() }, old, by, said)
-      await keepOverrides(i, p => workflowOverrides(p, ws, t as Template, shared), list)
-      // Before the first one, the tasks followed the workspace's or the default workflow.
-      await replanTasks(key, old ?? (shared && { ...shared, id: key.toLowerCase() }) ?? defaultWorkflow(key), t as Template)
-      // A workspace's: the tasks of its members without their own follow it too.
-      if (isWorkspace(list[i])) {
-        for (const m of list.filter(x => x.workspace === key)) {
-          if (!await readJson(workflowFile(m.key))) await replanTasks(m.key, { ...(old ?? defaultWorkflow(m.key)), id: m.key.toLowerCase() }, { ...(t as Template), id: m.key.toLowerCase() })
-        }
+    saveWorkflow: (key: unknown, raw: unknown, { by = 'user', said = '', preserveGuards = false, proposal }: { by?: string, said?: string, preserveGuards?: boolean, proposal?: { expected: Proposal, answer: ProposalAnswer } } = {}) => write(async () => {
+      const edit = await workflowEdit(key)
+      const { p, current, list } = edit, base = current.version ?? 1
+      const record = proposal ? await readCoordinator(p.key) : null
+      if (proposal) {
+        if (!record || proposal.expected.renames || !isDeepStrictEqual(record.proposal, proposal.expected)) throw replacedProposal()
+        if (base !== proposal.expected.base) throw outdatedProposal()
       }
-      return { id: key.toLowerCase(), version }
+      const next = checkedWorkflow(raw)
+      if (preserveGuards) {
+        if (next.version !== undefined && next.version !== base) throw new HerdrError('refused', 'The workflow changed since this edit: reload it and try again')
+        if (!sameGuards(current, next)) throw new HerdrError('refused', `Guards are saved in ${projectPlace(p.key, 'guards')}, not with the workflow`)
+      }
+      // An edit based on the current version may deliberately add a spelling
+      // back. A stale or unversioned full save may not resurrect it.
+      if (next.version !== base) await checkRetiredTypes(p.key, Object.keys(next.taskTypes), list, edit)
+      const result = await writeWorkflow(edit, next, by, said)
+      if (record && proposal) await writeJson(coordinatorFile(p.key), recordWorkflowAnswer(record, proposal.answer))
+      return result
+    }),
+    // Return the actual before and after so merge retries check the guard
+    // change that was saved, not one built on a separate workflow read.
+    setWorkflowGuards: (key: unknown, guards: Guards | undefined, by: string) => write(async () => {
+      const edit = await workflowEdit(key)
+      const { guards: _old, ...rest } = edit.current
+      const after = guards ? { ...rest, guards } : rest
+      const workflow = await writeWorkflow(edit, checkedWorkflow(after), by)
+      return { workflow, p: effectiveProject(edit.p, edit.ws), before: edit.current, after }
     }),
     runs,
     saveTask: (t: Task) => write(() => writeTask(t)),
@@ -471,10 +670,16 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       const entries = await projectLog(key)
       await writeJson(path.join(files.projectLog, `${key}.json`), { v: 1, entries: [...entries, { at: Date.now(), ...entry }].slice(-500) })
     }),
-    coordinator: (key: string) => readJson<CoordinatorRecord>(path.join(files.coordinators, `${key}.json`)),
-    coordinators: () => readAll<CoordinatorRecord>(files.coordinators),
+    coordinator: (key: string) => read(() => readCoordinator(key)),
+    coordinators: () => read(() => readAll<CoordinatorRecord>(files.coordinators)),
     // Alfred (the main coordinator) also runs with projects off: its record is saved then too.
-    saveCoordinator: (c: CoordinatorRecord) => (c.project === MAIN ? serial : write)(() => writeJson(path.join(files.coordinators, `${c.project}.json`), c)),
+    saveCoordinator: (c: CoordinatorRecord) => (c.project === MAIN ? serial : write)(async () =>
+      writeJson(coordinatorFile(c.project), keepRenameProposalState(c, await readCoordinator(c.project)))),
+    updateCoordinator: (key: string, update: (current: CoordinatorRecord | null) => CoordinatorRecord) => (key === MAIN ? serial : write)(async () => {
+      if (key !== MAIN && !KEY_RE.test(key)) throw new HerdrError('not_found', 'Unknown project')
+      const next = update(await readCoordinator(key))
+      await writeJson(coordinatorFile(key), next)
+    }),
     // keepMs: ended wakes as old as this (default a day; the file keeps two).
     wakes: async (keepMs?: number) => readQueue((await fs.readFile(files.wakes, 'utf8').catch(() => '')).split('\n'), Date.now(), keepMs),
     // Appends the changed wakes; the file is rewritten (atomically) once it holds many old lines.
@@ -523,13 +728,14 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       const old = (await readJson<{ incidents?: Incident[] }>(files.incidents))?.incidents ?? []
       await writeJson(files.incidents, { v: 1, incidents: old.map(i => (i.id === id && !i.resumed?.includes(key) ? { ...i, resumed: [...(i.resumed ?? []), key] } : i)) })
     }),
-    automations: async (key: string): Promise<AutomationsFile> =>
-      ({ automations: [], ...(TASK_ID_RE.test(`${key}-1`) ? await readJson<AutomationsFile>(path.join(files.automations, `${key}.json`)) : null) }),
+    automations: (key: string) => read(() => readAutomations(key)),
     // `change` gets the file as it is now, inside the write: no firing is lost to a concurrent save.
     changeAutomations: <T>(key: string, change: (f: AutomationsFile) => { file: AutomationsFile, out: T }) => write(async () => {
       if (!TASK_ID_RE.test(`${key}-1`)) throw new HerdrError('not_found', 'Unknown project')
       const file = path.join(files.automations, `${key}.json`)
-      const r = change({ automations: [], ...(await readJson<AutomationsFile>(file)) })
+      const before = await readAutomations(key), r = change(before)
+      const active = automationTypeReferences(before), added = [...automationTypeReferences(r.file)].filter(type => !active.has(type))
+      if (added.length) await checkRetiredTypes(key, added)
       await writeJson(file, { v: 1, ...r.file })
       return r.out
     }),
@@ -649,15 +855,28 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       return effectiveProject(list[i]!, ws)
     }),
 
-    // A member's own agents (prefs) or worktree setup, from its General tab,
-    // without a workflow of its own: kept on the member, never a workflow copy.
-    // The same as its workspace's (or none): back to the workspace's.
-    setMemberSetup: (key: unknown, setup: Pick<Project, 'prefs' | 'worktree'>) => write(async () => {
-      const { list, i } = await findProject(key)
-      const p = list[i]!, ws = workspaceOf(p, list)
-      const own = new Set(p.overrides ?? []), next = { ...p } as Project
-      // The workspace's value as its members get it: its shared field, else its workflow's.
-      const theirs = sharedSetup(ws, ws ? await readJson<Template>(workflowFile(ws.key)) : null)
+    // Agents and worktree setup go in the current workflow, or in project
+    // overrides for a member without its own workflow (never a workflow copy).
+    setWorkflowSetup: (key: unknown, setup: Pick<Project, 'prefs' | 'worktree'>) => write(async () => {
+      const edit = await workflowEdit(key)
+      const { list, i, p, ws, old, shared, current } = edit
+      if (!p.workspace || old) {
+        const next = { ...current }
+        for (const f of ['prefs', 'worktree'] as const) {
+          if (!(f in setup)) continue
+          const v = setup[f]
+          if (v && Object.keys(v).length) Object.assign(next, { [f]: v })
+          else delete next[f]
+        }
+        await writeWorkflow(edit, checkedWorkflow(next), 'user')
+        return list[i]!
+      }
+      const errors: WorkflowError[] = []
+      checkSetup(setup.worktree, errors)
+      if (errors.length) throw badInput(errors)
+      const own = new Set(p.overrides ?? []), next = { ...p }
+      // The same as its workspace's (or none): back to the workspace's.
+      const theirs = sharedSetup(ws, shared)
       for (const f of ['prefs', 'worktree'] as const) {
         if (!(f in setup)) continue
         const v = setup[f], same = v === undefined || !Object.keys(v).length || JSON.stringify(v) === JSON.stringify(theirs[f])
