@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { applySettingsPatch, type SettingsMap, type SettingsPatch } from '../shared/settings'
 import { createSettingsSync, type LocalStore } from '../app/utils/syncedSettings'
 
-// One fake server (its map), and devices each with their own localStorage.
+// One fake server (its map), with separate localStorage unless tabs share it.
 function fakeServer(initial: SettingsMap = {}) {
   const server = { map: { ...initial } as SettingsMap, posts: [] as { patch: SettingsPatch, migrate: boolean }[], down: false, devices: [] as ReturnType<typeof device>[] }
   const transport = {
@@ -17,8 +17,8 @@ function fakeServer(initial: SettingsMap = {}) {
       return { ...server.map }
     },
   }
-  function device(stored: Record<string, string> = {}) {
-    const data = new Map(Object.entries(stored))
+  function device(stored: Record<string, string> | Map<string, string> = {}) {
+    const data = stored instanceof Map ? stored : new Map(Object.entries(stored))
     const local: LocalStore = { get: k => data.get(k) ?? null, set: (k, v) => { data.set(k, v) }, remove: (k) => { data.delete(k) } }
     const sync = createSettingsSync({ local, transport, delay: 0 })
     const d = { data, sync }
@@ -85,6 +85,23 @@ describe('settings kept on the server', () => {
     expect(server.posts).toEqual([{ patch: { homeGrouping: 'state' }, migrate: false }])
   })
 
+  it('a tab follows the server even when another tab already updated its local copy', async () => {
+    const { server, device } = fakeServer({ homeGrouping: 'repo' })
+    const a = device()
+    await a.sync.load()
+    const b = device(a.data)
+    const seenOnB: (string | null)[] = []
+    b.sync.bind('homeGrouping', raw => seenOnB.push(raw))
+
+    a.sync.write('homeGrouping', 'state')
+    expect(b.data.get('homeGrouping')).toBe('state')
+    await a.sync.flush()
+
+    expect(seenOnB).toEqual(['state'])
+    expect(await b.sync.flush()).toBe(true)
+    expect(server.posts).toEqual([{ patch: { homeGrouping: 'state' }, migrate: false }])
+  })
+
   it('last write wins, setting by setting', async () => {
     const { server, device } = fakeServer({ theme: 'nord' })
     const a = device()
@@ -137,12 +154,23 @@ describe('settings kept on the server', () => {
     expect(a.sync.pendingKeys).toEqual([])
   })
 
-  it('a change not yet sent is not overwritten by an older server value', async () => {
-    const { device } = fakeServer({ theme: 'nord' })
+  it('a change not yet sent is not overwritten by server or storage updates', async () => {
+    const { server, device } = fakeServer({ theme: 'nord' })
     const a = device({ theme: 'nord' })
+    const applied: (string | null)[] = []
+    a.sync.bind('theme', raw => applied.push(raw))
     a.sync.write('theme', 'paper')
     a.sync.receive({ theme: 'mono' })
     expect(a.data.get('theme')).toBe('paper')
+
+    a.data.set('theme', 'mono')
+    a.sync.receiveStorage('theme')
+    expect(applied).toEqual([])
+    expect(a.sync.pendingKeys).toEqual(['theme'])
+
+    await a.sync.flush()
+    expect(a.data.get('theme')).toBe('paper')
+    expect(server.posts).toEqual([{ patch: { theme: 'paper' }, migrate: false }])
   })
 
   it('a key outside the synced list is never applied from the server', async () => {

@@ -500,8 +500,11 @@ export function claudeParser(home = '') {
         for (const part of content) {
           if (part.type === 'tool_result') {
             const t = tools.get(part.tool_use_id)
-            if (t) touch(t)
-            if (t && part.is_error) t.error = true
+            if (t) {
+              touch(t)
+              t.toolPending = false
+              if (part.is_error) t.error = true
+            }
             const n = Array.isArray(part.content) ? part.content.filter((p: Json) => p && p.type === 'image').length : 0
             if (t && n && ref) {
               t.images = n
@@ -534,7 +537,10 @@ export function claudeParser(home = '') {
             items.push(replyItem({ role: 'assistant', text: clip(reply), ts }, ref, block))
           } else if (part.type === 'tool_use') {
             const t: ChatItem = { role: 'tool', name: part.name, text: clip(toolSummary(part.name, part.input, home), 300), ts }
-            tools.set(part.id, t)
+            if (typeof part.id === 'string' && part.id) {
+              t.toolPending = true
+              tools.set(part.id, t)
+            }
             items.push(t)
           }
         }
@@ -844,7 +850,10 @@ export function parseOmp(lines: Lines, home = '', templates: readonly CommandTem
         } else if (part.type === 'toolCall') {
           const name = String(part.name || '').trim()
           const t: ChatItem = { role: 'tool', name: OMP_TOOLS[name] || name, text: clip(ompToolSummary(part.arguments, home), 300), ts, omp: ompToolCall(name, part.arguments, cwd, home) }
-          if (part.id) tools.set(part.id, { item: t, name, at: ts ? Date.parse(ts) || null : null })
+          if (typeof part.id === 'string' && part.id) {
+            t.toolPending = true
+            tools.set(part.id, { item: t, name, at: ts ? Date.parse(ts) || null : null })
+          }
           items.push(t)
         }
       }
@@ -858,6 +867,7 @@ export function parseOmp(lines: Lines, home = '', templates: readonly CommandTem
     } else if (m.role === 'toolResult') {
       const t = tools.get(m.toolCallId)
       if (!t) continue
+      t.item.toolPending = false
       if (m.isError) t.item.error = true
       // Images the tool returned (read of a PNG, screenshot…): re-read on
       // demand from this line, like the user's.

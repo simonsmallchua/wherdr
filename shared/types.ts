@@ -280,6 +280,9 @@ export interface ChatItem {
   // already shown higher up (see shared/imageDupes.ts).
   hashes?: string[]
   error?: boolean
+  // Agent tool call: true until its result is seen, false once it is;
+  // absent when the transcript cannot track the pair.
+  toolPending?: boolean
   // omp reasoning and completed background jobs, read from its transcript.
   ms?: number
   job?: { id: string, tool: string, out: string }

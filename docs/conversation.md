@@ -348,14 +348,15 @@ Each setting says whether it is saved on this device or follows you on every dev
 
 **Tool actions** follows you across devices and applies to every agent's conversation:
 
-- **Compact**: shows one summary per group of consecutive tool actions. While the group is
-  running, the summary shows the current tool's short name and the action count. When the group
-  finishes, it shows the count. A badge marks failures without opening the group, and command
-  text stays out of the summary. Expand the group to see the usual tool details.
+- **Compact**: shows one summary per group of consecutive tool actions. While a tool is
+  running, the summary shows its short name and how many tools have finished. When the group
+  finishes, it shows only the count. A badge marks failures without opening the group, and
+  command text stays out of the summary. Expand the group to see the usual tool details.
 - **Full** (default): shows the usual tool actions and details, with their existing folding
   behavior.
 - **None**: hides the agent's tool action rows and inline details, but keeps images, replies,
   approvals, commands you ran and the working status visible.
 
-Changes apply immediately to both earlier and current tool groups. This only changes what the
-conversation displays, not what wherdr collects from transcripts or how the Terminal behaves.
+Changes apply immediately to both earlier and current tool groups, including conversations open
+in another tab. Search still finds tool actions in every mode, even when their details are not
+shown. The setting does not change transcript collection or Terminal behavior.

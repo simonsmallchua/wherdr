@@ -29,7 +29,7 @@ import type { ProposalAnswer } from '#shared/pm/coordinator'
 import type { AutomationProposal } from '#shared/pm/automations'
 import { proposalSpot, type PlacedBlock } from '~/utils/proposalPlace'
 import { liveRunSpot } from '~/utils/liveRunPlace'
-import { OMP_CONSOLE_SHOWN, isOmpGroup, ompConsoleRows, ompTotalMs, ompWall, shellView } from '~/utils/ompTool'
+import { OMP_CONSOLE_SHOWN, isOmpGroup, ompCommandLine, ompConsoleRows, ompToolMeta, ompTotalMs, ompWall, shellView } from '~/utils/ompTool'
 import { keepIfSame, keyedMemo, weakMemo } from '~/utils/keepIfSame'
 import { duplicateImages } from '#shared/imageDupes'
 import { PLACE_LABELS, stripPosition, type PathFound } from '#shared/filePaths'
@@ -145,7 +145,7 @@ async function apply(update: () => void, keepScroll = false) {
     if (hiddenBlocks.value && restoredScrollTop(props.pane.id, chat.value.file, box.value.scrollHeight) === 0) await revealAll()
     restoreTop = restoredScrollTop(props.pane.id, chat.value.file, box.value.scrollHeight)
   }
-  if (!jumping && searchOpen.value && search.q.length >= 2) applySearchMarks(false)
+  if (!jumping && searching.value) applySearchMarks()
   else if (restoreTop !== null && !jumping && box.value) {
     stick = false
     box.value.scrollTop = restoreTop
@@ -575,6 +575,29 @@ type Block = ({ k: 'day', key: string, label: string }
   | { k: 'wakes', key: string, n: number, from: string | null, to: string | null, sum: RunSum }
   // Consecutive quiet wakes inside an open run: one more fold.
   | { k: 'quiet', key: string, n: number, from: string | null, to: string | null }) & { in?: string[] }
+
+type ToolBlock = Block & { k: 'tools' }
+const compactSummary = weakMemo((b: ToolBlock) => {
+  let count = 0
+  let pending: ChatItem | undefined
+  let unknown: ChatItem | undefined
+  for (const tool of b.list) {
+    if (tool.toolPending === true) pending = tool
+    else {
+      count++
+      if (tool.toolPending === undefined) unknown = tool
+    }
+  }
+  // Only the active group can have a current call; an unfinished historical
+  // call still does not count. Older adapters can only infer the last unknown.
+  const current = b.live ? pending ?? unknown : undefined
+  return { count: current === unknown && current ? count - 1 : count, current, label: current ? compactToolLabel(current) : '' }
+})
+function toolRowLive(b: ToolBlock, tool: ChatItem, at?: number) {
+  if (compactToolActions.value) return compactSummary(b).current === tool
+  const last = b.list.length - 1
+  return b.live && (at === undefined ? tool === b.list[last] : at === last)
+}
 
 // Images of a transcript item (a user message, or what a tool returned),
 // re-read on demand from its line (ref = its position in the file).
@@ -1168,6 +1191,7 @@ const copyText = copyCode
 // their menu (event delegation, the HTML comes from v-html).
 function onListClick(e: MouseEvent) {
   const target = e.target as HTMLElement
+  if (searching.value && target.closest?.('[data-search-tool-row] button.omp-tool-head')) void nextTick(refreshSearch)
   const choice = target.closest?.('.q-choice') as HTMLButtonElement | null
   if (choice) { e.preventDefault(); choose(choice); return }
   const ans = target.closest?.('.q-ans') as HTMLElement | null
@@ -1496,7 +1520,8 @@ watch(() => props.pane.status, () => nextTick(() => scrollToEnd(false)))
 // Loads the whole conversation, then highlights the matches (CSS Custom
 // Highlight API: nothing is modified in the DOM rendered by Vue) and lets
 // you step through them.
-const search = reactive({ q: '', hits: [] as Range[], cur: -1, loading: false })
+type SearchHit = Range | HTMLElement
+const search = reactive({ q: '', hits: [] as SearchHit[], cur: -1, loading: false })
 let jumping = false
 const searchInput = ref<{ inputRef?: HTMLInputElement } | null>(null)
 const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -1508,50 +1533,139 @@ function clearMarks() {
   highlights?.delete('hw-hit')
   highlights?.delete('hw-cur')
 }
-function applySearchMarks(jumpToLast: boolean, target?: HTMLElement | null) {
-  clearMarks()
-  search.hits = []
-  if (!searchOpen.value || search.q.length < 2 || !listEl.value) return
-  const q = fold(search.q)
-  const walker = document.createTreeWalker(listEl.value, NodeFilter.SHOW_TEXT)
-  // fold() keeps the same length as the original text for the usual
-  // accented letters (NFD then accents removed).
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    const f = fold(n.nodeValue || '')
-    let i = 0
-    let j: number
-    while ((j = f.indexOf(q, i)) >= 0) {
-      const r = document.createRange()
-      r.setStart(n, j)
-      r.setEnd(n, Math.min(j + q.length, (n.nodeValue || '').length))
-      search.hits.push(r)
-      i = j + q.length
+function* matchOffsets(text: string, q: string) {
+  const folded = fold(text)
+  for (let at = folded.indexOf(q); at >= 0; at = folded.indexOf(q, at + q.length)) yield at
+}
+
+function appendTextHits(root: Node, q: string, hits: SearchHit[]) {
+  const add = (node: Node) => {
+    const text = node.nodeValue || ''
+    // fold() keeps offsets for the usual accented letters (NFD, then strip accents).
+    for (const at of matchOffsets(text, q)) {
+      if (at >= text.length) break
+      const range = document.createRange()
+      range.setStart(node, at)
+      range.setEnd(node, Math.min(at + q.length, text.length))
+      hits.push(range)
     }
   }
-  if (target) {
-    const at = search.hits.findIndex(r => target.contains(r.startContainer))
-    search.cur = at >= 0 ? at : 0
-  } else if (jumpToLast || search.cur >= search.hits.length) search.cur = search.hits.length - 1
-  focusHit()
+  if (root.nodeType === Node.TEXT_NODE) add(root)
+  else if (root.nodeType === Node.ELEMENT_NODE) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) add(node)
+  }
 }
-function focusHit() {
+
+// Only the transcript supplies tool hits. Rendered rows (or Full's last-action
+// preview) can supply ranges for them, but folds and summary labels never add hits.
+function appendToolHits(b: ToolBlock, anchor: HTMLElement, details: Element, q: string, hits: SearchHit[]) {
+  const rows = new Map<number, Element>()
+  const lastPreview = details.querySelector('.tool.group .tool-suffix')
+  if (!lastPreview || isOpen(b.key)) {
+    for (const row of details.querySelectorAll<HTMLElement>('[data-search-tool-row]')) rows.set(Number(row.dataset.searchToolRow), row)
+  }
+  const preview: Range[] = []
+  if (lastPreview && !rows.has(b.list.length - 1)) appendTextHits(lastPreview, q, preview)
+  for (const [i, tool] of b.list.entries()) {
+    const row = rows.get(i)
+    const hasPreview = !row && i === b.list.length - 1
+    let previewAt = 0
+    const add = (text: string | undefined, selector?: string, usePreview = false) => {
+      if (!text) return false
+      let count = 0
+      let ranges: Range[] | undefined
+      for (const _ of matchOffsets(text, q)) {
+        if (!ranges && selector) {
+          const el = row?.querySelector(selector)
+          ranges = []
+          if (el) appendTextHits(el, q, ranges)
+        }
+        hits.push(ranges?.[count] ?? (usePreview && hasPreview ? preview[previewAt++] : undefined) ?? anchor)
+        count++
+      }
+      return count > 0
+    }
+    const omp = tool.omp
+    if (omp) {
+      const command = add(ompCommandLine(omp), '.omp-tool-cmd')
+      const intent = add(omp.intent, '.omp-tool-intent')
+      // The raw summary is another form of the target or intent (e.g. an absolute path).
+      if (!command && !intent) add(tool.text)
+      if (!command && !add(omp.title)) add(tool.name)
+      add(ompToolMeta(omp).join(' · '), '.omp-tool-result')
+      if (omp.exit) add(`exit ${omp.exit}`, '.omp-tool-result .omp-tool-exit')
+      add(omp.out, '.omp-tool-out pre')
+    } else {
+      if (!add(toolLabel(tool), '.tool-label, :scope > b', true)) add(tool.name)
+      if (!add(toolText(tool), '.tool-suffix, :scope > span:last-child', true)) add(tool.text, undefined, true)
+    }
+  }
+}
+
+function applySearchMarks({ newest = false, target, scroll = true }: { newest?: boolean, target?: HTMLElement | null, scroll?: boolean } = {}) {
+  clearMarks()
+  const q = fold(search.q)
+  const list = listEl.value
+  if (!searching.value || !list || !q) {
+    search.hits = []
+    return
+  }
+  const hits: SearchHit[] = []
+  // Treat each tool group as one stop in the DOM walk, even when Compact
+  // renders a separate summary and detail block, or None renders neither.
+  for (let node = list.firstChild; node; node = node.nextSibling) {
+    if (node instanceof HTMLElement && node.dataset.searchTools !== undefined) {
+      const at = node.dataset.searchTools
+      const next = node.nextElementSibling
+      const details = next && next.getAttribute('data-search-tools') === at ? next : node
+      const block = shownBlocks.value[Number(at)]
+      if (block?.k === 'tools') appendToolHits(block, node, details, q, hits)
+      node = details
+    } else if (!(node instanceof Element && node.classList.contains('tool-thumbs'))) {
+      appendTextHits(node, q, hits)
+    }
+  }
+  search.hits = hits
+  const at = target ? hits.findIndex(hit => target.contains(hit instanceof Range ? hit.startContainer : hit)) : -1
+  if (at >= 0) search.cur = at
+  else if (newest || search.cur < 0 || search.cur >= hits.length) search.cur = hits.length - 1
+  focusHit(scroll && (!target || at >= 0))
+  if (scroll && target && at < 0) target.scrollIntoView({ block: 'center' })
+}
+
+function refreshSearch() {
+  if (!jumping && searching.value) applySearchMarks({ scroll: false })
+}
+watch([conversationToolActions, openTools, openCompactTools], refreshSearch, { flush: 'post' })
+
+function searchHitTop(hit: SearchHit): number {
+  if (!(hit instanceof HTMLElement) || !hit.hidden) return hit.getBoundingClientRect().top
+  // None's hidden marker adds no flex gap. Its place is between the neighboring blocks.
+  for (let next = hit.nextElementSibling; next; next = next.nextElementSibling) {
+    if (!next.hasAttribute('hidden')) return next.getBoundingClientRect().top
+  }
+  for (let prev = hit.previousElementSibling; prev; prev = prev.previousElementSibling) {
+    if (!prev.hasAttribute('hidden')) return prev.getBoundingClientRect().bottom
+  }
+  return hit.parentElement?.getBoundingClientRect().top ?? 0
+}
+function focusHit(scroll = true) {
+  const hit = search.hits[search.cur]
   if (highlights && HighlightCls) {
-    highlights.set('hw-hit', new HighlightCls(...search.hits.filter((_, k) => k !== search.cur)))
-    const cur = search.hits[search.cur]
-    if (cur) highlights.set('hw-cur', new HighlightCls(cur))
+    highlights.set('hw-hit', new HighlightCls(...search.hits.filter((hit, k): hit is Range => k !== search.cur && hit instanceof Range)))
+    if (hit instanceof Range) highlights.set('hw-cur', new HighlightCls(hit))
     else highlights.delete('hw-cur')
   }
-  const r = search.hits[search.cur]
   const b = box.value
-  if (r && b) {
-    const rect = r.getBoundingClientRect()
+  if (scroll && hit && b) {
     const br = b.getBoundingClientRect()
-    b.scrollTo({ top: b.scrollTop + rect.top - br.top - b.clientHeight / 2, behavior: 'smooth' })
+    b.scrollTo({ top: b.scrollTop + searchHitTop(hit) - br.top - b.clientHeight / 2, behavior: 'smooth' })
   }
 }
 const searchCount = computed(() => search.loading
   ? t('loading…')
-  : search.q.length < 2 ? '' : search.hits.length ? `${search.cur + 1}/${search.hits.length}` : t('no results'))
+  : !searching.value ? '' : search.hits.length ? `${search.cur + 1}/${search.hits.length}` : t('no results'))
 function stepSearch(d: number) {
   if (!search.hits.length) return
   search.cur = (search.cur + d + search.hits.length) % search.hits.length
@@ -1570,7 +1684,7 @@ function onSearchInput() {
   searchTimer = setTimeout(runSearch, 250)
 }
 async function runSearch() {
-  if (search.q.trim().length < 2) {
+  if (!searching.value) {
     clearMarks()
     search.hits = []
     search.cur = -1
@@ -1582,7 +1696,7 @@ async function runSearch() {
     search.loading = false
   }
   await revealAll()
-  applySearchMarks(true)
+  applySearchMarks({ newest: true })
 }
 async function jumpToResult() {
   const raw = route.query.hit
@@ -1609,8 +1723,7 @@ async function jumpToResult() {
     if (key) await openFolds(key)
     await nextTick()
     const target = [...(listEl.value?.querySelectorAll<HTMLElement>('[data-hit-key]') || [])].find(el => el.dataset.hitKey === key)
-    applySearchMarks(false, target)
-    if (target && !search.hits.length) target.scrollIntoView({ block: 'center' })
+    applySearchMarks({ target })
   } finally { jumping = false; search.loading = false }
 }
 watch(() => route.query.hit, () => { if (route.params.pane === props.pane.id) jumpToResult() })
@@ -1620,13 +1733,14 @@ function closeSearch() {
 watch(searchOpen, (open) => {
   if (open) nextTick(() => searchInput.value?.inputRef?.focus())
   else {
+    clearTimeout(searchTimer)
     search.q = ''
     search.hits = []
     search.cur = -1
     clearMarks()
   }
 })
-onUnmounted(clearMarks)
+onUnmounted(() => { clearTimeout(searchTimer); clearMarks() })
 function onSearchKey(e: KeyboardEvent) {
   if (imeComposing(e)) return
   if (e.key === 'Enter') {
@@ -1765,7 +1879,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
             </div>
             <div v-else-if="chat.older.length" class="chat-note">{{ t('Start of conversation') }}</div>
 
-            <template v-for="b in (skeleton ? [] : shownBlocks)" :key="b.key">
+            <template v-for="(b, bi) in (skeleton ? [] : shownBlocks)" :key="b.key">
               <!-- "!" command running, with messages written after it started: above them. -->
               <ChatShellRun v-if="liveRun && b.key === liveRunAt" :tool="liveRun" :agent="agent" live />
               <Transition name="new-sep"><div v-if="b.key === freshKey" class="day-sep new-sep" data-testid="new-sep"><span>{{ t('New') }}</span></div></Transition>
@@ -1919,19 +2033,20 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
               </div>
 
               <template v-else-if="b.k === 'tools'">
-                <div v-if="compactToolActions" class="tools" :class="{ live: b.live }">
+                <div v-if="compactToolActions" class="tools" :class="{ live: compactSummary(b).current }" :data-search-tools="searching ? bi : undefined">
                   <button type="button" class="tool tool-trigger inline-flex w-fit items-center pointer-coarse:min-h-[44px]" data-testid="tool-summary" :aria-expanded="openCompactTools.has(b.key)" @click="toggleCompactTools(b.key)">
-                    <UIcon :name="b.live ? 'i-lucide-loader-circle' : 'i-lucide-layers'" class="tool-leading shrink-0" :class="{ spin: b.live }" aria-hidden="true" />
-                    <span v-if="b.live" class="tool-label truncate">{{ compactToolLabel(b.list[b.list.length - 1]!) }}</span>
-                    <span class="shrink-0" :class="b.live ? 'tool-suffix' : 'tool-label'">{{ b.live ? ' · ' : '' }}{{ b.list.length }} {{ b.list.length === 1 ? tl('tool used', 'outil utilisé') : tl('tools used', 'outils utilisés') }}</span>
+                    <UIcon :name="compactSummary(b).current ? 'i-lucide-loader-circle' : 'i-lucide-layers'" class="tool-leading shrink-0" :class="{ spin: compactSummary(b).current }" aria-hidden="true" />
+                    <span v-if="compactSummary(b).current" class="tool-label truncate">{{ compactSummary(b).label }}</span>
+                    <span class="shrink-0" :class="compactSummary(b).current ? 'tool-suffix' : 'tool-label'">{{ compactSummary(b).current ? ' · ' : '' }}{{ compactSummary(b).count }} {{ compactSummary(b).count === 1 ? tl('tool used', 'outil utilisé') : tl('tools used', 'outils utilisés') }}</span>
                     <span v-if="b.list.some(tool => tool.error)" class="tool-label text-error">· {{ tl('Tool failed', 'Échec d’un outil') }}</span>
                     <UIcon :name="openCompactTools.has(b.key) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" class="tool-chev shrink-0" aria-hidden="true" />
                   </button>
                 </div>
+                <span v-else-if="searching && conversationToolActions === 'none'" hidden :data-search-tools="bi" />
 
                 <template v-if="conversationToolActions === 'full' || (compactToolActions && openCompactTools.has(b.key))">
                   <!-- omp: a console, "OMP · N ACTIONS · Σ time", one line per call. -->
-                  <div v-if="isOmpGroup(b.list)" class="tools omp-console" :class="{ live: b.live }">
+                  <div v-if="isOmpGroup(b.list)" class="tools omp-console" :class="{ live: compactToolActions ? compactSummary(b).current : b.live }" :data-search-tools="searching ? bi : undefined">
                     <span class="fx-ring omp-ring" aria-hidden="true"><span class="fx-spin" /></span>
                     <div class="omp-console-head">
                       <span class="omp-console-title">omp</span>
@@ -1947,17 +2062,19 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                     </button>
                     <MsgThumbs v-for="(srcs, j) in hiddenToolImages(b)" :key="`h${j}`" class="tool-thumbs" :srcs="srcs" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
                     <template v-for="(tool, j) in ompRows(b).rows" :key="`${b.key}:${b.list.length - ompRows(b).rows.length + j}`">
-                      <OmpTool :tool="tool as OmpToolItem" :live="b.live && tool === b.list[b.list.length - 1]" />
+                      <OmpTool :tool="tool as OmpToolItem" :data-search-tool-row="searching ? ompRows(b).hidden + j : undefined"
+                        :live="toolRowLive(b, tool)" />
                       <MsgThumbs v-if="tool.images" class="tool-thumbs" :srcs="itemImageSrcs(tool)" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
                     </template>
                   </div>
-                  <div v-else class="tools" :class="{ live: b.live }">
+                  <div v-else class="tools" :class="{ live: compactToolActions ? compactSummary(b).current : b.live }" :data-search-tools="searching ? bi : undefined">
                     <template v-if="compactToolActions || b.list.length <= 3">
                       <template v-for="(tool, j) in b.list" :key="j">
                         <UChatTool
                           :text="toolLabel(tool)" :suffix="toolText(tool)" :icon="toolIcon(tool)"
-                          :loading="b.live && j === b.list.length - 1" :streaming="b.live && j === b.list.length - 1"
+                          :loading="toolRowLive(b, tool, j)" :streaming="toolRowLive(b, tool, j)"
                           :ui="TOOL_UI"
+                          :data-search-tool-row="searching ? j : undefined"
                           :class="{ err: tool.error }"
                         />
                         <MsgThumbs v-if="tool.images" class="tool-thumbs" :srcs="itemImageSrcs(tool)" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
@@ -1971,7 +2088,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                       @update:open="setOpen(b.key, $event)"
                     >
                       <template v-for="(tool, j) in b.list" :key="j">
-                        <div class="tool-row" :class="{ err: tool.error }">
+                        <div class="tool-row" :class="{ err: tool.error }" :data-search-tool-row="searching ? j : undefined">
                           <UIcon :name="toolIcon(tool)" /><b>{{ toolLabel(tool) }}</b><span>{{ toolText(tool) }}</span>
                         </div>
                         <MsgThumbs v-if="tool.images && isOpen(b.key)" class="tool-thumbs" :srcs="itemImageSrcs(tool)" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />

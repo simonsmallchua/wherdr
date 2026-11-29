@@ -73,6 +73,24 @@ it('Conversation Display: offers Tool actions and syncs the selected value', asy
       await nextTick()
       expect(radios[1]!.attributes('aria-checked')).toBe('true')
     }
+
+    // A receiving tab hears about the shared copy only after it was written.
+    localStorage.setItem(key, 'compact')
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'compact', storageArea: localStorage }))
+    await nextTick()
+    expect(radios[0]!.attributes('aria-checked')).toBe('true')
+
+    // The server broadcast can also arrive before the storage event.
+    localStorage.setItem(key, 'none')
+    settingsSync.receive({ [key]: 'none' })
+    await nextTick()
+    expect(radios[2]!.attributes('aria-checked')).toBe('true')
+
+    localStorage.removeItem(key)
+    window.dispatchEvent(new StorageEvent('storage', { key, oldValue: 'none', storageArea: localStorage }))
+    await nextTick()
+    expect(radios[1]!.attributes('aria-checked')).toBe('true')
+
     expect(await settingsSync.flush()).toBe(true)
     expect(posts).toEqual([])
   } finally {
@@ -80,6 +98,14 @@ it('Conversation Display: offers Tool actions and syncs the selected value', asy
     settingsSync.receive({ [key]: saved })
     unregister()
   }
+})
+
+it('keeps bound collections intact when the server repeats their stored value', () => {
+  const raw = localStorage.getItem('customThemes')
+  settingsSync.receive({ customThemes: raw })
+  const themes = customThemes.value
+  settingsSync.receive({ customThemes: raw })
+  expect(customThemes.value).toBe(themes)
 })
 
 for (const device of ['desktop', 'phone', 'tablet']) {

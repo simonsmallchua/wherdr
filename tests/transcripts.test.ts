@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { createTranscripts, extractImage, parseLines, stripBlobs } from '../server/utils/transcripts'
+import { claudeParser, createTranscripts, extractImage, parseLines, stripBlobs } from '../server/utils/transcripts'
 
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')
 const HOME = '/home/user'
@@ -26,6 +26,27 @@ describe('Claude', () => {
     expect(sleep.error).toBe(true)
     const ask = items.find(i => i.role === 'tool' && i.name === 'AskUserQuestion')!
     expect(ask.text).toMatch(/couleur/)
+  })
+
+  it('updates each tool call when its own result arrives, without changing a previous read', () => {
+    const parser = claudeParser()
+    parser.feed([JSON.stringify({ type: 'assistant', message: { content: [
+      { type: 'tool_use', id: 'read', name: 'Read', input: { file_path: 'notes.txt' } },
+      { type: 'tool_use', id: 'bash', name: 'Bash', input: { command: 'ls' } },
+      { type: 'tool_use', name: 'Glob', input: { pattern: '*.txt' } },
+    ] } })])
+    const started = parser.result()
+    expect(started.map(i => i.toolPending)).toEqual([true, true, undefined])
+
+    const result = (id: string) => JSON.stringify({ type: 'user', message: { content: [
+      { type: 'tool_result', tool_use_id: id, content: 'ok' },
+    ] } })
+    parser.feed([result('bash')])
+    expect(parser.result().map(i => i.toolPending)).toEqual([true, false, undefined])
+    expect(started[1]!.toolPending).toBe(true)
+
+    parser.feed([result('read')])
+    expect(parser.result().map(i => i.toolPending)).toEqual([false, false, undefined])
   })
 
   it('montre un message pris en cours de tour (attachment queued_command)', () => {

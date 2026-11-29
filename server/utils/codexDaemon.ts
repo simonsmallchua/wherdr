@@ -20,6 +20,7 @@ interface Entry {
   completedAtMs?: number | null
   item: {
     id: string, type: string, text?: string, command?: string, exitCode?: number | null,
+    source?: string, aggregatedOutput?: string | null, durationMs?: number | null,
     content?: { type: string, text?: string }[], arguments?: unknown,
     tool?: string, error?: unknown, success?: boolean, status?: string,
     changes?: { path: string }[],
@@ -54,7 +55,24 @@ export function codexHistoryItems(entries: Entry[]): ChatItem[] {
       replyKeys.set(reply, `codex-daemon:${item.id}`)
       result.push(reply)
     } else if (item.type === 'commandExecution') {
-      result.push({ role: 'tool', name: 'shell', text: clip(item.command || '', 300), ts, error: item.exitCode != null && item.exitCode !== 0 })
+      const { source, status, exitCode } = item
+      const error = exitCode != null && exitCode !== 0
+      if (source === 'userShell') {
+        const text = clip(item.command || '', 2000)
+        const run: ChatItem = { role: 'bash', text, ts, error: error || status === 'failed' || status === 'declined' }
+        // The console view marks a user command as landed; Codex only supplies its result at completion.
+        if (status !== 'inProgress') {
+          const out = item.aggregatedOutput?.trimEnd().slice(-8000)
+          const ms = item.durationMs ?? undefined
+          run.ms = ms
+          run.omp = { title: 'Bash', target: text, out, exit: exitCode ?? undefined, ms }
+        }
+        result.push(run)
+      } else {
+        const toolPending = status === 'inProgress' ? true
+          : status === 'completed' || status === 'failed' || status === 'declined' ? false : undefined
+        result.push({ role: 'tool', name: 'shell', text: clip(item.command || '', 300), ts, error, toolPending })
+      }
     } else if (item.type === 'mcpToolCall' || item.type === 'dynamicToolCall') {
       result.push({ role: 'tool', name: item.tool || 'tool', text: clip(JSON.stringify(item.arguments ?? {}), 300), ts, error: Boolean(item.error) || item.success === false })
     } else if (item.type === 'fileChange') {

@@ -43,7 +43,7 @@ export function createSettingsSync(opts: { local: LocalStore, transport?: Settin
   const { local } = opts
   let transport = opts.transport
   const delay = opts.delay ?? 300
-  const appliers = new Map<string, Set<SettingApplier>>()
+  const appliers = new Map<SyncedSetting, Set<SettingApplier>>()
   // Changes not yet accepted by the server (offline, within the delay, or
   // left by the previous page).
   const pending = readPending(local.get(PENDING_KEY))
@@ -60,18 +60,19 @@ export function createSettingsSync(opts: { local: LocalStore, transport?: Settin
     else local.set(key, raw)
   }
 
-  // Server values: copied and applied, except keys changed here and not yet
-  // sent (this device's newer write wins). `full`: the server's whole map, so
-  // a key it lacks goes back to its default.
+  function applyIncoming(key: SyncedSetting, raw: string | null, copy: boolean) {
+    // A newer change made here still needs to go out.
+    if (pending.has(key)) return
+    if (copy && raw !== local.get(key)) keep(key, raw)
+    // The shared copy may already be up to date while this tab is not.
+    const bound = appliers.get(key)
+    if (bound) for (const apply of bound) apply(raw)
+  }
+
+  // `full`: a key absent from the server's map goes back to its default.
   function applyServer(map: SettingsPatch, full: boolean) {
     const keys = full ? SYNCED_SETTINGS : Object.keys(map).filter(isSyncedSetting)
-    for (const key of keys) {
-      if (pending.has(key)) continue
-      const raw = map[key] ?? null
-      if (raw === local.get(key)) continue
-      keep(key, raw)
-      for (const fn of appliers.get(key) || []) fn(raw)
-    }
+    for (const key of keys) applyIncoming(key, map[key] ?? null, true)
   }
 
   async function flush(): Promise<boolean> {
@@ -103,7 +104,7 @@ export function createSettingsSync(opts: { local: LocalStore, transport?: Settin
 
   return {
     setTransport(t: SettingsTransport) { transport = t },
-    // A setting's live value follows the server's: `apply` gets the new text.
+    // A setting's live value follows incoming values from the server or another tab.
     bind(key: SyncedSetting, apply: SettingApplier) {
       if (!appliers.has(key)) appliers.set(key, new Set())
       appliers.get(key)!.add(apply)
@@ -111,7 +112,8 @@ export function createSettingsSync(opts: { local: LocalStore, transport?: Settin
     },
     // A change made on this device.
     write(key: SyncedSetting, raw: string | null) {
-      if (raw === local.get(key) && !pending.has(key)) return
+      const queued = pending.get(key)
+      if (raw === local.get(key) && (queued === undefined || raw === queued)) return
       keep(key, raw)
       pending.set(key, raw)
       savePending()
@@ -145,6 +147,14 @@ export function createSettingsSync(opts: { local: LocalStore, transport?: Settin
     },
     // Another device's change (/ws/events).
     receive(changed: SettingsPatch) { applyServer(changed, false) },
+    // The browser event can lag behind newer writes: read the current copy.
+    receiveStorage(key: string | null) {
+      if (key === null) {
+        for (const k of appliers.keys()) applyIncoming(k, local.get(k), false)
+      } else if (isSyncedSetting(key)) {
+        applyIncoming(key, local.get(key), false)
+      }
+    },
     flush,
     get pendingKeys() { return [...pending.keys()] },
   }
