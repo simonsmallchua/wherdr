@@ -19,7 +19,7 @@ const MERGES = ['github.merge', 'git.verify-merged']
 
 // The task's PR: the link its PR step recorded.
 export const taskPr = (plan: PlannedStep[], s: StepState | undefined) =>
-  plan.filter(p => p.action?.kind === 'github.pr').map(p => s?.proofs[p.id]?.link).findLast(l => !!l)
+  plan.filter(p => p.action?.kind === 'github.pr').map(p => s?.proofs?.[p.id]?.link).findLast(l => !!l)
 
 // Offered for a task with a PR at a github.merge step, or archived.
 export function checkable(plan: PlannedStep[], s: StepState | undefined): boolean {

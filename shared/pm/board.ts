@@ -160,7 +160,8 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
     // A feature's sub-task: its feature's id first.
     tags: [...(task.feature ? [task.feature] : []), ...task.tags ?? []],
     // Then the links steps gave as their proof, labelled 'PR' when a pull request, else by step; each address once.
-    links: [...task.links ?? [], ...plan.flatMap((p) => { const url = s?.proofs[p.id]?.link; return url ? [{ label: isPrUrl(url) ? 'PR' : p.id, url }] : [] })]
+    // A task archived before its first step used to have no proofs map.
+    links: [...task.links ?? [], ...plan.flatMap((p) => { const url = s?.proofs?.[p.id]?.link; return url ? [{ label: isPrUrl(url) ? 'PR' : p.id, url }] : [] })]
       .filter((l, i, all) => all.findIndex(x => x.url === l.url) === i),
     log: (task.log ?? []).slice(-30),
     plan,

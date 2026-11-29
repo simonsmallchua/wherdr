@@ -145,7 +145,7 @@ describe('stop and resume on the server', () => {
   beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-stop-')) })
   afterEach(() => fs.rm(dir, { recursive: true, force: true }))
 
-  async function setup() {
+  async function setup(started = true) {
     const store = createPmStore(dir)
     await store.setEnabled(true)
     await store.saveTemplate(wherdr)
@@ -167,7 +167,7 @@ describe('stop and resume on the server', () => {
       throw new Error(`unexpected ${method}`)
     }
     const deps = { call, store, machines: () => [{ key: 'm1', label: 'm1', local: false, status: 'online' }], launchWatchMs: 0 } as unknown as PmLaunchDeps
-    await startTask(deps, 'WH-1')
+    if (started) await startTask(deps, 'WH-1')
     return { store, deps, calls, files }
   }
 
@@ -218,5 +218,33 @@ describe('stop and resume on the server', () => {
     const z = await resumeTask(deps, 'WH-1', 'archive', user, 'user')
     expect(z.step).toMatchObject({ done: true, abandoned: true })
     expect(z.log!.at(-1)!.text).toBe('archived; its worktree goes, its branch stays')
+  })
+
+  it('archives a stopped task with no step without starting it or losing its history', async () => {
+    const { store, deps, calls } = await setup(false)
+    const task = (await store.task('WH-1'))!
+    const links = [{ label: 'Ticket', url: 'https://example.com/tasks/1' }]
+    const previous = await store.logTask({ ...stop(task), links, autopilot: true }, 'user', 'stopped: loops on the same test')
+    expect(previous.step).toBeUndefined()
+
+    await expect(resumeTask(deps, task.id, 'archive', inTurn, 'coordinator WH')).rejects.toMatchObject({ code: 'refused' })
+    expect((await store.task(task.id))?.stopped).toEqual(previous.stopped)
+
+    await resumeTask(deps, task.id, 'archive', user, 'user')
+    const saved = (await store.task(task.id))!
+    expect(saved).toMatchObject({
+      state: 'working', step: { ...initialState(), done: true, abandoned: true },
+      links, autopilot: true, stateRan: previous.stateRan,
+    })
+    expect(saved.stopped).toBeUndefined()
+    expect(saved.waiting).toBeUndefined()
+    expect(saved.log).toEqual([
+      ...previous.log!, expect.objectContaining({ by: 'user', text: 'archived; its worktree goes, its branch stays' }),
+    ])
+    const card = cardOf(saved, plan, await store.runs())
+    expect(card).toMatchObject({ phase: 'done', links })
+    expect(card.yourTurn).toBeUndefined()
+    expect(calls).toEqual([])
+    expect(await store.runs()).toEqual([])
   })
 })

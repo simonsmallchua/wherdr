@@ -4,7 +4,7 @@
 import { HerdrError } from './herdr'
 import { startTask, type PmLaunchDeps } from './pmLaunch'
 import { cleanTask } from './pmCleanup'
-import { onEvent } from '../../shared/pm/steps'
+import { initialState, onEvent } from '../../shared/pm/steps'
 import { archivedStep, doneTurnRepair, handoverText, removeRefusal, resumeRefusal, stopRefusal, stoppedTask, type Resume, type Stopper } from '../../shared/pm/stop'
 import { taskPlan, type Task } from '../../shared/pm/run'
 import { killTerminal } from './pmProcs'
@@ -81,17 +81,17 @@ export async function removeTask(deps: Pick<PmLaunchDeps, 'store'>, id: unknown,
 export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, by: Stopper, logBy: string): Promise<Task> {
   const { store } = deps
   const { task, plan } = await load(deps, id)
-  const s = task.step!
-  const refused = resumeRefusal(task, how, by, plan[s?.at ?? -1])
+  const refused = resumeRefusal(task, how, by, plan[task.step?.at ?? -1])
   if (refused) throw new HerdrError('refused', refused)
   // Paused for room (park.ts): no longer once it goes on, whichever way.
   const room = task.parked?.room ? task.parked : undefined
   const going = { ...task, stopped: undefined, waiting: undefined, waitKind: undefined, ...(room ? { parked: undefined } : {}) }
   if (how === 'archive') {
-    const archived = await store.logTask({ ...going, state: 'working', step: archivedStep(s) }, logBy, 'archived; its worktree goes, its branch stays')
+    const archived = await store.logTask({ ...going, state: 'working', step: archivedStep(task.step ?? initialState()) }, logBy, 'archived; its worktree goes, its branch stays')
     void cleanTask(deps, task.id).catch(() => {})
     return archived
   }
+  const s = task.step!
   if (how === 'as-is') {
     const r = onEvent(plan, s, { kind: 'skip' }, Date.now())
     if (r.refused) throw new HerdrError('refused', r.refused)

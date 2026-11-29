@@ -41,8 +41,8 @@ const proofLinks = (id: string) => {
   const urls = [given[id]?.link, ...props.card.plan.map(p => given[p.id]?.link), ...props.card.links.map(l => l.url)]
   return urls.filter((u): u is string => !!u).map(url => ({ label: '', url }))
 }
-const proofs = (id: string) => Object.entries(props.card.state?.proofs[id] ?? {}).filter((e): e is [string, string] => !!e[1])
-const rounds = (id: string) => props.card.state?.rounds[id] ?? 0
+const proofs = (id: string) => Object.entries(props.card.state?.proofs?.[id] ?? {}).filter((e): e is [string, string] => !!e[1])
+const rounds = (id: string) => props.card.state?.rounds?.[id] ?? 0
 // The steps that have screenshots, to look at before the push, the PR or the merge.
 const shots = (id: string) => props.card.state?.shots?.[id] ?? []
 // The sets a rework after the review replaced.

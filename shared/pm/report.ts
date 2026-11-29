@@ -37,7 +37,7 @@ type Planned = { ends?: string, id: string, holder?: string }
 
 // The worker's closing report before the current step, as the To do view shows it (Markdown).
 export function workerNote(plan: Planned[], s: { at: number, proofs: Record<string, { report?: string }> }) {
-  return plan.slice(0, s.at).filter(p => p.holder === 'worker' && p.ends === 'report').map(p => s.proofs[p.id]?.report?.trim()).findLast(Boolean)
+  return plan.slice(0, s.at).filter(p => p.holder === 'worker' && p.ends === 'report').map(p => s.proofs?.[p.id]?.report?.trim()).findLast(Boolean)
 }
 
 // A finding as a Markdown list item: its weight, title and where.

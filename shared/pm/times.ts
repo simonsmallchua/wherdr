@@ -52,7 +52,7 @@ export function timesOf(task: Task, plan: PlannedStep[], runs: Run[], now: numbe
     waited,
     ...(start !== undefined ? { start } : {}),
     ...(s?.done && !s.abandoned && start !== undefined ? { total: Math.max(0, end - start) } : {}),
-    rounds: plan.slice(0, reached).reduce((n, p) => n + (p.ends === 'verdict' ? (s?.rounds[p.id] ?? 0) + 1 : 0), 0),
+    rounds: plan.slice(0, reached).reduce((n, p) => n + (p.ends === 'verdict' ? (s?.rounds?.[p.id] ?? 0) + 1 : 0), 0),
     ciFixes: Object.keys(task.mech ?? {}).filter(k => k.startsWith('red:')).length,
   }
 }
