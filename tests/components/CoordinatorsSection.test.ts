@@ -34,7 +34,7 @@ registerEndpoint('/api/pm/project-update', { method: 'POST', handler: async (e) 
 registerEndpoint('/api/close', { method: 'POST', handler: async (e) => { posts.push({ close: await readBody(e) }); return {} } })
 registerEndpoint('/api/pm/coordinator-agent', { method: 'POST', handler: async (e) => { posts.push({ agent: await readBody(e) }); return {} } })
 
-const pane = (id: string, coreAddress: string) => ({ id, coreAddress, status: 'idle', agent: 'claude', workspace: 'w', tab: 't' }) as Pane
+const pane = (id: string, coreAddress: string, machine?: string) => ({ id, coreAddress, machine, status: 'idle', agent: 'claude', workspace: 'w', tab: 't' }) as Pane
 const view = (project: string, more: Partial<CoordinatorView> = {}): CoordinatorView => ({ project, name: `${project.toLowerCase()} app`, agent: { program: 'claude' }, ...more })
 let w: Awaited<ReturnType<typeof mountSuspended>> | null = null
 const initialConfig = appConfig.value
@@ -98,18 +98,17 @@ it('shows the coordinator whose conversation is open as selected, one at a time,
   } finally { curPane.value = null }
 })
 
-it('follows the home tab: a personal tab hides a work project, All shows all (WHR-152)', async () => {
-  herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1'), pane('w:p2', 'host/t2')] }
-  views = [view('HOME', { terminal: 'host/t1', machines: ['laptop'] }), view('WORK', { terminal: 'host/t2', machines: ['office'] })]
+it('follows the home tab: Personal shows the coordinator running there, regardless of project machines (WHR-152)', async () => {
+  herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1', 'laptop'), pane('w:p2', 'host/t2', 'office')] }
+  views = [view('HOME', { terminal: 'host/t1', machines: ['office'] }), view('WORK', { terminal: 'host/t2', machines: ['laptop'] })]
   machineGroups.value = [{ id: '*group:personal', name: 'Personal', machines: ['laptop'] }, { id: '*group:work', name: 'Work', machines: ['office'] }]
   try {
     machineBarSaved.value = '*group:personal'
     w = await mountSuspended(CoordinatorsSection)
-    const shown = () => w!.findAll('[data-testid="coordinator-row"]').map(r => r.text())
-    await vi.waitFor(() => expect(shown()).toHaveLength(1))
-    expect(shown()[0]).toContain('home app')
+    const names = () => w!.findAll('[data-testid="coordinator-name"]').map(r => r.text())
+    await vi.waitFor(() => expect(names()).toEqual(['home app']))
     machineBarSaved.value = '*'
-    await vi.waitFor(() => expect(shown()).toHaveLength(2))
+    await vi.waitFor(() => expect(names()).toEqual(['home app', 'work app']))
   } finally { machineGroups.value = []; machineBarSaved.value = null }
 })
 
@@ -377,15 +376,15 @@ it('a hidden coordinator that needs the user shows in the main list (WHR-331)', 
   expect(toggle().text()).toBe('Show hidden (1)')
 })
 
-it("a workspace's row: under its tab group, its members' counts, their badges expanding to the list, its own menu (WHR-384)", async () => {
-  herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1'), pane('w:p2', 'host/t2')] }
+it("a workspace's row: on its coordinator's machine, its members' counts, their badges expanding to the list, its own menu (WHR-384)", async () => {
+  herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1', 'office'), pane('w:p2', 'host/t2', 'laptop')] }
   const members = [{ key: 'PA', name: 'payroll-api', color: 'teal' as const, working: 2, waiting: [] }, { key: 'WA', name: 'web-app', working: 0, waiting: ['WA-3'] }]
-  views = [view('WS', { terminal: 'host/t1', machines: ['laptop'], workspace: { group: '*group:work', members, working: 2, waiting: ['WA-3'] } }), view('HOME', { terminal: 'host/t2', machines: ['laptop'] })]
+  views = [view('WS', { terminal: 'host/t1', machines: ['office'], workspace: { group: '*group:personal', members, working: 2, waiting: ['WA-3'] } }), view('HOME', { terminal: 'host/t2', machines: ['laptop'] })]
   machineGroups.value = [{ id: '*group:personal', name: 'Personal', machines: ['laptop'] }, { id: '*group:work', name: 'Work', machines: ['office'] }]
   desk.value = true
   coarse.value = false
   try {
-    // Its machine is in Personal, but it shows under its own group, Work.
+    // Its workspace is pinned to Personal, but the coordinator runs in Work.
     machineBarSaved.value = '*group:personal'
     w = await mountSuspended(CoordinatorsSection, { attachTo: document.body })
     const names = () => w!.findAll('[data-testid="coordinator-name"]').map(r => r.text())

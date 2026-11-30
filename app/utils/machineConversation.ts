@@ -1,6 +1,6 @@
 import type { HerdrState } from '../../shared/types'
 import { BAR_ALL, barMachineSelection, type MachineGroup } from './machineBar'
-import { projectOnTab } from './projectTabs'
+import { machineOnTab } from './projectTabs'
 
 export type Conversation = { pane: string } | { tab: string }
 export type ConversationMemory = Record<string, Conversation>
@@ -23,15 +23,13 @@ export function conversationMachine(s: HerdrState, view: Conversation): string |
   const key = s.workspaces.find(w => w.id === item.workspace)?.machine ?? item.machine ?? ''
   return s.machines?.find(m => m.key === key)?.baseKey ?? key
 }
-// A project coordinator's conversation belongs to its project's tab machines
-// (utils/projectTabs.ts), not to the machine it runs on: one pinned to a group
-// stays open on that group's tab.
-export interface CoordinatorPlace { terminal: string, tabMachines: readonly string[] | null }
+// A known coordinator with no live machine must not fall back to its workspace.
+export interface CoordinatorPlace { terminal: string, base: string | undefined }
 export function conversationIn(s: HerdrState, view: Conversation, pick: string | null, groups: MachineGroup[], coordinators: readonly CoordinatorPlace[] = []): boolean {
   const selection = barMachineSelection(pick, groups)
   const pane = 'pane' in view ? s.panes.find(p => p.id === view.pane) : undefined
   const place = pane?.coreAddress ? coordinators.find(c => c.terminal === pane.coreAddress) : undefined
-  if (place) return projectOnTab(place.tabMachines, selection)
+  if (place) return machineOnTab(place.base, selection)
   const machine = conversationMachine(s, view)
   return machine !== undefined && (selection === null || selection.includes(machine))
 }

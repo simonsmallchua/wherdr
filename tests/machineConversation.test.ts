@@ -2,16 +2,23 @@ import { describe, expect, it } from 'vitest'
 import type { HerdrState } from '../shared/types'
 import { conversationIn, machineConversation, readConversationMemory } from '../app/utils/machineConversation'
 
+const coordinatorAddress = 'remote/review/t1'
 const s = {
   ok: true,
   machines: [{ key: '', status: 'online' }, { key: 'remote', status: 'online' }, { key: 'remote/review', baseKey: 'remote', status: 'online' }, { key: 'away', status: 'offline' }],
   workspaces: [{ id: 'local', machine: '' }, { id: 'remote', machine: 'remote' }, { id: 'review', machine: 'remote/review' }],
-  panes: [{ id: 'local-agent', workspace: 'local' }, { id: 'remote-agent', workspace: 'remote' }, { id: 'coord', workspace: 'remote' }, { id: 'review-agent', workspace: 'review', tab: 'review-tab' }],
+  panes: [
+    { id: 'local-agent', workspace: 'local' },
+    { id: 'remote-agent', workspace: 'remote', machine: 'away', coreAddress: 'remote/t2' },
+    { id: 'coord', workspace: 'local', machine: 'remote/review', coreAddress: coordinatorAddress },
+    { id: 'review-agent', workspace: 'review', tab: 'review-tab' },
+  ],
   tabs: [{ id: 'review-tab', workspace: 'review' }],
 } as HerdrState
 const groups = [{ id: '*group:work', name: 'Work', machines: ['away', 'remote', ''] }, { id: '*group:empty', name: 'Empty', machines: [] }]
 const local = { pane: 'local-agent' }
 const remote = { pane: 'remote-agent' }
+const coordinator = { pane: 'coord' }
 const choose = (pick: string, memory = {}, current = local) => machineConversation(s, pick, groups, memory, current)
 
 describe('conversation selection on the machine bar', () => {
@@ -40,16 +47,22 @@ describe('conversation selection on the machine bar', () => {
     expect(conversationIn(s, { tab: 'review-tab' }, 'remote', groups)).toBe(true)
     expect(conversationIn(s, { pane: 'local-agent' }, 'remote', groups)).toBe(false)
   })
-  it('places a coordinator by its project\'s tab machines, not the machine it runs on (WHR-152)', () => {
-    const st = { ...s, panes: s.panes.map(p => (p.id === 'coord' ? { ...p, coreAddress: 'remote/t1' } : p)) } as HerdrState
-    const pinned = [{ terminal: 'remote/t1', tabMachines: ['', 'away'] }]
-    // Runs on remote, pinned to a group of this machine and away: it stays open on those tabs only.
-    expect(conversationIn(st, { pane: 'coord' }, '', groups, pinned)).toBe(true)
-    expect(conversationIn(st, { pane: 'coord' }, 'remote', groups, pinned)).toBe(false)
-    expect(machineConversation(st, '', groups, {}, { pane: 'coord' }, pinned)).toBeUndefined()
-    // Pinned to every tab, and a plain agent on the same machine keeps its own place.
-    expect(conversationIn(st, { pane: 'coord' }, 'away', groups, [{ terminal: 'remote/t1', tabMachines: null }])).toBe(true)
-    expect(conversationIn(st, { pane: 'remote-agent' }, '', groups, pinned)).toBe(false)
+  it('remembers and restores a coordinator by its live pane base, not its workspace machine', () => {
+    const places = [{ terminal: coordinatorAddress, base: 'remote' }]
+    expect(conversationIn(s, coordinator, '', groups, places)).toBe(false)
+    expect(machineConversation(s, '', groups, { '': coordinator }, coordinator, places)).toBeNull()
+    for (const pick of ['remote', '*group:work']) {
+      expect(conversationIn(s, coordinator, pick, groups, places)).toBe(true)
+      expect(machineConversation(s, pick, groups, {}, coordinator, places)).toBeUndefined()
+      expect(machineConversation(s, pick, groups, { [pick]: coordinator }, null, places)).toEqual(coordinator)
+    }
+    expect(conversationIn(s, remote, 'remote', groups, places)).toBe(true)
+  })
+  it('does not remember or restore a stale coordinator on its workspace machine', () => {
+    const places = [{ terminal: coordinatorAddress, base: undefined }]
+    expect(conversationIn(s, coordinator, '', groups, places)).toBe(false)
+    expect(machineConversation(s, '', groups, { '': coordinator }, coordinator, places)).toBeNull()
+    expect(conversationIn(s, coordinator, '*', groups, places)).toBe(true)
   })
   it('ignores broken storage and invalid entries', () => {
     for (const raw of ['null', '[]', 'broken', '42']) expect(readConversationMemory(raw)).toEqual({})

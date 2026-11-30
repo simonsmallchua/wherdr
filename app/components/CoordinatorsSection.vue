@@ -1,14 +1,13 @@
 <script setup lang="ts">
 // The COORDINATORS section under Alfred (AlfredRow, which coordinates all projects) at
-// the top of the agent list: the project coordinators that run, or whose
-// conversation stopped (its terminal ended), those the home tab picked shows
-// (useMachineBar.projectOnBar). One tap opens its conversation, or asks whether
-// to resume the stopped one or start a new one. Its menu (right click, or long
+// the top of the agent list. All shows running and stopped conversations; a
+// machine or group only shows those running there. One tap opens a conversation,
+// or asks whether to resume the stopped one or start a new one. Its menu (right click, or long
 // press on a touch screen) opens its board, its settings or autopilot tab,
 // renames it inline, mutes it, restarts it with another agent (which becomes
 // its default) or stops it. Hidden while project management is off.
-// A workspace's coordinator (workspaces.md) shows as its workspace's row, under
-// its tab group: its members' tasks working and waiting for the user, and their
+// A workspace's coordinator (workspaces.md) shows as its workspace's row:
+// its members' tasks working and waiting for the user, and their
 // key badges (a small square on one with a task waiting), which a tap expands into
 // the list (one tap opens a member's board), each member with its own counts.
 // "n waiting for you" leads to the waiting task (openWaiting).
@@ -20,10 +19,17 @@ import type { Pane } from '#shared/types'
 import { HIDDEN_MARK, dropSlots, orderKeys } from '#shared/pm/coordinatorOrder'
 import { AGY_MODELS, validModel } from '#shared/pm/workflow'
 import { paneGroup } from '#shared/spaces'
+import { machineOnTab } from '~/utils/projectTabs'
 
 const busy = ref('')
 const error = ref('')
-const rows = computed(() => projectCoordinators.value.filter(c => (coordinatorPane(c) || coordinatorStopped(c)) && projectOnBar(c.project)))
+const rows = computed(() => {
+  const selection = machineBarSelection.value
+  return projectCoordinators.value.filter((c) => {
+    const p = coordinatorPane(c)
+    return machineOnTab(livePaneBase(p), selection) && (!!p || coordinatorStopped(c))
+  })
+})
 
 // The user's order, and the Hidden group (collapsed by default, this device).
 const sorted = computed(() => {
