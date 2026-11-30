@@ -5,8 +5,8 @@ import { BAR_ALL, type MachineGroup } from './machineBar'
 export { PROJECT_TABS, PROJECT_TAB_LABEL, type ProjectTab } from '../../shared/pm/places'
 export const projectTab = (q: unknown): ProjectTab => (PROJECT_TABS as readonly unknown[]).includes(q) ? q as ProjectTab : 'general'
 
-// Which home tab (machine bar) shows a project: its coordinator and its tasks
-// to handle. A project has tab machines: those of the group it is pinned to,
+// Which home tab (machine bar) shows a project and its tasks to handle.
+// A project has tab machines: those of the group it is pinned to,
 // every machine (null) when pinned to all tabs, or by default (no pin, or the
 // group was deleted) its allowed machines but those paused for it, unless one
 // of its tasks still runs there. A tab shows it when they meet.
@@ -23,16 +23,18 @@ export function projectTabMachines(project: { machines: readonly string[], pause
 export const projectOnTab = (tabMachines: readonly string[] | null, selection: readonly string[] | null) =>
   !selection || !tabMachines || tabMachines.some(m => selection.includes(m))
 
-// What a home tab counts, for its counters and its badge alike: the agent rows
-// it lists (by their machine's base key) and the coordinators it shows.
-// Alfred shows on every tab (tabMachines null); a coordinator waiting for the
-// user (a proposal to answer) counts in Your turn.
+// A pane belongs to its base machine, and All can show rows without a live pane.
+export const machineOnTab = (base: string | undefined, selection: readonly string[] | null): boolean =>
+  selection === null || (base !== undefined && selection.includes(base))
+
+// Counters and badges count the agent rows and only live coordinators. A
+// coordinator waiting for the user (a proposal to answer) counts in Your turn.
 export type CountGroup = 'blocked' | 'working' | 'ready'
 export interface TabCounted { group: CountGroup }
-export function tabCounts(rows: readonly (TabCounted & { base: string })[], coordinators: readonly (TabCounted & { tabMachines: readonly string[] | null })[], selection: readonly string[] | null) {
+export function tabCounts(rows: readonly (TabCounted & { base: string })[], coordinators: readonly (TabCounted & { base: string | undefined })[], selection: readonly string[] | null) {
   const counts: Record<CountGroup, number> = { blocked: 0, working: 0, ready: 0 }
-  for (const r of rows) if (!selection || selection.includes(r.base)) counts[r.group]++
-  for (const c of coordinators) if (projectOnTab(c.tabMachines, selection)) counts[c.group]++
+  for (const { base, group } of rows) if (machineOnTab(base, selection)) counts[group]++
+  for (const { base, group } of coordinators) if (base !== undefined && machineOnTab(base, selection)) counts[group]++
   return counts
 }
 export const countsTotal = (c: Record<CountGroup, number>) => c.blocked + c.working + c.ready
