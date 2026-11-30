@@ -225,10 +225,12 @@ function onBarDown(e: PointerEvent, id: string, label: string) {
   barPressed = { id, label }
   barLp.down(e)
 }
-// A single tab, or "All" and the only machine (the same list): no bar.
+// Hide a lone tab, or All and the only machine when All is selected.
+// Keep the bar when that machine is selected so All remains reachable.
 const barShown = computed(() => {
   const tabs = barEntries.value.filter(b => b.id !== BAR_ALL)
-  return tabs.length > 1 || (tabs.length === 1 && barEntries.value.length > 1 && (machineBaseKeys.value.length > 1 || !barMachine(tabs[0]!.id)))
+  return tabs.length > 1 || (tabs.length === 1 && barEntries.value.length > 1
+    && (machineBarPick.value === tabs[0]!.id || machineBaseKeys.value.length > 1 || !barMachine(tabs[0]!.id)))
 })
 // One online machine: its own quotas join the shared ones at the top.
 const oneMachine = computed(() => (onlineMachines.value.length === 1 ? onlineMachines.value[0]! : null))

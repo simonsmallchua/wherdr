@@ -80,8 +80,26 @@ it('shows and counts Home coordinators on the tabs where their panes run, not wh
     expect.soft(await shownOn('laptop')).toEqual(laptop)
     expect.soft(await shownOn(studio)).toEqual(laptop)
 
+    await tab('').trigger('click')
+    expect(tab('').attributes('aria-pressed')).toBe('true')
+    machineGroups.value = []
+    herdrState.value = {
+      ok: true,
+      machines: [machine('', 'Server')],
+      panes: [panes[3]!],
+      workspaces: herdrState.value.workspaces.filter(workspace => workspace.machine === ''),
+    }
+    await w.vm.$nextTick()
+
+    expect(w.find('[data-bar-id="*"]').exists()).toBe(true)
+    expect(tab('').attributes('aria-pressed')).toBe('true')
+    expect(tab('*').attributes('aria-pressed')).toBe('false')
+    expect(hasAlfred()).toBe(false)
+    expect(names()).toEqual([])
+
     await tab('*').trigger('click')
-    expect(hasAlfred()).toBe(true)
+    expect(w.find('[data-bar-id="*"]').exists()).toBe(false)
+    expect(w.get('[data-testid="alfred"]').text()).toContain('Not started')
     const stopped = rows().find(row => row.get('[data-testid="coordinator-name"]').text() === 'Stopped project')!
     expect(stopped.text()).toContain('Stopped')
     await stopped.trigger('click')
