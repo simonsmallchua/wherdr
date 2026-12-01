@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// Alfred, wherdr's assistant: the first row of the agent list, always there
-// (projects on or off). Not started: a greyed row; the first time, a sheet
+// Alfred, wherdr's assistant: the first row of the agent list (projects on or
+// off), on All or on the tab where it runs. Not started: a greyed row; the first time, a sheet
 // asks for its program (the offered agents of Settings › Agents installed on
 // wherdr's machine, in the user's order; no model: the user changes it inside Alfred), remembered after. Its menu
 // (right click, or long press on a touch screen) restarts it with another
@@ -10,7 +10,8 @@
 import { MAIN } from '#shared/pm/coordinator'
 import type { AlfredProgram } from '#shared/pm/alfred'
 
-const props = defineProps<{ banner?: boolean }>()
+// Home may hide the visuals, but still needs the poller for its first-load gate.
+const props = defineProps<{ banner?: boolean, homeHidden?: boolean }>()
 const busy = ref(false)
 const error = ref('')
 const sheet = ref(false)
@@ -71,7 +72,7 @@ onUnmounted(() => clearInterval(timer))
 </script>
 
 <template>
-  <div class="alfred-card press-row" :class="{ on: !!alfredPane, banner, sel: selected }">
+  <div v-if="!homeHidden" class="alfred-card press-row" :class="{ on: !!alfredPane, banner, sel: selected }">
   <UContextMenu :disabled="sheetMenus || banner" :items="rowMenu.dropdown(menu)" :press-open-delay="700" :ui="{ content: 'hw-dropdown' }" @update:open="rowMenu.opened">
   <div class="alfred" data-testid="alfred" :class="{ on: !!alfredPane, sel: selected }" v-on="rowMenu.on(menu, name)">
     <button type="button" class="alfred-open" :disabled="busy" data-testid="alfred-open" :aria-current="selected ? 'page' : undefined" @click="open">
@@ -86,9 +87,9 @@ onUnmounted(() => clearInterval(timer))
   </div>
   </UContextMenu>
   </div>
-  <p v-if="error" class="error alfred-error">{{ error }}</p>
+  <p v-if="!homeHidden && error" class="error alfred-error">{{ error }}</p>
 
-  <AppSheet v-model:open="sheet" :title="alfredPane ? tl(`Restart ${name} with…`, `Relancer ${name} avec…`) : alfred?.program ? tl(`Start ${name} with…`, `Lancer ${name} avec…`) : tl('Your assistant’s agent', 'L’agent de ton assistant')">
+  <AppSheet v-if="!homeHidden" v-model:open="sheet" :title="alfredPane ? tl(`Restart ${name} with…`, `Relancer ${name} avec…`) : alfred?.program ? tl(`Start ${name} with…`, `Lancer ${name} avec…`) : tl('Your assistant’s agent', 'L’agent de ton assistant')">
     <div class="sheet-form" data-testid="alfred-sheet">
       <p class="alfred-note">
         {{ alfred?.program

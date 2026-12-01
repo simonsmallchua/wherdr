@@ -20,7 +20,7 @@ import { onceEvery } from '~/utils/onceEvery'
 import { listMode } from '~/utils/layoutMode'
 import { stateMachines } from '~/utils/homeGrouping'
 import { BAR_ALL, barMachineSelection } from '~/utils/machineBar'
-import { type CountGroup, countsTotal, tabCounts } from '~/utils/projectTabs'
+import { type CountGroup, countsTotal, machineOnTab, tabCounts } from '~/utils/projectTabs'
 import { individualAgentRows, individualAgentTitle, isIndividualAgentRow } from '~/utils/homeAgentRows'
 import { boardEntry } from '~/utils/boardEntry'
 import { groupTaskAgents } from '~/utils/taskAgentRow'
@@ -55,8 +55,7 @@ const HomePollers = defineComponent({
 })
 // Ended timed mutes are dropped from the notification exceptions.
 useNotificationRekey()
-// Counters follow the selected machine or group; unreachable machines stay out.
-const baseOfPane = (p: Pane) => { const m = machineInfo(p.machine); return m ? m.baseKey ?? m.key : p.machine || '' }
+const alfredOnBar = computed(() => machineOnTab(livePaneBase(alfredPane.value), machineBarSelection.value))
 // First load (WHR-329, useHomeLoad): skeletons until every section's first read
 // is in, then the whole list in one paint; never back to skeletons after. A
 // short load shows none (useDelayedFlag); herdr-core down shows its notice. A
@@ -170,13 +169,13 @@ const stateGroups = computed(() => groupsOf(stateEntries.value.map(e => e.lead.r
 // the list, not the terminals, and its running coordinators.
 const countGroup = (g: RowGroup): CountGroup => (g === 'unknown' ? 'ready' : g)
 const countedRows = computed(() => standaloneRows(spaceRows(st.value)).filter(r => !paneStale(r.lead))
-  .map(r => ({ base: baseOfPane(r.lead), group: countGroup(rowGroup(r)) })))
+  .map(r => ({ base: paneBase(r.lead), group: countGroup(rowGroup(r)) })))
 const countedCoordinators = computed(() => [
-  ...(alfredPane.value && !paneStale(alfredPane.value) ? [{ tabMachines: null, group: countGroup(paneGroup(alfredPane.value)) }] : []),
+  ...(alfredPane.value ? [{ base: livePaneBase(alfredPane.value), group: countGroup(paneGroup(alfredPane.value)) }] : []),
   ...projectCoordinators.value.flatMap((c) => {
     const p = coordinatorPane(c)
-    return p && !paneStale(p)
-      ? [{ tabMachines: projectTabPlaces.value.get(c.project) ?? null, group: c.proposal ? 'blocked' as const : countGroup(paneGroup(p)) }]
+    return p
+      ? [{ base: livePaneBase(p), group: c.proposal ? 'blocked' as const : countGroup(paneGroup(p)) }]
       : []
   }),
 ])
@@ -226,10 +225,12 @@ function onBarDown(e: PointerEvent, id: string, label: string) {
   barPressed = { id, label }
   barLp.down(e)
 }
-// A single tab, or "All" and the only machine (the same list): no bar.
+// Hide a lone tab, or All and the only machine when All is selected.
+// Keep the bar when that machine is selected so All remains reachable.
 const barShown = computed(() => {
   const tabs = barEntries.value.filter(b => b.id !== BAR_ALL)
-  return tabs.length > 1 || (tabs.length === 1 && barEntries.value.length > 1 && (machineBaseKeys.value.length > 1 || !barMachine(tabs[0]!.id)))
+  return tabs.length > 1 || (tabs.length === 1 && barEntries.value.length > 1
+    && (machineBarPick.value === tabs[0]!.id || machineBaseKeys.value.length > 1 || !barMachine(tabs[0]!.id)))
 })
 // One online machine: its own quotas join the shared ones at the top.
 const oneMachine = computed(() => (onlineMachines.value.length === 1 ? onlineMachines.value[0]! : null))
@@ -538,7 +539,7 @@ function resetListWidth() {
       <!-- Mounted while hidden: each section reads its data, shown once all have. -->
       <div v-show="listShown && !homeSkeleton" data-testid="home-sections">
       <!-- Reviews first: right under Alfred, above a long Coordinators section. -->
-      <AlfredRow v-if="st.ok" />
+      <AlfredRow v-if="st.ok" :home-hidden="!alfredOnBar" />
       <ReviewCard v-if="st.ok" />
       <CoordinatorsSection v-if="st.ok" />
 

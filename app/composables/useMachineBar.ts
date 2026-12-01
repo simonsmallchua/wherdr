@@ -1,10 +1,12 @@
 // Machine bar of the home list (utils/machineBar.ts): its settings and the
 // current choice.
+import type { Pane } from '#shared/types'
 import { flag, syncedRef } from './useSyncedSettings'
 import { readProjectTabs } from '#shared/settings'
 import { BAR_ALL, groupedBarItems, barMachineSelection, barPick, readBarList, readBarPick, readMachineGroups } from '~/utils/machineBar'
 import { projectTabMachines, tabHolds } from '~/utils/projectTabs'
-import { projectCoordinators } from './useCoordinators'
+import { alfred, alfredPane, coordinatorPane, coordinators, projectCoordinators } from './useCoordinators'
+import { herdrState, machineInfo, offlineView, paneStale } from './useHerdr'
 
 const store = {
   get(k: string) { try { return localStorage.getItem(k) } catch { return null } },
@@ -52,8 +54,8 @@ export function resetMachineBar() {
 export const projectTabs = syncedRef('projectTabs', readProjectTabs, v => JSON.stringify(v), { deep: true })
 
 // Each project's tab machines (utils/projectTabs.ts), by its fixed key.
-// Alfred is not in it: it shows on every tab. A workspace not pinned shows
-// under its tab group; its members (no coordinator of their own) show where it does.
+// A workspace not pinned shows under its tab group; its members (no coordinator
+// of their own) show where it does. Home's coordinator rows use live panes instead.
 export const projectTabPlaces = computed(() => new Map(projectCoordinators.value.flatMap((c) => {
   const place = projectTabMachines({ machines: c.machines ?? [], paused: c.paused, busy: c.busy }, projectTabs.value[c.project] ?? c.workspace?.group, machineGroups.value)
   return [[c.project, place] as const, ...(c.workspace?.members ?? []).map(m => [m.key, place] as const)]
@@ -69,6 +71,23 @@ export function barItemLabel(id: string) {
   const m = machines.value.find(x => (x.baseKey ?? x.key) === id)
   return group?.name || (m && machineName(m.key)) || id || t('This machine')
 }
-// Where each running coordinator's conversation belongs (machineConversation.ts).
-export const coordinatorPlaces = computed(() => projectCoordinators.value.flatMap(c =>
-  c.terminal ? [{ terminal: c.terminal, tabMachines: projectTabPlaces.value.get(c.project) ?? null }] : []))
+// Named sessions follow their base machine.
+export function paneBase(p: Pane): string {
+  const m = machineInfo(p.machine)
+  return m?.baseKey ?? m?.key ?? (p.machine || '')
+}
+
+export function livePaneBase(p: Pane | undefined): string | undefined {
+  if (!p || !herdrState.value.ok || offlineView.value || paneStale(p)) return undefined
+  return paneBase(p)
+}
+
+// Known coordinator addresses, even if their pane is not live (machineConversation.ts).
+export const coordinatorPlaces = computed(() => {
+  const places = coordinators.value.flatMap(c =>
+    c.terminal ? [{ terminal: c.terminal, base: livePaneBase(coordinatorPane(c)) }] : [])
+  // Alfred is also available with project management off.
+  const terminal = alfred.value?.terminal
+  if (terminal && !places.some(p => p.terminal === terminal)) places.push({ terminal, base: livePaneBase(alfredPane.value) })
+  return places
+})
