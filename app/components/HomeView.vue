@@ -180,8 +180,16 @@ const countedCoordinators = computed(() => [
       : []
   }),
 ])
+// Badges leave coordinators out unless Settings › Machine tabs asks for them:
+// then the live ones count on the machine their pane runs on (once each).
+const liveBase = (p: Pane) => { const m = machineInfo(p.machine); return m ? m.baseKey ?? m.key : p.machine || '' }
+const badgeCoordinatorBases = computed(() => (machineBarCoordinators.value
+  ? [alfredPane.value, ...projectCoordinators.value.map(coordinatorPane)].flatMap(p => (p && !paneStale(p) ? [liveBase(p)] : []))
+  : []))
 const barEntries = computed(() => machineBarShown.value.map((id) => {
-  const n = countsTotal(tabCounts(countedRows.value, countedCoordinators.value, barMachineSelection(id, machineGroups.value)))
+  const selection = barMachineSelection(id, machineGroups.value)
+  const n = countsTotal(tabCounts(countedRows.value, [], selection))
+    + badgeCoordinatorBases.value.filter(b => !selection || selection.includes(b)).length
   if (id === BAR_ALL) return { id, label: t('All'), status: null, title: undefined, n }
   const group = machineGroups.value.find(g => g.id === id)
   if (group) return { id, label: group.name, status: null, title: group.name, n }
