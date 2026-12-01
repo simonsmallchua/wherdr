@@ -336,7 +336,9 @@ field, so nothing moves when it comes or goes.
 - **Display** (`#/settings?section=conversation&tab=display`, the default): default pane view,
   typewriter, reply style, quoted replies and **Tool actions**. The typewriter's sample reply
   sits under **Show me** (closed by default; it plays once on opening, ↻ replays it, **Hide**
-  folds it).
+  folds it). The preview card also shows a sample omp tool group in the selected **Tool
+  actions** mode: its rows in Full, only the header (tap to expand and collapse) in Compact, and
+  nothing in None.
 - **Dictation** (`#/settings?section=conversation&tab=dictation`): off, on this device (its
   models), online, and the rewrite pass ([Dictation design](dictation.md)). A dictation error's
   **Settings** button opens this tab.
