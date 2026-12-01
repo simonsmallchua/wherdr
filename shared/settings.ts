@@ -10,7 +10,7 @@ export const SYNCED_SETTINGS = [
   // Appearance
   'theme', 'themeMode', 'customThemes',
   // Machine bar and groups
-  'machineBar', 'machineBarOrder', 'machineBarHidden', 'machineGroups',
+  'machineBar', 'machineBarCoordinators', 'machineBarOrder', 'machineBarHidden', 'machineGroups',
   // Which home tab shows each project (see readProjectTabs)
   'projectTabs',
   // Home list (the removed compactList, compactListV2 and showShells are
