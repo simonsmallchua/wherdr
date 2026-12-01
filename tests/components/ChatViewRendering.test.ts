@@ -68,7 +68,9 @@ describe('conversation rendering', () => {
 
       conversationToolActions.value = 'compact'
       await nextTick()
-      expect(w.get('[data-testid="tool-summary"]').text()).toMatch(/^Command\s*· 0 tools used$/)
+      expect(w.get('[data-testid="tool-summary"]').text()).toMatch(/^omp\s*1 actions\s*Command$/)
+      expect(w.find('.tools.omp-console.live').exists()).toBe(true)
+      expect(w.find('.omp-tool').exists()).toBe(false)
 
       conversationToolActions.value = 'none'
       await nextTick()
@@ -111,9 +113,10 @@ describe('conversation rendering', () => {
       conversationToolActions.value = 'compact'
       await nextTick()
       const summary = w.get('[data-testid="tool-summary"]')
-      expect(summary.text()).toBe('3 tools used')
+      expect(summary.text()).toMatch(/^omp\s*4 actions/)
       expect(summary.attributes('aria-expanded')).toBe('false')
-      expect(w.find('.omp-console').exists()).toBe(false)
+      expect(w.findAll('.omp-console')).toHaveLength(1)
+      expect(w.find('.omp-tool').exists()).toBe(false)
       expect(w.findAll('.tool-thumbs .msg-img')).toHaveLength(1)
 
       await summary.trigger('click')
@@ -157,7 +160,7 @@ describe('conversation rendering', () => {
     try {
       const summary = () => w.get('[data-testid="tool-summary"]')
       await expect.poll(() => w.find('[data-testid="tool-summary"]').exists()).toBe(true)
-      expect(summary().text()).toMatch(/^Read\s*· 1 tool used$/)
+      expect(summary().text()).toMatch(/^omp\s*2 actions\s*Read$/)
       expect(summary().attributes('aria-expanded')).toBe('false')
       expect(w.get('.chat-status').text()).toContain('OMP is working…')
       expect(w.get('.msg-error-text').text()).toBe('The provider did not respond.')
@@ -171,8 +174,8 @@ describe('conversation rendering', () => {
       const finishing = { ...active, preview: 'Handling the result' }
       herdrState.value = { ok: true, workspaces: [], panes: [finishing] }
       await w.setProps({ pane: finishing })
-      await expect.poll(() => summary().text()).toMatch(/^2 tools used\s*· Tool failed$/)
-      expect(summary().get('.tool-leading').classes()).not.toContain('spin')
+      await expect.poll(() => summary().text()).toMatch(/^omp\s*2 actions\s*Tool failed$/)
+      expect(w.get('.omp-console').classes()).not.toContain('live')
       expect(w.get('.chat-status').text()).toContain('OMP is working…')
       expect(summary().attributes('aria-expanded')).toBe('false')
       expect(w.find('.omp-tool').exists()).toBe(false)
@@ -184,6 +187,39 @@ describe('conversation rendering', () => {
       expect(w.find('.omp-tool-out').exists()).toBe(false)
       await w.get('.omp-tool.err .omp-tool-head').trigger('click')
       expect(w.get('.omp-tool-out pre').text()).toBe('File not found.')
+    } finally { w.unmount() }
+  })
+
+  it('shows a collapsed OMP group as one disclosure header with its total time', async () => {
+    const idle = { ...pane, status: 'idle' as const }
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    conversationToolActions.value = 'compact'
+    const call = (second: number, target: string, ms: number): ChatItem => ({
+      role: 'tool', name: 'Bash', text: target, toolPending: false, ts: `2026-01-01T00:00:0${second}Z`,
+      omp: { title: 'Bash', target, ms, out: 'ok' },
+    })
+    items = [call(0, 'du -sh build', 50), call(1, 'du -sh src', 40), call(2, 'du -sh docs', 40)]
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [] } })
+    try {
+      await expect.poll(() => w.findAll('.omp-console')).toHaveLength(1)
+      const head = w.get('[data-testid="tool-summary"]')
+      expect(w.findAll('[data-testid="tool-summary"]')).toHaveLength(1)
+      expect(w.findAll('.omp-console-head')).toHaveLength(1)
+      expect(w.text()).not.toContain('tools used')
+      expect(head.element.tagName).toBe('BUTTON')
+      expect(head.text()).toMatch(/^omp\s*3 actions\s*Σ 0\.13s$/)
+      expect(head.attributes('aria-expanded')).toBe('false')
+      expect(w.find('.omp-tool').exists()).toBe(false)
+      expect(w.text()).not.toContain('du -sh')
+
+      await head.trigger('click')
+      expect(head.attributes('aria-expanded')).toBe('true')
+      expect(w.findAll('.omp-tool')).toHaveLength(3)
+      expect(w.findAll('.omp-console-head')).toHaveLength(1)
+
+      await head.trigger('click')
+      expect(head.attributes('aria-expanded')).toBe('false')
+      expect(w.find('.omp-tool').exists()).toBe(false)
     } finally { w.unmount() }
   })
 
@@ -463,7 +499,7 @@ describe('conversation rendering', () => {
 
       conversationToolActions.value = 'compact'
       await nextTick()
-      expect(w.get('.chat').text()).not.toContain(wall)
+      expect(w.find('.omp-tool-wall').exists()).toBe(false)
       expect(count()).toBe('1/2')
       await w.get('[data-testid="tool-summary"]').trigger('click')
       expect(w.get('.omp-tool-wall').text()).toBe(wall)

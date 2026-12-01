@@ -352,6 +352,8 @@ Each setting says whether it is saved on this device or follows you on every dev
   running, the summary shows its short name and how many tools have finished. When the group
   finishes, it shows only the count. A badge marks failures without opening the group, and
   command text stays out of the summary. Expand the group to see the usual tool details.
+  An OMP group is the usual OMP console header (`OMP  3 ACTIONS  Σ 0.13s`), collapsed: select it
+  to show its action rows under it, and again to hide them.
 - **Full** (default): shows the usual tool actions and details, with their existing folding
   behavior.
 - **None**: hides the agent's tool action rows and inline details, but keeps images, replies,
