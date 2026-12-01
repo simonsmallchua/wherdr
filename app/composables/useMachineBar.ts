@@ -14,6 +14,8 @@ const store = {
 // The bar's settings and the groups follow the user across devices (kept on
 // the server, useSyncedSettings.ts); the item last tapped stays on the device.
 export const machineBarOn = syncedRef('machineBar', flag.read(true), flag.write)
+// Whether the tabs' badges also count live coordinators (Alfred and the projects'); off by default.
+export const machineBarCoordinators = syncedRef('machineBarCoordinators', flag.read(false), flag.write)
 export const machineBarOrder = syncedRef<string[]>('machineBarOrder', readBarList, v => JSON.stringify(v), { deep: true })
 export const machineBarHidden = syncedRef<string[]>('machineBarHidden', readBarList, v => JSON.stringify(v), { deep: true })
 // The item last tapped (BAR_ALL, a group's ID, or a machine's base key).
