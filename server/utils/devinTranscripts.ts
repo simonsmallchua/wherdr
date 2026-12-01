@@ -195,6 +195,7 @@ export function parseDevin(steps: Step[], all: Step[] = steps, imagesByRef?: Map
       items.push({
         role: 'tool', name: title, text: clip(String(summary || title)), ts,
         ref: imgRef || ref(`t${index}`),
+        ...(call.id ? { toolPending: !hit } : {}),
         ...(imgRef && imageHashes(imgRef) ? { hashes: imageHashes(imgRef) } : {}),
         ...(output ? { out: output } : {}),
         ...(toolError(hit?.result) ? { error: true } : {}),

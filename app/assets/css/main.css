@@ -1294,6 +1294,13 @@ body.short-bottom { --safe-bottom: 0px; }
 }
 .omp-console-title { font-weight: 700; color: var(--omp-color); }
 .omp-console-total { margin-left: auto; letter-spacing: .02em; text-transform: none; font-variant-numeric: tabular-nums; }
+button.omp-console-head { width: 100%; text-align: left; cursor: pointer; align-items: center; }
+button.omp-console-head:hover .omp-console-title { text-decoration: underline; }
+.omp-console-head.collapsed { border-bottom-color: transparent; }
+.omp-console-live { min-width: 0; overflow: hidden; text-overflow: ellipsis; text-transform: none; letter-spacing: .02em; color: var(--omp-color); }
+.omp-console-err { text-transform: none; letter-spacing: .02em; }
+.omp-console-chev { align-self: center; }
+@media (pointer: coarse) { button.omp-console-head { min-height: 44px; } }
 .omp-console-more { display: block; width: 100%; padding: 5px 10px 0; text-align: left; font: 400 11px/18px var(--mono); color: var(--dim); cursor: pointer; }
 .omp-console-more:hover { color: var(--text); }
 .omp-tool { --tool-color: var(--omp-color); min-width: 0; padding: 0 10px; }

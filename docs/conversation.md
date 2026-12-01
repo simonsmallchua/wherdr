@@ -364,7 +364,7 @@ field, so nothing moves when it comes or goes.
 - **Display** (`#/settings?section=conversation&tab=display`, the default): default pane view,
   **Copy on select** (selecting text with the mouse, in a conversation or the terminal, copies it at
   once and shows *Copied*; never in a text field; on by default on a computer, off on a phone),
-  typewriter, reply style and quoted replies. The typewriter's sample reply sits under **Show me**
+  typewriter, reply style, quoted replies and **Tool actions**. The typewriter's sample reply sits under **Show me**
   (closed by default; it plays once on opening, ↻ replays it, **Hide** folds it).
 - **Dictation** (`#/settings?section=conversation&tab=dictation`): off, on this device (its
   models), online, and the rewrite pass ([Dictation design](dictation.md)). A dictation error's
@@ -374,3 +374,20 @@ field, so nothing moves when it comes or goes.
   The voice list and Test.
 
 Each setting says whether it is saved on this device or follows you on every device.
+
+**Tool actions** follows you across devices and applies to every agent's conversation:
+
+- **Compact**: shows one summary per group of consecutive tool actions. While a tool is
+  running, the summary shows its short name and how many tools have finished. When the group
+  finishes, it shows only the count. A badge marks failures without opening the group, and
+  command text stays out of the summary. Expand the group to see the usual tool details.
+  An OMP group is the usual OMP console header (`OMP  3 ACTIONS  Σ 0.13s`), collapsed: select it
+  to show its action rows under it, and again to hide them.
+- **Full** (default): shows the usual tool actions and details, with their existing folding
+  behavior.
+- **None**: hides the agent's tool action rows and inline details, but keeps images, replies,
+  approvals, commands you ran and the working status visible.
+
+Changes apply immediately to both earlier and current tool groups, including conversations open
+in another tab. Search still finds tool actions in every mode, even when their details are not
+shown. The setting does not change transcript collection or Terminal behavior.

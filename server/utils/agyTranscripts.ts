@@ -291,6 +291,7 @@ export function parseAgy(kept: AgyStep[], doc: AgyDoc): ChatItem[] {
         const hit = call.id ? doc.results.get(call.id) : undefined
         items.push({
           role: 'tool', name: call.name, text: agyToolSummary(call.name, call.args), ts: s.ts, ref: ref(`t${n}`),
+          ...(call.id ? { toolPending: !hit } : {}),
           ...(hit?.out ? { out: hit.out } : {}),
           ...(hit?.error ? { error: true } : {}),
         })
