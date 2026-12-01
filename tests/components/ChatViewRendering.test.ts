@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import AgentView from '~/components/AgentView.vue'
 import ChatView from '~/components/ChatView.vue'
 import { lightboxSet, lightboxSrc } from '~/composables/useUi'
-import { herdrState } from '~/composables/useHerdr'
+import { conversationToolActions, eventsOpen, herdrState } from '~/composables/useHerdr'
 import type { ChatItem, Pane } from '#shared/types'
 import { parseLines } from '../../server/utils/transcripts'
 import ompErrors from '../fixtures/omp-errors.jsonl?raw'
@@ -15,7 +16,13 @@ let items: ChatItem[] = []
 registerEndpoint('/api/chat', () => ({ available: true, token: 'rendering', file: '/tmp/demo/transcript.jsonl', items }))
 
 describe('conversation rendering', () => {
-  afterEach(() => { lightboxSrc.value = null; lightboxSet.value = []; herdrState.value = { ok: false, workspaces: [], panes: [] } })
+  afterEach(() => {
+    conversationToolActions.value = 'full'
+    eventsOpen.value = false
+    lightboxSrc.value = null
+    lightboxSet.value = []
+    herdrState.value = { ok: false, workspaces: [], panes: [] }
+  })
 
   it('renders the saved Devin checkpoint while the process works on its next turn', async () => {
     const working = { ...pane, agent: 'devin', status: 'working' as const }
@@ -37,31 +44,52 @@ describe('conversation rendering', () => {
     } finally { w.unmount() }
   })
 
-  it('keeps an action awaiting approval live without a finished-turn line', async () => {
-    herdrState.value = { ok: true, workspaces: [], panes: [pane] }
+  it('keeps a pending action live in Full and preserves its approval controls in None', async () => {
+    const waiting: Pane = {
+      ...pane,
+      prompt: { question: 'Allow this command?', cursor: 0, options: [{ label: 'Allow', hint: null }, { label: 'Deny', hint: null }] },
+    }
+    eventsOpen.value = true
+    herdrState.value = { ok: true, workspaces: [], panes: [waiting] }
     items = [
-      { role: 'user', text: 'Clean the build folder.', ts: '2026-01-01T00:00:00Z' },
+      { role: 'user', text: 'Check the build folder.', ts: '2026-01-01T00:00:00Z' },
       // Pending omp calls already carry their console view before any tool result.
-      { role: 'tool', text: 'rm -rf build', name: 'Bash', ts: '2026-01-01T00:00:01Z', omp: { title: 'Bash', target: 'rm -rf build', intent: 'Removing the build folder' } },
+      { role: 'tool', text: 'ls build', name: 'Bash', ts: '2026-01-01T00:00:01Z', omp: { title: 'Bash', target: 'ls build', intent: 'Checking the build folder' } },
     ]
-    const w = await mountSuspended(ChatView, { props: { pane, localQueued: [] } })
+    const w = await mountSuspended(AgentView, { props: { paneId: waiting.id, embedded: true, selectedMode: 'chat' } })
     try {
-      await expect.poll(() => w.find('.chat').text()).toContain('Clean the build folder.')
+      await expect.poll(() => w.find('.chat').text()).toContain('Check the build folder.')
       const message = w.find('.msg-user .msg-fold')
-      expect(message.element.textContent).toBe('Clean the build folder.')
+      expect(message.element.textContent).toBe('Check the build folder.')
       expect(message.isVisible()).toBe(true)
       expect(w.find('.tools.omp-console.live').isVisible()).toBe(true)
-      expect(w.find('.omp-console .omp-tool-cmd').text()).toBe('rm -rf build')
+      expect(w.find('.omp-console .omp-tool-cmd').text()).toBe('ls build')
       expect(w.findAll('.turn-end')).toHaveLength(0)
+
+      conversationToolActions.value = 'compact'
+      await nextTick()
+      expect(w.get('[data-testid="tool-summary"]').text()).toMatch(/^omp\s*1 actions\s*Command$/)
+      expect(w.find('.tools.omp-console.live').exists()).toBe(true)
+      expect(w.find('.omp-tool').exists()).toBe(false)
+
+      conversationToolActions.value = 'none'
+      await nextTick()
+      expect(w.find('.tools').exists()).toBe(false)
+      expect(w.findAll('.turn-end')).toHaveLength(0)
+      expect(w.get('.choices-q').text()).toBe('Allow this command?')
+      expect(w.findAll('.choices-list button .l').map(x => x.text())).toEqual(['Allow', 'Deny'])
+      expect(w.get('.choices-list button').isVisible()).toBe(true)
+      expect(w.get('.choices-list button').attributes('disabled')).toBeUndefined()
     } finally { w.unmount() }
   })
 
-  it('keeps a folded omp tool image outside the hidden calls and opens its viewer', async () => {
+  it('keeps one OMP preview through Full folding, Compact disclosure, and None', async () => {
     const idle = { ...pane, status: 'idle' as const }
     herdrState.value = { ok: true, workspaces: [], panes: [idle] }
     items = [
-      { role: 'tool', text: '', ts: '2026-01-01T00:00:00Z', ref: 'image-line', images: 1, omp: { title: 'Read', target: 'login.png' } },
-      ...['ls', 'git status', 'npm test'].map((target, i): ChatItem => ({ role: 'tool', text: '', ts: `2026-01-01T00:00:0${i + 1}Z`, omp: { title: 'Bash', target, out: 'ok' } })),
+      { role: 'tool', text: '', ts: '2026-01-01T00:00:00Z', ref: 'image-line', images: 1, toolPending: false, omp: { title: 'Read', target: 'login.png' } },
+      { role: 'tool', text: '', ts: '2026-01-01T00:00:01Z', toolPending: true, omp: { title: 'Bash', target: 'ls' } },
+      ...['git status', 'npm test'].map((target, i): ChatItem => ({ role: 'tool', text: '', ts: `2026-01-01T00:00:0${i + 2}Z`, toolPending: false, omp: { title: 'Bash', target, out: 'ok' } })),
       { role: 'assistant', text: 'The login button is clipped.', ts: '2026-01-01T00:00:04Z' },
     ]
     const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [] } })
@@ -78,8 +106,415 @@ describe('conversation rendering', () => {
       await thumbs[0]!.trigger('click')
       expect(lightboxSrc.value).toBe(src)
       expect(lightboxSet.value).toEqual([src])
+
+      await consoleBlock.get('.omp-console-more').trigger('click')
+      expect(consoleBlock.findAll('.omp-tool')).toHaveLength(4)
+
+      conversationToolActions.value = 'compact'
+      await nextTick()
+      const summary = w.get('[data-testid="tool-summary"]')
+      expect(summary.text()).toMatch(/^omp\s*4 actions/)
+      expect(summary.attributes('aria-expanded')).toBe('false')
+      expect(w.findAll('.omp-console')).toHaveLength(1)
+      expect(w.find('.omp-tool').exists()).toBe(false)
+      expect(w.findAll('.tool-thumbs .msg-img')).toHaveLength(1)
+
+      await summary.trigger('click')
+      expect(summary.attributes('aria-expanded')).toBe('true')
+      expect(w.findAll('.omp-tool')).toHaveLength(4)
+      expect(w.find('.omp-console-more').exists()).toBe(false)
+      expect(w.findAll('.tool-thumbs .msg-img')).toHaveLength(1)
+
+      await summary.trigger('click')
+      conversationToolActions.value = 'full'
+      await nextTick()
+      expect(w.get('.omp-console-more').attributes('aria-expanded')).toBe('true')
+      expect(w.findAll('.tool-thumbs .msg-img')).toHaveLength(1)
+
+      conversationToolActions.value = 'none'
+      await nextTick()
+      expect(w.find('.tools').exists()).toBe(false)
+      const preview = w.findAll('.tool-thumbs .msg-img')
+      expect(preview).toHaveLength(1)
+      expect(preview[0]!.attributes('src')).toBe(src)
     } finally { w.unmount() }
   })
+
+  it('counts only finished OMP calls and names the unfinished call even after a later result arrives', async () => {
+    const target = 'draft.txt'
+    const active: Pane = { ...pane, status: 'working', ompActivity: { step: `Read ${target}`, since: null } }
+    herdrState.value = { ok: true, workspaces: [], panes: [active] }
+    conversationToolActions.value = 'compact'
+    const read: ChatItem = { role: 'tool', name: 'Read', text: target, ts: '2026-01-01T00:00:02Z', toolPending: true, omp: { title: 'Read', target } }
+    const bash: ChatItem = { role: 'tool', name: 'Bash', text: 'pwd', ts: '2026-01-01T00:00:02Z', toolPending: false, omp: { title: 'Bash', target: 'pwd' } }
+    items = [
+      { role: 'user', text: 'Check the draft.', ts: '2026-01-01T00:00:00Z' },
+      { role: 'notice', name: 'error', error: true, text: 'The provider did not respond.', ts: '2026-01-01T00:00:01Z' },
+      read,
+      bash,
+    ]
+    const w = await mountSuspended(ChatView, {
+      props: { pane: active, localQueued: [] },
+      global: { stubs: { UTooltip: { template: '<slot />' } } },
+    })
+    try {
+      const summary = () => w.get('[data-testid="tool-summary"]')
+      await expect.poll(() => w.find('[data-testid="tool-summary"]').exists()).toBe(true)
+      expect(summary().text()).toMatch(/^omp\s*2 actions\s*Read$/)
+      expect(summary().attributes('aria-expanded')).toBe('false')
+      expect(w.get('.chat-status').text()).toContain('OMP is working…')
+      expect(w.get('.msg-error-text').text()).toBe('The provider did not respond.')
+      expect(w.find('.chat').text()).not.toContain(target)
+
+      items = [
+        ...items.slice(0, -2),
+        { ...read, toolPending: false, error: true, omp: { title: 'Read', target, out: 'File not found.' } },
+        bash,
+      ]
+      const finishing = { ...active, preview: 'Handling the result' }
+      herdrState.value = { ok: true, workspaces: [], panes: [finishing] }
+      await w.setProps({ pane: finishing })
+      await expect.poll(() => summary().text()).toMatch(/^omp\s*2 actions\s*Tool failed$/)
+      expect(w.get('.omp-console').classes()).not.toContain('live')
+      expect(w.get('.chat-status').text()).toContain('OMP is working…')
+      expect(summary().attributes('aria-expanded')).toBe('false')
+      expect(w.find('.omp-tool').exists()).toBe(false)
+      expect(w.findAll('.msg-error')).toHaveLength(1)
+      expect(w.find('.chat').text()).not.toContain('File not found.')
+
+      await summary().trigger('click')
+      expect(w.get('.omp-tool.err .omp-tool-cmd').text()).toBe(`read ${target}`)
+      expect(w.find('.omp-tool-out').exists()).toBe(false)
+      await w.get('.omp-tool.err .omp-tool-head').trigger('click')
+      expect(w.get('.omp-tool-out pre').text()).toBe('File not found.')
+    } finally { w.unmount() }
+  })
+
+  it('shows a collapsed OMP group as one disclosure header with its total time', async () => {
+    const idle = { ...pane, status: 'idle' as const }
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    conversationToolActions.value = 'compact'
+    const call = (second: number, target: string, ms: number): ChatItem => ({
+      role: 'tool', name: 'Bash', text: target, toolPending: false, ts: `2026-01-01T00:00:0${second}Z`,
+      omp: { title: 'Bash', target, ms, out: 'ok' },
+    })
+    items = [call(0, 'du -sh build', 50), call(1, 'du -sh src', 40), call(2, 'du -sh docs', 40)]
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [] } })
+    try {
+      await expect.poll(() => w.findAll('.omp-console')).toHaveLength(1)
+      const head = w.get('[data-testid="tool-summary"]')
+      expect(w.findAll('[data-testid="tool-summary"]')).toHaveLength(1)
+      expect(w.findAll('.omp-console-head')).toHaveLength(1)
+      expect(w.text()).not.toContain('tools used')
+      expect(head.element.tagName).toBe('BUTTON')
+      expect(head.text()).toMatch(/^omp\s*3 actions\s*Σ 0\.13s$/)
+      expect(head.attributes('aria-expanded')).toBe('false')
+      expect(w.find('.omp-tool').exists()).toBe(false)
+      expect(w.text()).not.toContain('du -sh')
+
+      await head.trigger('click')
+      expect(head.attributes('aria-expanded')).toBe('true')
+      expect(w.findAll('.omp-tool')).toHaveLength(3)
+      expect(w.findAll('.omp-console-head')).toHaveLength(1)
+
+      await head.trigger('click')
+      expect(head.attributes('aria-expanded')).toBe('false')
+      expect(w.find('.omp-tool').exists()).toBe(false)
+    } finally { w.unmount() }
+  })
+
+  it('keeps the earlier Codex call current until its own result arrives', async () => {
+    const active: Pane = { ...pane, agent: 'codex', status: 'working' }
+    herdrState.value = { ok: true, workspaces: [], panes: [active] }
+    conversationToolActions.value = 'compact'
+    const response = (second: number, payload: object) => JSON.stringify({ type: 'response_item', timestamp: `2026-01-01T00:00:0${second}Z`, payload })
+    const lines = [
+      response(0, { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Check the draft.' }] }),
+      response(1, { type: 'function_call', name: 'read_file', call_id: 'read', arguments: '{"path":"draft.txt"}' }),
+      response(2, { type: 'function_call', name: 'grep_search', call_id: 'grep', arguments: '{"pattern":"theme"}' }),
+      response(3, { type: 'function_call_output', call_id: 'grep', output: 'One match.' }),
+    ]
+    items = parseLines(lines.join('\n'), 'codex')
+    const w = await mountSuspended(ChatView, { props: { pane: active, localQueued: [] } })
+    try {
+      const summary = () => w.get('[data-testid="tool-summary"]')
+      await expect.poll(() => w.find('[data-testid="tool-summary"]').exists()).toBe(true)
+      expect(summary().text()).toMatch(/^Read\s*· 1 tool used$/)
+      expect(summary().get('.tool-leading').classes()).toContain('spin')
+
+      lines.push(response(4, { type: 'function_call_output', call_id: 'read', output: 'Theme: dark.' }))
+      items = parseLines(lines.join('\n'), 'codex')
+      const finishing = { ...active, preview: 'Reviewing the draft' }
+      herdrState.value = { ok: true, workspaces: [], panes: [finishing] }
+      await w.setProps({ pane: finishing })
+      await expect.poll(() => summary().text()).toBe('2 tools used')
+      expect(summary().get('.tool-leading').classes()).not.toContain('spin')
+      expect(summary().attributes('aria-expanded')).toBe('false')
+      expect(w.get('.chat').text()).not.toContain('draft.txt')
+    } finally { w.unmount() }
+  })
+
+  it('keeps user commands, replies, job notifications, and working status in None', async () => {
+    const command = 'printf agent-only'
+    const active: Pane = { ...pane, status: 'working', ompActivity: { step: command, since: null } }
+    herdrState.value = { ok: true, workspaces: [], panes: [active] }
+    items = [
+      { role: 'bash', text: 'printf user-only', out: 'user-only', ts: '2026-01-01T00:00:00Z' },
+      { role: 'assistant', text: 'Checking now.', ts: '2026-01-01T00:00:01Z' },
+      { role: 'job', text: '', job: { tool: 'bash', id: 'bg_demo', out: 'Background output.' }, ts: '2026-01-01T00:00:02Z' },
+      { role: 'tool', name: 'Bash', text: command, ts: '2026-01-01T00:00:03Z', omp: { title: 'Bash', target: command, out: 'Agent-only output.' } },
+    ]
+    const w = await mountSuspended(ChatView, { props: { pane: active, localQueued: [] } })
+    try {
+      await expect.poll(() => w.find('.omp-job').exists()).toBe(true)
+      expect(w.get('.chat-status').text()).toContain(command)
+      await w.get('.omp-job-head').trigger('click')
+      await w.get('.omp-run .omp-tool-head').trigger('click')
+      expect(w.get('.omp-job pre').text()).toBe('Background output.')
+
+      conversationToolActions.value = 'none'
+      await nextTick()
+      expect(w.get('.chat-status').text()).toContain('OMP is working…')
+      expect(w.get('.omp-run pre').text()).toBe('user-only')
+      expect(w.get('.omp-run .omp-tool-cmd').text()).toBe('printf user-only')
+      expect(w.get('.msg-ai').text()).toContain('Checking now.')
+      expect(w.get('.omp-job-head').text()).toContain('Background job completed')
+      expect(w.get('.omp-job-head').attributes('aria-expanded')).toBeUndefined()
+      expect(w.find('.tools:not(.omp-run)').exists()).toBe(false)
+      expect(w.find('.chat').text()).not.toMatch(/printf agent-only|Agent-only output|Background output/)
+    } finally { w.unmount() }
+  })
+
+  it('summarizes each contiguous Claude group with one disclosure and no duplicate preview', async () => {
+    const idle: Pane = { ...pane, agent: 'claude', status: 'idle' }
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    items = [
+      { role: 'tool', name: 'Read', text: 'draft.png', ref: 'image-line', images: 1, ts: '2026-01-01T00:00:00Z', toolPending: false },
+      ...['first.txt', 'second.txt', 'third.txt'].map((text, i): ChatItem => ({ role: 'tool', name: 'Read', text, ts: `2026-01-01T00:00:0${i + 1}Z`, toolPending: false })),
+      { role: 'assistant', text: 'Draft inspected.', ts: '2026-01-01T00:00:04Z' },
+      { role: 'tool', name: 'Read', text: 'other.txt', ts: '2026-01-01T00:00:05Z', toolPending: false },
+    ]
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [] } })
+    try {
+      await expect.poll(() => w.find('.tool.group .tool-trigger').exists()).toBe(true)
+      expect(w.get('.tool.group .tool-trigger').attributes('aria-expanded')).toBe('false')
+      expect(w.findAll('.tool-thumbs .msg-img')).toHaveLength(1)
+
+      conversationToolActions.value = 'compact'
+      await nextTick()
+      const summaries = w.findAll('[data-testid="tool-summary"]')
+      expect(summaries.map(x => x.text())).toEqual(['4 tools used', '1 tool used'])
+      expect(w.find('.chat').text()).not.toMatch(/draft\.png|third\.txt|other\.txt/)
+      expect(w.findAll('.tool-thumbs .msg-img')).toHaveLength(1)
+
+      await summaries[0]!.trigger('click')
+      expect(summaries[0]!.attributes('aria-expanded')).toBe('true')
+      expect(summaries[1]!.attributes('aria-expanded')).toBe('false')
+      expect(w.findAll('.tool-suffix').map(x => x.text())).toEqual(['draft.png', 'first.txt', 'second.txt', 'third.txt'])
+      expect(w.findAll('.tool-thumbs .msg-img')).toHaveLength(1)
+
+      conversationToolActions.value = 'full'
+      await nextTick()
+      expect(w.get('.tool.group .tool-trigger').attributes('aria-expanded')).toBe('false')
+      await w.get('.tool.group .tool-trigger').trigger('click')
+      expect(w.get('.tool.group .tool-trigger').attributes('aria-expanded')).toBe('true')
+      expect(w.findAll('.tool-thumbs .msg-img')).toHaveLength(1)
+
+      conversationToolActions.value = 'none'
+      await nextTick()
+      expect(w.find('.tools').exists()).toBe(false)
+      expect(w.findAll('.tool-thumbs .msg-img')).toHaveLength(1)
+      expect(w.get('.msg-ai').text()).toContain('Draft inspected.')
+    } finally { w.unmount() }
+  })
+
+  it('steps through Claude tool and reply matches without changing any disclosures', async () => {
+    const idle: Pane = { ...pane, agent: 'claude', status: 'idle' }
+    const filename = 'color-mode.ts'
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    items = [
+      ...[`drafts/${filename}`, 'notes.md', 'index.ts', `src/${filename}`].map((text, i): ChatItem => ({ role: 'tool', name: 'Read', text, ts: `2026-01-01T00:00:0${i}Z`, toolPending: false })),
+      { role: 'assistant', text: `Check \`${filename}\` again.`, ts: '2026-01-01T00:00:04Z' },
+      { role: 'tool', name: 'Read', text: `examples/${filename}`, ts: '2026-01-01T00:00:05Z', toolPending: false },
+    ]
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [] } })
+    try {
+      await expect.poll(() => w.find('.msg-ai').exists()).toBe(true)
+      const count = () => w.get('.search-count').text()
+      const searchAndStep = async () => {
+        await w.setProps({ search: true })
+        await w.get('.search-bar input').setValue(filename)
+        await expect.poll(count).toBe('4/4')
+        for (const position of ['3/4', '2/4', '1/4', '4/4']) {
+          await w.get('button[aria-label="Previous"]').trigger('click')
+          expect(count()).toBe(position)
+        }
+        await w.get('button[aria-label="Next"]').trigger('click')
+        expect(count()).toBe('1/4')
+      }
+
+      await searchAndStep()
+      const full = w.get('.tool.group .tool-trigger')
+      expect(full.attributes('aria-expanded')).toBe('false')
+      await full.trigger('click')
+      expect(full.attributes('aria-expanded')).toBe('true')
+      expect(count()).toBe('1/4') // Full's last-action preview doesn't add a second hit.
+
+      conversationToolActions.value = 'compact'
+      await nextTick()
+      expect(count()).toBe('1/4')
+      await w.setProps({ search: false })
+      await searchAndStep()
+      expect(w.findAll('[data-testid="tool-summary"]').map(s => s.attributes('aria-expanded'))).toEqual(['false', 'false'])
+      expect(w.get('.chat').text()).not.toContain(`src/${filename}`)
+
+      conversationToolActions.value = 'none'
+      await nextTick()
+      expect(count()).toBe('1/4')
+      await w.setProps({ search: false })
+      await searchAndStep()
+      expect(w.find('.tools').exists()).toBe(false)
+      expect(w.get('.chat').text()).not.toMatch(/(?:drafts|src|examples)\/color-mode\.ts/)
+      expect(w.get('.msg-ai').text()).toContain(filename)
+    } finally { w.unmount() }
+  })
+
+  it('finds OMP target and output text in None without counting its raw path twice', async () => {
+    const idle: Pane = { ...pane, status: 'idle' }
+    const target = 'build-notes.txt', path = `/tmp/demo/${target}`
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    conversationToolActions.value = 'none'
+    items = [
+      { role: 'tool', name: 'Read', text: path, ts: '2026-01-01T00:00:00Z', toolPending: false, omp: { title: 'Read', target } },
+      { role: 'tool', name: 'Bash', text: 'ls', ts: '2026-01-01T00:00:00Z', toolPending: false, omp: { title: 'Bash', target: 'ls', out: target } },
+      { role: 'assistant', text: 'Done.', ts: '2026-01-01T00:00:01Z' },
+    ]
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [], search: true } })
+    try {
+      await expect.poll(() => w.find('.msg-ai').exists()).toBe(true)
+      const input = w.get('.search-bar input')
+      await input.setValue(target)
+      await expect.poll(() => w.get('.search-count').text()).toBe('2/2')
+      await input.setValue(path)
+      await expect.poll(() => w.get('.search-count').text()).toBe('1/1')
+      expect(w.get('.chat').text()).not.toContain(target)
+    } finally { w.unmount() }
+  })
+
+  it('finds background job output once without opening or losing the notification', async () => {
+    const idle = { ...pane, status: 'idle' as const }
+    const output = 'artifact accepted'
+    const wall = '0.71s'
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    items = [
+      { role: 'job', text: '', job: { tool: 'bash', id: 'bg_artifact', out: output }, ms: 710, ts: '2026-01-01T00:00:00Z' },
+    ]
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [], search: true } })
+    try {
+      await expect.poll(() => w.find('.omp-job').exists()).toBe(true)
+      const input = w.get('.search-bar input')
+      const count = () => w.get('.search-count').text()
+      const head = w.get('.omp-job-head')
+      await input.setValue(output)
+      await expect.poll(count).toBe('1/1')
+      expect(head.attributes('aria-expanded')).toBe('false')
+      expect(w.find('.omp-job pre').exists()).toBe(false)
+
+      await head.trigger('click')
+      expect(w.get('.omp-job pre').text()).toBe(output)
+      expect(count()).toBe('1/1')
+      await input.setValue('artifact')
+      await expect.poll(count).toBe('2/2') // Job ID and output are separate fields.
+      await input.setValue('Output')
+      await expect.poll(count).toBe('1/1')
+
+      conversationToolActions.value = 'compact'
+      await nextTick()
+      expect(w.get('.omp-job pre').text()).toBe(output)
+      expect(count()).toBe('1/1')
+      await head.trigger('click')
+      expect(w.find('.omp-job pre').exists()).toBe(false)
+      expect(count()).toBe('no results') // The output label only matches while visible.
+      await input.setValue(output)
+      await expect.poll(count).toBe('1/1')
+      await head.trigger('click')
+      expect(w.get('.omp-job pre').text()).toBe(output)
+
+      conversationToolActions.value = 'none'
+      await nextTick()
+      expect(w.get('.chat').text()).not.toContain(output)
+      expect(head.attributes('aria-expanded')).toBeUndefined()
+      expect(count()).toBe('1/1')
+      await input.setValue('artifact')
+      await expect.poll(count).toBe('2/2')
+
+      conversationToolActions.value = 'full'
+      await nextTick()
+      expect(head.attributes('aria-expanded')).toBe('true')
+      expect(head.get('.omp-job-wall').text()).toBe(wall)
+      expect(w.get('.omp-job .omp-tool-out-right').text()).toBe(`wall ${wall}`)
+      await input.setValue(wall)
+      await expect.poll(count).toBe('1/1')
+
+      conversationToolActions.value = 'compact'
+      await nextTick()
+      expect(head.attributes('aria-expanded')).toBe('true')
+      expect(count()).toBe('1/1')
+
+      conversationToolActions.value = 'none'
+      await nextTick()
+      expect(head.get('.omp-job-wall').text()).toBe(wall)
+      expect(w.find('.omp-job .omp-tool-out-right').exists()).toBe(false)
+      expect(count()).toBe('1/1')
+    } finally { w.unmount() }
+  })
+
+  it('finds recorded OMP wall time and a matching group sum without counting repeats', async () => {
+    const idle = { ...pane, status: 'idle' as const }
+    const wall = '0.71s'
+    const call = (second: number, target: string, ms: number): ChatItem => ({
+      role: 'tool', name: 'Bash', text: target, toolPending: false, ts: `2026-01-01T00:00:0${second}Z`,
+      omp: { title: 'Bash', target, ms, out: 'Usage report ready.' },
+    })
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    items = [
+      call(0, 'du -sh build', 710),
+      { role: 'assistant', text: 'Checking one more thing.', ts: '2026-01-01T00:00:01Z' },
+      call(2, 'du -sh src', 320),
+      call(3, 'du -sh docs', 390),
+    ]
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [], search: true } })
+    try {
+      await expect.poll(() => w.findAll('.omp-console')).toHaveLength(2)
+      const count = () => w.get('.search-count').text()
+      expect(w.findAll('.omp-console-total').map(total => total.text())).toEqual([`Σ ${wall}`, `Σ ${wall}`])
+      expect(w.get('.omp-tool-wall').text()).toBe(wall)
+      await w.get('.search-bar input').setValue(wall)
+      await expect.poll(count).toBe('2/2')
+      await w.get('button[aria-label="Previous"]').trigger('click')
+      expect(count()).toBe('1/2')
+      await w.get('.omp-tool-head').trigger('click')
+      expect(w.get('.omp-tool-out-right').text()).toBe(wall)
+      expect(count()).toBe('1/2')
+
+      conversationToolActions.value = 'compact'
+      await nextTick()
+      expect(w.find('.omp-tool-wall').exists()).toBe(false)
+      expect(count()).toBe('1/2')
+      await w.get('[data-testid="tool-summary"]').trigger('click')
+      expect(w.get('.omp-tool-wall').text()).toBe(wall)
+      expect(count()).toBe('1/2')
+
+      conversationToolActions.value = 'none'
+      await nextTick()
+      expect(w.get('.chat').text()).not.toContain(wall)
+      expect(count()).toBe('1/2')
+      conversationToolActions.value = 'full'
+      await nextTick()
+      expect(count()).toBe('1/2')
+    } finally { w.unmount() }
+  })
+
   it('opens the full output of a local "/" command from its one-line summary', async () => {
     const idle = { ...pane, agent: 'claude' as const, status: 'idle' as const }
     herdrState.value = { ok: true, workspaces: [], panes: [idle] }

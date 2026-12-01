@@ -160,6 +160,7 @@ export function parseHermes(rows: HermesMessage[], sessions: HermesSession[] = [
       const out = hit ? contentOf(hit.content).text : ''
       items.push({
         role: 'tool', name: call.name, text: clip(hermesToolSummary(call.name, call.args)), ts, ref: ref(`t${n}`),
+        ...(call.id ? { toolPending: !hit } : {}),
         ...(out ? { out: clip(out) } : {}),
       })
     }

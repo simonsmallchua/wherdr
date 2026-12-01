@@ -34,6 +34,7 @@ describe('omp tools', () => {
     expect(t.omp).toMatchObject({ job: 'bg_2' })
     expect(t.omp!.ms).toBeUndefined()
     expect(t.omp!.out).toBeUndefined()
+    expect(t.toolPending).toBe(false)
   })
 
   it('bash in error: marked, with the end of its output', () => {
@@ -71,9 +72,11 @@ describe('omp tools', () => {
     expect(tools.find(t => t.omp?.title === 'Wait')!.omp).toMatchObject({ target: 'bg_2 tools/merge.sh t-0001 2>&1 | tail -6', ms: 132900 })
   })
 
-  it('a call without result yet stays as called', () => {
-    const v = byTarget('logo').omp!
-    expect(v).toEqual({ title: 'Web Search', target: 'oh-my-pi logo', intent: 'Searching official logo' })
+  it('keeps only the first of two calls pending when the second result arrives first', () => {
+    const searching = byTarget('logo')
+    expect(searching.toolPending).toBe(true)
+    expect(searching.omp).toEqual({ title: 'Web Search', target: 'oh-my-pi logo', intent: 'Searching official logo' })
+    expect(byTarget('other').toolPending).toBe(false)
   })
 
   it('without the session line (later slice of the file), paths stay under ~ unless the folder is given', () => {
