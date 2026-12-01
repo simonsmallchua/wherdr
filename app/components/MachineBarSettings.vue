@@ -8,6 +8,7 @@ import type { MachineInfo } from '#shared/types'
 import { BAR_ALL, moveBarItem, setBarItemShown } from '~/utils/machineBar'
 
 const barOn = machineBarOn
+const withCoordinators = machineBarCoordinators
 const editing = ref<MachineGroup | null>(null)
 const draftOrder = ref<string[]>([])
 const machineLabel = (id: string) => machineName(machines.value.find(m => (m.baseKey ?? m.key) === id)?.key ?? id) || id || hostLabel.value || 'herdr'
@@ -158,6 +159,10 @@ function onGrab(id: string, e: PointerEvent) {
     <label v-if="!editing" class="settings-toggle">
       <span><b>{{ tl('Show the machine tabs') }}</b><small>{{ tl('At the top of the home screen: “All”, then one tab per machine. A tap shows that machine only.') }}</small></span>
       <USwitch v-model="barOn" size="xl" />
+    </label>
+    <label v-if="!editing" class="settings-toggle">
+      <span><b>{{ tl('Show coordinators in machine count') }}</b><small>{{ tl('Add Alfred and the project coordinators running on a machine to its tab count. Their rows stay where they are.') }}</small></span>
+      <USwitch v-model="withCoordinators" size="xl" />
     </label>
     <template v-if="barOn">
       <template v-if="!editing">

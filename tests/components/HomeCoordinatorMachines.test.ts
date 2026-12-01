@@ -5,7 +5,7 @@ import HomeView from '~/components/HomeView.vue'
 import { alfred, coordinators, coordinatorsLoaded } from '~/composables/useCoordinators'
 import { eventsOpen, herdrState } from '~/composables/useHerdr'
 import { homeFirstLoad, homeListReady } from '~/composables/useHomeLoad'
-import { machineBarSaved, machineGroups } from '~/composables/useMachineBar'
+import { machineBarCoordinators, machineBarSaved, machineGroups } from '~/composables/useMachineBar'
 import type { CoordinatorView } from '#shared/pm/coordinator'
 import type { MachineInfo, Pane } from '#shared/types'
 
@@ -46,6 +46,8 @@ it('shows and counts Home coordinators on the tabs where their panes run, not wh
   }
   eventsOpen.value = true
   machineBarSaved.value = 'laptop'
+  // Badges leave coordinators out by default; this test is about where the ones it counts sit.
+  machineBarCoordinators.value = true
   machineGroups.value = [{ id: studio, name: 'Studio', machines: ['laptop'] }]
 
   const pass = { template: '<div><slot /></div>' }
@@ -66,7 +68,7 @@ it('shows and counts Home coordinators on the tabs where their panes run, not wh
     await tab('*').trigger('click')
     expect(w.get('[data-testid="alfred-name"]').text()).toBe('Alfred')
     expect(names()).toEqual(['Running project', 'Stale project', 'Stopped project'])
-    // Only Alfred, the running project and the ordinary agent count on All.
+    // With the count on: Alfred, the running project and the ordinary agent count on All.
     expect(badge('*')).toBe('3')
     expect(stats()).toEqual(['1', '1', '1'])
 
@@ -113,6 +115,7 @@ it('shows and counts Home coordinators on the tabs where their panes run, not wh
     eventsOpen.value = false
     machineBarSaved.value = null
     machineGroups.value = []
+    machineBarCoordinators.value = false
     alfred.value = null
     coordinators.value = []
     coordinatorsLoaded.value = false
