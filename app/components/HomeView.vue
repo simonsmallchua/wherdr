@@ -166,7 +166,8 @@ const stateGroups = computed(() => groupsOf(stateEntries.value.map(e => e.lead.r
 // Machine bar: "All", then each machine (a named session counts as its machine),
 // with its state and the number of agents the list counts.
 // A tab counts what it lists (the same helper as the counters): the rows of
-// the list, not the terminals, and its running coordinators.
+// the list, not the terminals, and, when Settings › Machine tabs asks for it,
+// its live coordinators (on the machine their pane runs on; never stopped ones).
 const countGroup = (g: RowGroup): CountGroup => (g === 'unknown' ? 'ready' : g)
 const countedRows = computed(() => standaloneRows(spaceRows(st.value)).filter(r => !paneStale(r.lead))
   .map(r => ({ base: paneBase(r.lead), group: countGroup(rowGroup(r)) })))
@@ -180,7 +181,7 @@ const countedCoordinators = computed(() => [
   }),
 ])
 const barEntries = computed(() => machineBarShown.value.map((id) => {
-  const n = countsTotal(tabCounts(countedRows.value, countedCoordinators.value, barMachineSelection(id, machineGroups.value)))
+  const n = countsTotal(tabCounts(countedRows.value, machineBarCoordinators.value ? countedCoordinators.value : [], barMachineSelection(id, machineGroups.value)))
   if (id === BAR_ALL) return { id, label: t('All'), status: null, title: undefined, n }
   const group = machineGroups.value.find(g => g.id === id)
   if (group) return { id, label: group.name, status: null, title: group.name, n }

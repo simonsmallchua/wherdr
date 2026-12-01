@@ -189,8 +189,9 @@ only when neither is offered). Choices and order follow you on every device.
 
 The **machine tabs** at the top of the list are **All**, then one tab per machine (the host, the
 machine wherdr runs on, shown by its host name with a **HOST** badge, and each core machine,
-online or offline) with its count: the total of its counters (its rows,
-Alfred and its coordinators). A tap shows that machine alone, with its projects' coordinators
+online or offline) with its count: its rows by default; **Settings › Machine tabs › Show coordinators in machine count**
+also adds the live Alfred and project coordinators running on that machine (never stopped ones; their rows
+stay where they are). A tap shows that machine alone, with its projects' coordinators
 and tasks to review,
 with its Claude and Codex quotas at the top; an offline or reconnecting machine says so there.
 The tabs hide when they would show a single machine. A machine's actions (New agent here, Keep awake,
