@@ -627,8 +627,8 @@ const TOOL_THUMB_MAX = 6
 function hiddenToolImages(b: Block & { k: 'tools' }, showRows = true): string[][] {
   let count = b.list.length
   if (showRows) {
-    if (compactToolActions.value || isOpen(b.key)) return []
-    count = isOmpGroup(b.list) ? count - OMP_CONSOLE_SHOWN : count <= 3 ? 0 : count
+    if (compactToolActions.value ? openCompactTools.has(b.key) : isOpen(b.key)) return []
+    count = compactToolActions.value || !isOmpGroup(b.list) ? (compactToolActions.value || count > 3 ? count : 0) : count - OMP_CONSOLE_SHOWN
   }
   const previews: string[][] = []
   for (let j = 0; j < count; j++) {
@@ -2072,7 +2072,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
               </div>
 
               <template v-else-if="b.k === 'tools'">
-                <div v-if="compactToolActions" class="tools" :class="{ live: compactSummary(b).current }" :data-search-tools="searching ? bi : undefined">
+                <div v-if="compactToolActions && !isOmpGroup(b.list)" class="tools" :class="{ live: compactSummary(b).current }" :data-search-tools="searching ? bi : undefined">
                   <button type="button" class="tool tool-trigger inline-flex w-fit items-center pointer-coarse:min-h-[44px]" data-testid="tool-summary" :aria-expanded="openCompactTools.has(b.key)" @click="toggleCompactTools(b.key)">
                     <UIcon :name="compactSummary(b).current ? 'i-lucide-loader-circle' : 'i-lucide-layers'" class="tool-leading shrink-0" :class="{ spin: compactSummary(b).current }" aria-hidden="true" />
                     <span v-if="compactSummary(b).current" class="tool-label truncate">{{ compactSummary(b).label }}</span>
@@ -2083,15 +2083,22 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                 </div>
                 <span v-else-if="searching && conversationToolActions === 'none'" hidden :data-search-tools="bi" />
 
-                <template v-if="conversationToolActions === 'full' || (compactToolActions && openCompactTools.has(b.key))">
-                  <!-- omp: a console, "OMP · N ACTIONS · Σ time", one line per call. -->
+                <template v-if="conversationToolActions === 'full' || (compactToolActions && (isOmpGroup(b.list) || openCompactTools.has(b.key)))">
+                  <!-- omp: a console, "OMP · N ACTIONS · Σ time", one line per call. In Compact its header is the one disclosure. -->
                   <div v-if="isOmpGroup(b.list)" class="tools omp-console" :class="{ live: compactToolActions ? compactSummary(b).current : b.live }" :data-search-tools="searching ? bi : undefined">
                     <span class="fx-ring omp-ring" aria-hidden="true"><span class="fx-spin" /></span>
-                    <div class="omp-console-head">
+                    <component
+                      :is="compactToolActions ? 'button' : 'div'" class="omp-console-head" :class="{ 'omp-console-toggle': compactToolActions, collapsed: compactToolActions && !openCompactTools.has(b.key) }"
+                      :type="compactToolActions ? 'button' : undefined" :data-testid="compactToolActions ? 'tool-summary' : undefined"
+                      :aria-expanded="compactToolActions ? openCompactTools.has(b.key) : undefined" @click="compactToolActions && toggleCompactTools(b.key)"
+                    >
                       <span class="omp-console-title">omp</span>
                       <span>{{ b.list.length }} {{ t('actions') }}</span>
+                      <span v-if="compactToolActions && compactSummary(b).current" class="omp-console-live">{{ compactSummary(b).label }}</span>
+                      <span v-if="compactToolActions && b.list.some(tool => tool.error)" class="omp-console-err text-error">{{ tl('Tool failed', 'Échec d’un outil') }}</span>
                       <span v-if="ompTotalMs(b.list)" class="omp-console-total">Σ {{ ompWall(ompTotalMs(b.list)) }}</span>
-                    </div>
+                      <UIcon v-if="compactToolActions" :name="openCompactTools.has(b.key) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" class="omp-console-chev shrink-0" aria-hidden="true" />
+                    </component>
                     <button
                       v-if="!compactToolActions && b.list.length > OMP_CONSOLE_SHOWN" type="button" class="omp-console-more"
                       :aria-expanded="isOpen(b.key)" @click="setOpen(b.key, !isOpen(b.key))"
@@ -2100,10 +2107,12 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                       <template v-else>⋯ {{ t('Collapse') }}</template>
                     </button>
                     <MsgThumbs v-for="(srcs, j) in hiddenToolImages(b)" :key="`h${j}`" class="tool-thumbs" :srcs="srcs" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
-                    <template v-for="(tool, j) in ompRows(b).rows" :key="`${b.key}:${b.list.length - ompRows(b).rows.length + j}`">
-                      <OmpTool :tool="tool as OmpToolItem" :data-search-tool-row="searching ? ompRows(b).hidden + j : undefined"
-                        :live="toolRowLive(b, tool)" />
-                      <MsgThumbs v-if="tool.images" class="tool-thumbs" :srcs="itemImageSrcs(tool)" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
+                    <template v-if="!compactToolActions || openCompactTools.has(b.key)">
+                      <template v-for="(tool, j) in ompRows(b).rows" :key="`${b.key}:${b.list.length - ompRows(b).rows.length + j}`">
+                        <OmpTool :tool="tool as OmpToolItem" :data-search-tool-row="searching ? ompRows(b).hidden + j : undefined"
+                          :live="toolRowLive(b, tool)" />
+                        <MsgThumbs v-if="tool.images" class="tool-thumbs" :srcs="itemImageSrcs(tool)" :max="TOOL_THUMB_MAX" :offline="readOnly" :dupes="dupeSrcs" />
+                      </template>
                     </template>
                   </div>
                   <div v-else class="tools" :class="{ live: compactToolActions ? compactSummary(b).current : b.live }" :data-search-tools="searching ? bi : undefined">
