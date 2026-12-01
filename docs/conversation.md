@@ -365,7 +365,9 @@ field, so nothing moves when it comes or goes.
   **Copy on select** (selecting text with the mouse, in a conversation or the terminal, copies it at
   once and shows *Copied*; never in a text field; on by default on a computer, off on a phone),
   typewriter, reply style, quoted replies and **Tool actions**. The typewriter's sample reply sits under **Show me**
-  (closed by default; it plays once on opening, ↻ replays it, **Hide** folds it).
+  (closed by default; it plays once on opening, ↻ replays it, **Hide** folds it). The preview card also shows a sample omp tool group in the selected **Tool
+  actions** mode: its rows in Full, only the header (tap to expand and collapse) in Compact, and
+  nothing in None.
 - **Dictation** (`#/settings?section=conversation&tab=dictation`): off, on this device (its
   models), online, and the rewrite pass ([Dictation design](dictation.md)). A dictation error's
   **Settings** button opens this tab.
