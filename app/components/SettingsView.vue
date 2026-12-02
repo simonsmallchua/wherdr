@@ -207,8 +207,8 @@ const defaultPaneItems = [
 ]
 const toolActions = conversationToolActions
 const toolActionItems = [
-  { label: t('Compact'), description: t('Show a summary for each group of tool actions. Expand it for details.'), value: 'compact' },
   { label: t('Full'), description: t('Show tool action rows and their details.'), value: 'full' },
+  { label: t('Compact'), description: t('Show a summary for each group of tool actions. Expand it for details.'), value: 'compact' },
   { label: t('None'), description: t('Hide the agent’s tool actions.'), value: 'none' },
 ]
 const quotaMode = quotaDisplay
