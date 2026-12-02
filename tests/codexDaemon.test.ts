@@ -115,6 +115,69 @@ describe('Codex daemon history', () => {
     expect(codexHistoryItems([content('Caveat: local command output'), content('<system-reminder>hidden</system-reminder>')])).toEqual([])
     expect(codexHistoryItems([content(text)])[0]?.text).toBe('x'.repeat(20000) + '…')
   })
+  it('keeps a failed user shell command and its output separate from agent tools', async () => {
+    const command = "printf 'demo output\\n'; exit 7"
+    const rpc: CodexRpc = async method => method === 'thread/list' ? { data: [thread] } : {
+      data: [
+        { turnId: 'turn-agent', startedAtMs: 1500, completedAtMs: 1550, item: {
+          id: 'agent-shell', type: 'commandExecution', source: 'agent', command: 'pwd',
+          status: 'completed', exitCode: 0,
+        } },
+        { turnId: 'turn-user', startedAtMs: 1000, completedAtMs: 1250, item: {
+          id: 'user-shell', type: 'commandExecution', source: 'userShell', command,
+          status: 'failed', aggregatedOutput: 'demo output\n', exitCode: 7, durationMs: 250,
+        } },
+      ],
+    }
+    expect((await createCodexDaemonHistory({ rpc }).chat(pane))?.items).toEqual([
+      {
+        role: 'bash', text: command, ts: new Date(1000).toISOString(), error: true, ms: 250,
+        omp: { title: 'Bash', target: command, out: 'demo output', exit: 7, ms: 250 },
+      },
+      { role: 'tool', name: 'shell', text: 'pwd', ts: new Date(1500).toISOString(), error: false, toolPending: false },
+    ])
+  })
+  it.each([
+    { status: 'inProgress', pending: true },
+    { status: 'failed', pending: false },
+    { status: 'declined', pending: false },
+    { status: undefined, pending: undefined },
+    { status: 'unrecognized', pending: undefined },
+  ])('reports agent shell progress for status $status', ({ status, pending }) => {
+    const [item] = codexHistoryItems([{ item: { id: 'agent-shell', type: 'commandExecution', command: 'pwd', status } }])
+    expect(item).toMatchObject({ role: 'tool', name: 'shell', text: 'pwd' })
+    expect(item?.toolPending).toBe(pending)
+  })
+  it.each([
+    ['mcpToolCall', 'lookup', { tool: 'lookup', arguments: { key: 'a' } }],
+    ['dynamicToolCall', 'lookup', { tool: 'lookup', arguments: { key: 'a' } }],
+    ['fileChange', 'apply_patch', { changes: [{ path: 'a.txt' }] }],
+  ] satisfies [string, string, Partial<Entry['item']>][])('reports %s progress from recognized statuses, not from input or start time', (type, name, detail) => {
+    const statuses: [string | undefined, boolean | undefined][] = [
+      ['inProgress', true], ['completed', false], ['failed', false], ['unrecognized', undefined], [undefined, undefined],
+    ]
+    for (const [status, pending] of statuses) {
+      const [item] = codexHistoryItems([{ startedAtMs: 1000, item: { ...detail, id: 'action', type, status } }])
+      expect(item).toMatchObject({ role: 'tool', name })
+      expect(item?.toolPending).toBe(pending)
+    }
+  })
+  it('uses recorded completion or terminal results when a status is not available', () => {
+    const cases: Entry[] = [
+      { item: { id: 'shell', type: 'commandExecution', exitCode: 0 } },
+      { item: { id: 'mcp', type: 'mcpToolCall', result: { content: [] } } },
+      { item: { id: 'mcp-error', type: 'mcpToolCall', error: { message: 'not found' } } },
+      { item: { id: 'dynamic', type: 'dynamicToolCall', success: false } },
+      { item: { id: 'dynamic-output', type: 'dynamicToolCall', contentItems: [] } },
+      { completedAtMs: 1000, item: { id: 'patch', type: 'fileChange', status: 'unrecognized' } },
+      { item: { id: 'patch-nested', type: 'fileChange', completedAtMs: 1000 } },
+      { item: { id: 'unknown', type: 'dynamicToolCall', success: undefined, contentItems: null } },
+      { completedAtMs: 0, item: { id: 'unknown-time', type: 'fileChange' } },
+    ]
+    const items = codexHistoryItems(cases)
+    expect(items.map(item => item.toolPending)).toEqual([false, false, false, false, false, false, false, undefined, undefined])
+    expect(items.every(item => item.out === undefined && item.omp === undefined)).toBe(true)
+  })
   it('keeps the tail anchor stable while new items arrive and pages older history separately', async () => {
     const { adapter, append } = fixture()
     const first = (await adapter.chat(pane))!

@@ -1,16 +1,19 @@
 // SettingsView sections, in one file: each component test file pays the first
 // mount of the Nuxt app again.
 import { afterEach, expect, it, vi } from 'vitest'
-import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { nextTick } from 'vue'
 import { useRouter } from '#app'
+import { readBody } from 'h3'
+import { cleanSettings, SYNCED_SETTINGS, type SettingsPatch } from '#shared/settings'
 import SettingsView from '~/components/SettingsView.vue'
 import ShortcutsSheet from '~/components/ShortcutsSheet.vue'
 import ShortcutsReference from '~/components/ShortcutsReference.vue'
 import { shortcutBindings, shortcutKbds } from '~/composables/useShortcuts'
 import { customThemes } from '~/composables/useTheme'
 import { themeById } from '~/utils/themes'
-import { coarse, defaultViewMode, desk, encryptedText, reducedMotion, sidePanelRoom, smoothTouchScrolling, typewriterSpeed } from '~/composables/useHerdr'
+import { coarse, conversationToolActions, defaultViewMode, desk, encryptedText, reducedMotion, sidePanelRoom, smoothTouchScrolling, typewriterSpeed } from '~/composables/useHerdr'
+import { settingsSync } from '~/composables/useSyncedSettings'
 
 const global = { stubs: { UTooltip: { template: '<span><slot /></span>' } } }
 const original = {
@@ -30,6 +33,79 @@ afterEach(async () => {
   smoothTouchScrolling.value = original.smooth
   await nextTick()
   localStorage.removeItem('smoothTouchScrolling')
+})
+
+it('Conversation Display: offers Tool actions and syncs the selected value', async () => {
+  desk.value = true
+  const key = 'conversationToolActions'
+  const saved = localStorage.getItem(key)
+  const posts: { settings: SettingsPatch, migrate: boolean }[] = []
+  const unregister = registerEndpoint('/api/settings', {
+    method: 'POST',
+    handler: async (e) => {
+      posts.push(await readBody(e))
+      // Keep the other settings as they were; a POST returns the entire map.
+      const settings = cleanSettings(Object.fromEntries(SYNCED_SETTINGS.map(k => [k, localStorage.getItem(k)])))
+      return { settings }
+    },
+  })
+  settingsSync.receive({ [key]: null })
+  const w = await mountSuspended(SettingsView, { route: '/settings?section=conversation&tab=display', global })
+  try {
+    const group = w.get('#conversation-panel-display').findAll('.settings-group').find(g => g.get('h3').text() === 'Tool actions')!
+    expect(group.isVisible()).toBe(true)
+    expect(group.findAll('[data-slot="label"]').map(label => label.text())).toEqual(['Full', 'Compact', 'None'])
+    const radios = group.findAll('[role="radio"]')
+    expect(radios[0]!.attributes('aria-checked')).toBe('true')
+
+    for (const [index, value] of [[1, 'compact'], [2, 'none'], [0, 'full']] as const) {
+      await radios[index]!.trigger('click')
+      expect(radios[index]!.attributes('aria-checked')).toBe('true')
+      expect(await settingsSync.flush()).toBe(true)
+      expect(posts.pop()).toEqual({ settings: { [key]: value }, migrate: false })
+    }
+
+    for (const fallback of ['unrecognized', null]) {
+      settingsSync.receive({ [key]: 'none' })
+      await nextTick()
+      expect(radios[2]!.attributes('aria-checked')).toBe('true')
+      settingsSync.receive({ [key]: fallback })
+      await nextTick()
+      expect(radios[0]!.attributes('aria-checked')).toBe('true')
+    }
+
+    // A receiving tab hears about the shared copy only after it was written.
+    localStorage.setItem(key, 'compact')
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'compact', storageArea: localStorage }))
+    await nextTick()
+    expect(radios[1]!.attributes('aria-checked')).toBe('true')
+
+    // The server broadcast can also arrive before the storage event.
+    localStorage.setItem(key, 'none')
+    settingsSync.receive({ [key]: 'none' })
+    await nextTick()
+    expect(radios[2]!.attributes('aria-checked')).toBe('true')
+
+    localStorage.removeItem(key)
+    window.dispatchEvent(new StorageEvent('storage', { key, oldValue: 'none', storageArea: localStorage }))
+    await nextTick()
+    expect(radios[0]!.attributes('aria-checked')).toBe('true')
+
+    expect(await settingsSync.flush()).toBe(true)
+    expect(posts).toEqual([])
+  } finally {
+    w.unmount()
+    settingsSync.receive({ [key]: saved })
+    unregister()
+  }
+})
+
+it('keeps bound collections intact when the server repeats their stored value', () => {
+  const raw = localStorage.getItem('customThemes')
+  settingsSync.receive({ customThemes: raw })
+  const themes = customThemes.value
+  settingsSync.receive({ customThemes: raw })
+  expect(customThemes.value).toBe(themes)
 })
 
 for (const device of ['desktop', 'phone', 'tablet']) {
@@ -311,4 +387,36 @@ it('Appearance: a long custom theme name sits beside its Edit button, ellipsized
     expect(w.findAll('.theme-grid > .theme-opt .theme-label')).toHaveLength(0)
   }
   finally { w.unmount(); customThemes.value = [] }
+})
+
+it('Conversation preview: shows the selected Tool actions mode as an omp group', async () => {
+  desk.value = true
+  const saved = conversationToolActions.value
+  const w = await mountSuspended(SettingsView, { route: '/settings?section=conversation&tab=display', global })
+  try {
+    await w.get('[data-testid="settings-preview-toggle"]').trigger('click')
+    const tools = () => w.find('[data-testid="preview-tools"]')
+    // Full: the group with its rows, no disclosure.
+    conversationToolActions.value = 'full'
+    await nextTick()
+    expect(tools().findAll('.omp-tool')).toHaveLength(3)
+    expect(tools().find('[data-testid="preview-tools-toggle"]').exists()).toBe(false)
+    // Compact: only the header, expandable and collapsible.
+    conversationToolActions.value = 'compact'
+    await nextTick()
+    expect(tools().find('.omp-console-head').text()).toContain('3 actions')
+    expect(tools().findAll('.omp-tool')).toHaveLength(0)
+    const toggle = tools().get('[data-testid="preview-tools-toggle"]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(tools().findAll('.omp-tool')).toHaveLength(3)
+    await toggle.trigger('click')
+    expect(tools().findAll('.omp-tool')).toHaveLength(0)
+    // None: the group is gone, the sample reply stays.
+    conversationToolActions.value = 'none'
+    await nextTick()
+    expect(tools().exists()).toBe(false)
+    expect(w.find('.typing-sample').exists()).toBe(true)
+  } finally { conversationToolActions.value = saved; w.unmount() }
 })
