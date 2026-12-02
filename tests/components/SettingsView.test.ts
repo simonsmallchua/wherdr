@@ -54,11 +54,11 @@ it('Conversation Display: offers Tool actions and syncs the selected value', asy
   try {
     const group = w.get('#conversation-panel-display').findAll('.settings-group').find(g => g.get('h3').text() === 'Tool actions')!
     expect(group.isVisible()).toBe(true)
-    expect(group.findAll('[data-slot="label"]').map(label => label.text())).toEqual(['Compact', 'Full', 'None'])
+    expect(group.findAll('[data-slot="label"]').map(label => label.text())).toEqual(['Full', 'Compact', 'None'])
     const radios = group.findAll('[role="radio"]')
-    expect(radios[1]!.attributes('aria-checked')).toBe('true')
+    expect(radios[0]!.attributes('aria-checked')).toBe('true')
 
-    for (const [index, value] of [[0, 'compact'], [2, 'none'], [1, 'full']] as const) {
+    for (const [index, value] of [[1, 'compact'], [2, 'none'], [0, 'full']] as const) {
       await radios[index]!.trigger('click')
       expect(radios[index]!.attributes('aria-checked')).toBe('true')
       expect(await settingsSync.flush()).toBe(true)
@@ -71,14 +71,14 @@ it('Conversation Display: offers Tool actions and syncs the selected value', asy
       expect(radios[2]!.attributes('aria-checked')).toBe('true')
       settingsSync.receive({ [key]: fallback })
       await nextTick()
-      expect(radios[1]!.attributes('aria-checked')).toBe('true')
+      expect(radios[0]!.attributes('aria-checked')).toBe('true')
     }
 
     // A receiving tab hears about the shared copy only after it was written.
     localStorage.setItem(key, 'compact')
     window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'compact', storageArea: localStorage }))
     await nextTick()
-    expect(radios[0]!.attributes('aria-checked')).toBe('true')
+    expect(radios[1]!.attributes('aria-checked')).toBe('true')
 
     // The server broadcast can also arrive before the storage event.
     localStorage.setItem(key, 'none')
@@ -89,7 +89,7 @@ it('Conversation Display: offers Tool actions and syncs the selected value', asy
     localStorage.removeItem(key)
     window.dispatchEvent(new StorageEvent('storage', { key, oldValue: 'none', storageArea: localStorage }))
     await nextTick()
-    expect(radios[1]!.attributes('aria-checked')).toBe('true')
+    expect(radios[0]!.attributes('aria-checked')).toBe('true')
 
     expect(await settingsSync.flush()).toBe(true)
     expect(posts).toEqual([])
