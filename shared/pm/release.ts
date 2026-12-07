@@ -1,7 +1,8 @@
 // A task that waits for the user, or waits in the merge queue with no work
-// handed to its agent, lets its agents go: once they have been idle
-// RELEASE_IDLE_MS (RELEASE_TALK_MS after the user's last message to one of
-// them, never while its conversation is open), the engine ends them (worktree, branch and files stay) and
+// handed to its agent, lets its agents go: once they have been idle for the
+// project's releaseIdleMinutes (10 unless set; 'never': they stay), and
+// RELEASE_TALK_MS after the user's last message to one of them, never while
+// its conversation is open, the engine ends them (worktree, branch and files stay) and
 // starts the worker (or the reviewer) again in the same worktree when the task
 // needs it. Only agents that hold a step under way count against a machine's
 // cap. Pure: server/utils/pmRelease.ts reads the terminals and ends the agents.
@@ -11,11 +12,9 @@ import { DONE_CMD } from './advance'
 import { stallTurn, type Stall } from './blocked'
 import { isRoomHold, roomShort } from './placement'
 import { actionFix } from './refusal'
+import { DEFAULT_RELEASE_IDLE_MIN } from './releaseIdle'
 
-export const RELEASE_IDLE_MS = 10 * 60_000
-
-// Why a released worker's handover says it was stopped.
-export const RELEASED_WHY = 'the task waited (for the user or in the merge queue) and its agents were idle for 10 minutes, so they were ended to free memory'
+export const RELEASE_IDLE_MS = DEFAULT_RELEASE_IDLE_MIN * 60_000
 
 // Waits for the user: Your turn (a step that ends by the user, a refused or
 // guarded merge, a decision), or waiting on a failure. Not on an agent's
@@ -42,9 +41,13 @@ export const RELEASE_TALK_MS = 30 * 60_000
 
 // Released now? 'idle': idle long enough; 'cut': only because a task waiting
 // to start is short of memory on the agents' machine (short), which cuts the
-// grace of a conversation. false: kept.
-export function releaseDue(since: number | undefined, now: number, talk: Talk = {}, short = false): false | 'idle' | 'cut' {
-  if (since === undefined || now - since < RELEASE_IDLE_MS) return false
+// grace of a conversation. false: kept. idleMs: the project's limit
+// (releaseIdleMs), Infinity: never released, short of memory or not. Both
+// must have passed: the idle limit since `since`, and the talk window since the
+// user's last message, so the agents of a talked-to task stay at least as long
+// as the longer of the two.
+export function releaseDue(since: number | undefined, now: number, talk: Talk = {}, short = false, idleMs = RELEASE_IDLE_MS): false | 'idle' | 'cut' {
+  if (since === undefined || now - since < idleMs) return false
   const kept = !!talk.open || (talk.at !== undefined && now - talk.at < RELEASE_TALK_MS)
   return !kept ? 'idle' : short ? 'cut' : false
 }

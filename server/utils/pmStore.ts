@@ -36,6 +36,7 @@ import type { FolderOptions } from '../../shared/pm/newProject'
 import type { Elsewhere } from '../../shared/pm/elsewhere'
 import { MAIN, sameGuards, type CoordinatorAgent, type NotedTurn, type Proposal, type ProposalAnswer } from '../../shared/pm/coordinator'
 import type { Incident } from '../../shared/pm/incident'
+import { DEFAULT_RELEASE_IDLE_MIN } from '../../shared/pm/releaseIdle'
 import { NEW_AUTOPILOT, type Autopilot, type DayCount, type LastWake, type TaskStatus } from '../../shared/pm/autopilot'
 import { readQueue, sinceYesterday, type Wake, type WakeSkip } from '../../shared/pm/wakes'
 import type { HealthSent } from '../../shared/pm/health'
@@ -911,7 +912,9 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
         // A workspace's shared fields are worked on as its own, then go back into `shared` (sinkShared).
         const lifted = liftShared(list[i]!)
         const p = editingMachines ? withMachineSettings(lifted, ws, update) : lifted
-        const { base: _base, label: _label, aliases: _aliases, branchName: _bn, commitMessage: _cm, onStateChange: _os, deleteBranch: _db, coordinatorName: _cn, reach: _r, placement: _s, overrides: _o, instructionsFiles: oldFiles, ...kept } = p
+        const { base: _base, label: _label, aliases: _aliases, branchName: _bn, commitMessage: _cm, onStateChange: _os, deleteBranch: _db, coordinatorName: _cn, reach: _r, placement: _s, overrides: _o, instructionsFiles: oldFiles, releaseIdleMinutes: oldRelease, ...kept } = p
+        // 10 minutes is the default: stored only when it differs.
+        const releaseIdle = update.releaseIdleMinutes ?? oldRelease
         const keepBranch = (update.deleteBranch ?? p.deleteBranch) === false
         const base = update.base ?? p.base
         // '' goes back to task/{id}.
@@ -940,7 +943,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
           ? { shared: { ...sharedOther, ...pickShared('commitMessage'), ...pickShared('onStateChange') } } : {}
         const ownMessage = !isWorkspace(p) ? { ...(commitMessage ? { commitMessage } : {}), ...(onStateChange ? { onStateChange } : {}) } : {}
         const placement = update.placement ?? p.placement
-        let saved: Project = { ...kept, ...memberOverrides(p, update), ...renamed(p, next), ...(update.name ? { name: update.name } : {}), ...ownName, ...(base ? { base } : {}), ...(branchName ? { branchName } : {}), ...ownMessage, ...(update.color ? { color: update.color } : {}), ...(placement && placement !== 'strongest' ? { placement } : {}), ...(update.archiveAfter !== undefined ? { archiveAfter: update.archiveAfter } : {}), ...(update.offlineFallback !== undefined ? { offlineFallback: update.offlineFallback } : {}), ...(preferred !== undefined ? { preferredMachine: preferred } : {}), ...(keepBranch ? { deleteBranch: false as const } : {}), ...(reach.length ? { reach } : {}), ...instr, ...sharedMessage }
+        let saved: Project = { ...kept, ...memberOverrides(p, update), ...renamed(p, next), ...(update.name ? { name: update.name } : {}), ...ownName, ...(base ? { base } : {}), ...(branchName ? { branchName } : {}), ...ownMessage, ...(update.color ? { color: update.color } : {}), ...(placement && placement !== 'strongest' ? { placement } : {}), ...(update.archiveAfter !== undefined ? { archiveAfter: update.archiveAfter } : {}), ...(update.offlineFallback !== undefined ? { offlineFallback: update.offlineFallback } : {}), ...(preferred !== undefined ? { preferredMachine: preferred } : {}), ...(keepBranch ? { deleteBranch: false as const } : {}), ...(releaseIdle !== undefined && releaseIdle !== DEFAULT_RELEASE_IDLE_MIN ? { releaseIdleMinutes: releaseIdle } : {}), ...(reach.length ? { reach } : {}), ...instr, ...sharedMessage }
         // A workspace's root skills: only None is kept (rootSkills: false).
         if (isWorkspace(saved) && update.rootSkills !== undefined) {
           const { rootSkills: _rs, ...others } = saved.shared ?? {}

@@ -1,11 +1,12 @@
-// Agents of a task that waits for the user, or in the merge queue, are ended once idle for 10 minutes
-// (30 after the user's last message to one of them, never while its
+// Agents of a task that waits for the user, or in the merge queue, are ended once idle for
+// the project's releaseIdleMinutes (10 unless set; never: kept), and 30 minutes after the user's last message to one of them, never while its
 // conversation is open: pmTalk.ts), every minute from the mechanic's pass, and
 // its worker starts again in the same worktree when the task needs it: a
 // send-back, a conflict, red CI, or the user opening its conversation
 // (wakeReleased). The rules are in shared/pm/release.ts.
 import { LABEL, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
-import { PUSH_LEFT_SCRIPT, RELEASED_WHY, idleSince, releaseDue, restartedLine, roomWanted, waitsForUser, waitsInQueue, wasReleased } from '../../shared/pm/release'
+import { PUSH_LEFT_SCRIPT, idleSince, releaseDue, restartedLine, roomWanted, waitsForUser, waitsInQueue, wasReleased } from '../../shared/pm/release'
+import { DEFAULT_RELEASE_IDLE_MIN, releaseIdleMs, releaseIdleText, releasedWhy } from '../../shared/pm/releaseIdle'
 import { roomShort } from '../../shared/pm/placement'
 import { HerdrError } from './herdr'
 import { talkOf } from './pmTalk'
@@ -25,7 +26,7 @@ const busyNow = (t?: StatusTerminal) => {
 }
 
 // Task id → since when its agents are idle while it waits for the user. In
-// memory: a restart starts the 10 minutes again.
+// memory: a restart starts the idle time again.
 const idle = new Map<string, number>()
 const unpushedLogged = new Set<string>()
 
@@ -43,14 +44,17 @@ export async function releaseIdle(deps: PmLaunchDeps, now = Date.now()) {
   const runs = (await store.runs()).filter(r => r.state !== 'ended')
   const released: string[] = []
   const tasks = await store.tasks()
+  // Read each pass: a changed setting takes effect at once.
+  const limits = new Map((await store.projects()).map(p => [p.key, p.releaseIdleMinutes]))
   for (let task of tasks) {
+    const limit = limits.get(task.project)
     const mine = runs.filter(r => r.task === task.id)
     // A run still starting has no terminal yet: busy.
     const busy = mine.some(r => !r.terminal || busyNow(terminals.find(x => x.address === r.terminal)))
     const since = mine.length ? idleSince(idle.get(task.id), task, busy, now) : undefined
     if (since === undefined) { idle.delete(task.id); continue }
     idle.set(task.id, since)
-    const due = releaseDue(since, now, talkOf(mine.map(r => r.terminal), now), mine.some(r => roomWanted(tasks, r.machine)))
+    const due = releaseDue(since, now, talkOf(mine.map(r => r.terminal), now), mine.some(r => roomWanted(tasks, r.machine)), releaseIdleMs(limit))
     if (!due) continue
     // A pending plan sign-off keeps the reporting worker, even when room is short.
     const worker = mine.filter(r => r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
@@ -68,7 +72,7 @@ export async function releaseIdle(deps: PmLaunchDeps, now = Date.now()) {
         continue
       }
     }
-    // Committed work is never left unpushed: pushed first, or its agents stay (tried again in 10 minutes).
+    // Committed work is never left unpushed: pushed first, or its agents stay (tried again once idle for the limit again).
     const push = worker ? await pushLeft(deps, worker) : {}
     if (push.error) {
       idle.set(task.id, now)
@@ -80,7 +84,7 @@ export async function releaseIdle(deps: PmLaunchDeps, now = Date.now()) {
     idle.delete(task.id)
     if (push.pushed) task = await store.logTask(task, 'engine', 'pushed the branch\'s unpushed commits before releasing its agents')
     const cut = due === 'cut' ? ', the 30 minutes kept after your last message cut short: a task waiting to start needs the memory' : ''
-    const t = await store.logTask(task, 'engine', `released its agents: idle for 10 minutes while the task waits ${waitsInQueue(task) && !waitsForUser(task) ? 'in the merge queue' : 'for you'}${cut}; they start again when it needs them, or when you open the worker's conversation`)
+    const t = await store.logTask(task, 'engine', `released its agents: idle for ${releaseIdleText(limit)} while the task waits ${waitsInQueue(task) && !waitsForUser(task) ? 'in the merge queue' : 'for you'}${cut}; they start again when it needs them, or when you open the worker's conversation`)
     await endAgents(deps, t, 'released', ' to free memory')
     released.push(task.id)
   }
@@ -93,11 +97,12 @@ const heldLogged = new Set<string>()
 // say it. No room on its machine: not now, tried again on a later pass (undefined;
 // onHold gets why). stopped: why its handover says it was stopped. resume: a
 // Claude worker's conversation is taken up again, with that first message.
-export async function reviveWorker(deps: PmLaunchDeps, id: string, why: string, now?: string, onHold?: (hold: string) => void, stopped = RELEASED_WHY, resume?: string): Promise<Task | undefined> {
+export async function reviveWorker(deps: PmLaunchDeps, id: string, why: string, now?: string, onHold?: (hold: string) => void, stopped?: string, resume?: string): Promise<Task | undefined> {
   const { store } = deps
   const { task, plan, workflow } = await load(deps, id)
   const worker = (await store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
   if (!worker) return
+  stopped ??= releasedWhy((await store.projects()).find(p => p.key === task.project)?.releaseIdleMinutes)
   const weight = reviveWeight(weightOf(workflow, task).weight, task.step && plan[task.step.at], task.step?.shots)
   const placed = await placeFor(deps, task, { weight })
   if ('hold' in placed) {
@@ -124,7 +129,7 @@ export async function wakeReleased(deps: PmLaunchDeps, id: string): Promise<Task
   if (!wasReleased(worker)) throw new HerdrError('refused', 'Its worker was not released')
   const at = new Date(worker!.endedAt ?? Date.now()).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
   let hold = ''
-  const t = await reviveWorker(deps, id, 'the user opened its conversation', undefined, (h) => { hold = h }, RELEASED_WHY, restartedLine(at))
+  const t = await reviveWorker(deps, id, 'the user opened its conversation', undefined, (h) => { hold = h }, undefined, restartedLine(at))
   if (t?.state !== 'working') throw new HerdrError('refused', hold ? `Not enough room to start it again now: ${roomShort(hold) ?? hold}` : `It could not start again: ${t?.waiting ?? 'try again later'}`)
   return t
 }

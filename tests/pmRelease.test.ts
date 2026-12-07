@@ -12,6 +12,7 @@ import { WORKTREE_PROBE_SCRIPT } from '../server/utils/pmCleanup'
 import { mechanicTick, noteIdle } from '../server/utils/pmMechanic'
 import { forgetMemory } from '../server/utils/pmMemory'
 import { askAgentFix } from '../server/utils/pmFix'
+import { releaseIdleMs, releaseIdleText, releasedWhy, isReleaseIdle } from '../shared/pm/releaseIdle'
 import { FIX_QUIET_MS, RELEASE_IDLE_MS, RELEASE_TALK_MS, ROOM_WAKE_MS, agentBack, agentsAtWork, fixAskText, fixAskedStep, fixWatch, fixableBlock, handFix, handToAgent, idleSince, releaseDue, retriesAction, roomWanted } from '../shared/pm/release'
 import { cardStatus } from '../shared/pm/board'
 import { initialState, onEvent, planSteps, type PlannedStep } from '../shared/pm/steps'
@@ -39,6 +40,38 @@ describe('the release rules', () => {
     expect(idleSince(undefined, late, false, 10)).toBeUndefined() // its agent is to be looked at
     expect(releaseDue(10, 10 + RELEASE_IDLE_MS - 1)).toBe(false)
     expect(releaseDue(10, 10 + RELEASE_IDLE_MS)).toBe('idle')
+  })
+
+  it('the idle limit is the project\'s: 10 minutes unset, shorter or longer than the talk window, or never', () => {
+    const MIN = 60_000, idle = 0, said = 0
+    // Unset: today's 10 minutes.
+    expect(releaseIdleMs(undefined)).toBe(RELEASE_IDLE_MS)
+    expect(releaseDue(idle, 10 * MIN, {}, false, releaseIdleMs(undefined))).toBe('idle')
+    // Shorter than the talk window (5 < 30): the talk window still keeps a talked-to task for 30 minutes after the message.
+    const five = releaseIdleMs(5)
+    expect(releaseDue(idle, 5 * MIN, {}, false, five)).toBe('idle')
+    expect(releaseDue(idle, 5 * MIN - 1, {}, false, five)).toBe(false)
+    expect(releaseDue(idle, 29 * MIN, { at: said }, false, five)).toBe(false)
+    expect(releaseDue(idle, 30 * MIN, { at: said }, false, five)).toBe('idle')
+    expect(releaseDue(idle, 5 * MIN, { at: said }, true, five)).toBe('cut') // room pressure still cuts it
+    // Longer (120 > 30): the idle limit holds even once the talk window is over.
+    const two = releaseIdleMs(120)
+    expect(releaseDue(idle, 119 * MIN, { at: said }, false, two)).toBe(false)
+    expect(releaseDue(idle, 120 * MIN - 1, { at: said }, true, two)).toBe(false) // room pressure cannot cut the limit
+    expect(releaseDue(idle, 120 * MIN, { at: said }, false, two)).toBe('idle')
+    // Never: not released, not even short of memory or a year later.
+    expect(releaseIdleMs('never')).toBe(Infinity)
+    expect(releaseDue(idle, 365 * 24 * 60 * MIN, {}, false, Infinity)).toBe(false)
+    expect(releaseDue(idle, 365 * 24 * 60 * MIN, { at: said }, true, Infinity)).toBe(false)
+    // Texts say the real number.
+    expect(releaseIdleText(undefined)).toBe('10 minutes')
+    expect(releaseIdleText(1)).toBe('1 minute')
+    expect(releaseIdleText(90)).toBe('90 minutes')
+    expect(releasedWhy(45)).toContain('idle for 45 minutes')
+    expect(releasedWhy('never')).not.toMatch(/\d/)
+    // Bad stored values count as unset.
+    for (const bad of [0, -5, 1.5, 'x', null, 10081]) expect(isReleaseIdle(bad)).toBe(false)
+    expect(releaseIdleMs(0)).toBe(RELEASE_IDLE_MS)
   })
 
   it('keeps an agent the user talks to: 30 minutes after their last message, never while its conversation is open, unless memory is short', () => {
@@ -148,6 +181,19 @@ describe('release and restart on the server', () => {
     await f.store.saveTask(yourTurn((await f.store.task(f.id))!))
     return f
   }
+
+  it('follows the project\'s setting, read at each pass: a longer limit waits, a change applies at once, never keeps', async () => {
+    const { store, deps } = await setupWaiting()
+    const MIN = 60_000
+    await store.updateProject('WH', { releaseIdleMinutes: 20 })
+    expect(await releaseIdle(deps, 0)).toEqual([])
+    expect(await releaseIdle(deps, 19 * MIN)).toEqual([])
+    await store.updateProject('WH', { releaseIdleMinutes: 'never' })
+    expect(await releaseIdle(deps, 24 * 60 * MIN)).toEqual([])
+    await store.updateProject('WH', { releaseIdleMinutes: 15 }) // no restart
+    expect(await releaseIdle(deps, 24 * 60 * MIN + 1)).toEqual(['WH-1'])
+    expect((await store.task('WH-1'))!.log!.map(e => e.text).find(x => x.startsWith('released'))).toContain('idle for 15 minutes while the task waits for you')
+  })
 
   it('ends the idle agents of a task waiting for the user, then starts the worker again on a send-back', async () => {
     const { store, calls, files, deps } = await setupWaiting()

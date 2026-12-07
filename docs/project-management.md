@@ -1536,7 +1536,7 @@ is tried again twice, a few minutes apart. Checks that fail go back to the
 agent as red CI, not to you.
 
 A task waiting in the queue with no work handed to its agent lets its agents
-go once they are idle for 10 minutes, as for [a task that waits for
+go once they are idle for the project's [release delay](#agents-of-a-task-that-waits-for-you) (10 minutes unless set), as for [a task that waits for
 you](#agents-of-a-task-that-waits-for-you); wherdr starts the worker again
 only if the queue hands it work.
 
@@ -1877,8 +1877,9 @@ they report done.
 Needs: [A task waiting for you](#a-task-waiting-for-you).
 
 A task under *Your turn* (a step you end, a merge only you may do, a failure)
-keeps its agents only for a while: once they have been idle for 10 minutes,
-wherdr ends them to free the machine's memory. The worktree, the branch and
+keeps its agents only for a while: once they have been idle for 10 minutes
+(or the time set in the project's *Release idle agents after*, General tab:
+from 5 minutes to 24 hours, or *Never*), wherdr ends them to free the machine's memory. The worktree, the branch and
 the files stay, and the card shows the task as before. When the task needs an
 agent again (you send it back, a merge finds a conflict, CI goes red, new
 commits need a review), wherdr starts the worker or the reviewer again in the
@@ -1892,10 +1893,13 @@ does not protect the worker from an explicit stop, a crash or a restart, and
 normal cleanup after approval still applies.
 
 An agent you talk to stays: your last message to one of the task's agents
-(from its chat or its terminal) keeps them for 30 minutes after it instead of
-10, and while you have that conversation open in wherdr they are not ended at
+(from its chat or its terminal) keeps them for 30 minutes after it (or for the release delay, if that is longer: the agents
+are ended only once both have passed), and while you have that conversation open in wherdr they are not ended at
 all. Only a machine short of memory for a task waiting to start cuts that
-grace (the plain 10 minutes then apply), and the log says so. Once the worker
+grace (the project's release delay then applies), and the log says so. With *Never*
+nothing is released for idleness, so a task waiting for room does not get memory from
+this project's agents: it waits until room frees up otherwise. `wherdr pm autopilot show`
+lists the setting as `releaseIdle`; only you change it, in the project's settings. Once the worker
 is released, *Open the agent* stays on the task, with one muted line under it
 (*Released at 12:43 to free memory: opening it starts it again.*): opening it
 starts the worker again in its worktree with its conversation taken up again,

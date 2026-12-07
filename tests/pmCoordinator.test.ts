@@ -1571,6 +1571,10 @@ describe('commands of lot 10', () => {
     await store.saveCoordinator({ ...(await store.coordinator('CO'))!, autopilot: { on: true, goal: 'Ship', events: [], perDay: 4, atOnce: 2 } })
     await store.saveTask({ ...(await store.addTask({ project: 'CO', title: 'Fix', type: 'feature' })), state: 'working' })
     expect(await cli(['autopilot', 'show'])).toMatchObject({ autopilot: { goal: 'Ship' }, today: { started: 0, perDay: 4, working: 1, atOnce: 2, startLeft: 1 } })
+    expect((await cli(['autopilot', 'show'])).releaseIdle).toBe('10 minutes')
+    await store.updateProject('CO', { releaseIdleMinutes: 'never' })
+    expect((await cli(['autopilot', 'show'])).releaseIdle).toBe('never')
+    await store.updateProject('CO', { releaseIdleMinutes: 10 })
  
     // A machine whose account is ahead of its pace takes nothing, as placement skips it.
     const now = Date.now()

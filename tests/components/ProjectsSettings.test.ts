@@ -71,7 +71,7 @@ registerEndpoint('/api/pm/project-update', { method: 'POST', handler: async (eve
   calls.push({ url: '/api/pm/project-update', body: b })
   if (!refuse) {
     if (b.prefs) savedPrefs.set(b.key, b.prefs)
-    return edit(b, { ...own(b), ...(b.name !== undefined ? { name: b.name as string } : {}), ...(b.base !== undefined ? { base: b.base as string } : {}), ...(b.branchName !== undefined ? { branchName: b.branchName as string } : {}), ...(b.newKey ? { label: b.newKey as string } : {}) })
+    return edit(b, { ...own(b), ...(b.name !== undefined ? { name: b.name as string } : {}), ...(b.base !== undefined ? { base: b.base as string } : {}), ...(b.releaseIdleMinutes !== undefined ? { releaseIdleMinutes: b.releaseIdleMinutes as number } : {}), ...(b.branchName !== undefined ? { branchName: b.branchName as string } : {}), ...(b.newKey ? { label: b.newKey as string } : {}) })
   }
   setResponseStatus(event, 400)
   return { error: refuse }
@@ -558,4 +558,24 @@ it('a member\'s settings follow its workspace one at a time', async () => {
   await vi.waitFor(() => expect(mark('branchName')).toBe('From Ledger'))
   expect(calls.at(-1)!.body).toEqual({ key: 'API', follow: 'branchName' })
   await vi.waitFor(() => expect(field().value).toBe('feat/{id}')) // the workspace's again
+})
+
+it('the General tab\'s release row: 10 minutes unset, saves a pick alone, keeps it after a reload of the record', async () => {
+  state = { ...state, enabled: true, projects: [web()] }
+  const w = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=general' })
+  mounted = w
+  await vi.waitFor(() => expect((inSheet('pm-name')!.querySelector('input') ?? inSheet('pm-name') as HTMLInputElement as HTMLInputElement).value).toBe('Web'), { timeout: 5000 })
+  expect(selectValue(w, 'pm-release-idle')).toBe('10')
+  expect(selectLabels(w, 'pm-release-idle').at(-1)).toBe('Never')
+  await pick(w, 'pm-release-idle', '60')
+  await vi.waitFor(() => expect(calls.at(-1)).toEqual({ url: '/api/pm/project-update', body: { key: 'WEB', releaseIdleMinutes: 60 } }))
+  await pick(w, 'pm-release-idle', 'never')
+  await vi.waitFor(() => expect(calls.at(-1)!.body).toEqual({ key: 'WEB', releaseIdleMinutes: 'never' }))
+  expect(state.projects[0]!.releaseIdleMinutes).toBe('never')
+  w.unmount()
+
+  // Reopened from the stored record.
+  mounted = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=general' })
+  await vi.waitFor(() => expect((inSheet('pm-name')!.querySelector('input') ?? inSheet('pm-name') as HTMLInputElement as HTMLInputElement).value).toBe('Web'), { timeout: 5000 })
+  expect(selectValue(mounted as never, 'pm-release-idle')).toBe('never')
 })
