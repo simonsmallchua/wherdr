@@ -85,7 +85,7 @@ export async function releaseIdle(deps: PmLaunchDeps, now = Date.now()) {
     if (push.pushed) task = await store.logTask(task, 'engine', 'pushed the branch\'s unpushed commits before releasing its agents')
     const cut = due === 'cut' ? ', the 30 minutes kept after your last message cut short: a task waiting to start needs the memory' : ''
     const t = await store.logTask(task, 'engine', `released its agents: idle for ${releaseIdleText(limit)} while the task waits ${waitsInQueue(task) && !waitsForUser(task) ? 'in the merge queue' : 'for you'}${cut}; they start again when it needs them, or when you open the worker's conversation`)
-    await endAgents(deps, t, 'released', ' to free memory')
+    await endAgents(deps, t, 'released', ' to free memory', { idleLimit: limit ?? DEFAULT_RELEASE_IDLE_MIN })
     released.push(task.id)
   }
   return released
@@ -102,7 +102,7 @@ export async function reviveWorker(deps: PmLaunchDeps, id: string, why: string, 
   const { task, plan, workflow } = await load(deps, id)
   const worker = (await store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
   if (!worker) return
-  stopped ??= releasedWhy((await store.projects()).find(p => p.key === task.project)?.releaseIdleMinutes)
+  stopped ??= releasedWhy(worker.idleLimit)
   const weight = reviveWeight(weightOf(workflow, task).weight, task.step && plan[task.step.at], task.step?.shots)
   const placed = await placeFor(deps, task, { weight })
   if ('hold' in placed) {

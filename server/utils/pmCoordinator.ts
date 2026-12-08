@@ -433,7 +433,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       return {
         autopilot: ap, routines: routinesOf(ap), lookForWork: !!ap.lookForWork, lastOpenIncident: await lastOpenIncident(store, key),
         workingBranch: key ? workingBranch(p) : Object.fromEntries(projects.map(x => [x.key, workingBranch(x)])),
-        releaseIdle: key ? releaseIdleText(p!.releaseIdleMinutes) : Object.fromEntries(projects.map(x => [x.key, releaseIdleText(x.releaseIdleMinutes)])),
+        releaseIdle: key ? (isWorkspace(p) ? Object.fromEntries(handledBy(key, projects).map(x => [x.key, releaseIdleText(x.releaseIdleMinutes)])) : releaseIdleText(p!.releaseIdleMinutes)) : Object.fromEntries(projects.map(x => [x.key, releaseIdleText(x.releaseIdleMinutes)])),
         placement: key ? STRATEGY_LABELS[p!.placement ?? 'strongest'] : Object.fromEntries(projects.map(x => [x.key, STRATEGY_LABELS[x.placement ?? 'strongest']])),
         pacing: key ? await line(key) : Object.fromEntries(await Promise.all(projects.map(async x => [x.key, await line(x.key)]))),
         machines: key ? await lines(p!) : Object.fromEntries(await Promise.all(projects.map(async x => [x.key, await lines(x)]))),

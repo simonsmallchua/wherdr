@@ -449,7 +449,7 @@ async function remove() {
           <span class="pm-field">
             <USelect v-model="form.releaseIdle" :items="releaseItems" size="lg" class="pm-base-pick" :aria-label="tl('Release idle agents after')" data-testid="pm-release-idle" />
             <small v-if="auto.errors.releaseIdle" class="form-error pm-field-error" role="alert">{{ t(auto.errors.releaseIdle) }}</small>
-            <small class="muted">{{ tl('A task waiting for you or in the merge queue ends its idle agents after this time to free memory (30 minutes after your last message to one); they start again when it needs them. Never: they stay.') }}</small>
+            <small class="muted">{{ tl('A task waiting for you or in the merge queue ends its idle agents after this time to free memory, and never less than 30 minutes after your last message to one; they start again when it needs them. Never: they stay.') }}</small>
           </span>
 
           <template v-if="wsKind">

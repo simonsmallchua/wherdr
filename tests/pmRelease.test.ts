@@ -4,7 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createPmStore } from '../server/utils/pmStore'
 import { startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
-import { releaseIdle, wakeReleased } from '../server/utils/pmRelease'
+import { releaseIdle, reviveWorker, wakeReleased } from '../server/utils/pmRelease'
 import { chatPolled, forgetTalk, userWrote } from '../server/utils/pmTalk'
 import { advanceTick, SIGNAL_READ_SCRIPT } from '../server/utils/pmAdvance'
 import { cardById, userSendBack, userStep } from '../server/utils/pmBoard'
@@ -230,6 +230,17 @@ describe('release and restart on the server', () => {
     expect(back.step).toMatchObject({ at: 1, told: 50 }) // the handover gave it: not sent again
     expect(back.log!.at(-1)!.text).toBe('started the worker again in its worktree: work needs it')
     expect(calls.some(c => c[0] === 'terminal.send')).toBe(false)
+  })
+
+  it('the handover of a released worker names the limit it was released at, not the setting at revive time', async () => {
+    const { store, files, deps } = await setupWaiting()
+    await store.updateProject('WH', { releaseIdleMinutes: 15 })
+    await releaseIdle(deps, 0)
+    expect(await releaseIdle(deps, 15 * 60_000)).toEqual(['WH-1'])
+    expect((await store.runs())[0]).toMatchObject({ endedBy: 'released', idleLimit: 15 })
+    await store.updateProject('WH', { releaseIdleMinutes: 120 })
+    await reviveWorker(deps, 'WH-1', 'work needs it')
+    expect(files['/home/u/.wherdr/pm/tasks/WH-1/instructions.md']).toMatch(/## Handover[\s\S]*idle for 15 minutes/)
   })
 
   it('opening a released worker starts it again with its conversation, saying so', async () => {

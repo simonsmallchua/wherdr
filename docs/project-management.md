@@ -265,6 +265,11 @@ its message under the field and keeps what you typed.
   *Never*. A done task stays in the Done column that long, then the engine
   archives it (see [Archived tasks](#archived-tasks)). A shorter delay archives
   at once the done tasks it now covers.
+- **Release idle agents after**: 10 minutes by default, or a time from 5 minutes
+  to 24 hours, or *Never*. A task waiting for you or in the merge queue ends its
+  idle agents after this time to free memory, never less than 30 minutes after
+  your last message to one; they start again when it needs them. A workspace
+  member's value is its own (see [Agents of a task that waits for you](#agents-of-a-task-that-waits-for-you)).
 - **Delete the task's branch after its merge**: on by default. Once a task's
   PR is merged, by its merge step or by you on the Git host (*I merged it*,
   *Check on GitHub*), wherdr deletes the task's remote branch and says so in

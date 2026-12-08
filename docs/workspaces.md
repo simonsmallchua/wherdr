@@ -106,7 +106,7 @@ A workspace holds the settings its members take:
 - *Archive done tasks after* and *Delete the task's branch after its merge*.
 
 A member stores only its key, name, color, machine, folder, workspace and
-repository visibility. Each setting comes from the workspace unless the member **overrides**
+repository visibility, plus its own *Release idle agents after* (never taken from the workspace). Each setting comes from the workspace unless the member **overrides**
 it: a field the member sets itself is its own from then on (the list is kept
 in its `overrides`). Clearing the member's base branch, branch name template,
 commit message template or On state change command gives the workspace's back.

@@ -172,6 +172,12 @@ describe('workspaces (WHR-314)', () => {
     await noteTurn(store, 'WS', 'user', 'go')
   })
 
+  it('autopilot show gives each member its own idle release limit', async () => {
+    await store.updateProject('PA', { releaseIdleMinutes: 'never' })
+    await store.updateProject('QA', { releaseIdleMinutes: 90 })
+    expect((await cli(['autopilot', 'show'])).releaseIdle).toEqual({ WS: '10 minutes', PA: 'never', QA: '90 minutes' })
+  })
+
   it('reads and acts on its members only, no setting needed', async () => {
     const pa = await store.addTask({ project: 'PA', title: 'Pay', type: 'feature' })
     const st = await store.addTask({ project: 'ST', title: 'Study', type: 'study' })

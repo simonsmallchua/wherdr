@@ -18,6 +18,7 @@ import type { Recovery } from './incident'
 import type { Parked } from './park'
 import { uiGuide } from './uiGuide'
 import type { StateEvent } from './onState'
+import type { ReleaseIdle } from './releaseIdle'
 import type { RepliedMark } from './elsewhere'
 
 // Who made a task: the user (the board, their turn), the coordinator in a
@@ -146,6 +147,7 @@ export interface Run {
   endedBy?: 'exit' | 'lost' | 'stopped' | 'released' // released: idle while its task waited for the user (release.ts)
   startedAt: number
   endedAt?: number // when the engine released it (release.ts)
+  idleLimit?: ReleaseIdle // the limit it was released at (release.ts); absent: the default 10 minutes
   peakMb?: number // the most its worktree's processes took, sampled each tick (peaks.ts)
   session?: string // Claude's conversation id, pinned at launch: a resume takes it up again
   context?: ContextFolder[] // the read-only context folders it was given (context.ts): cleanup keeps them while its task is not done
