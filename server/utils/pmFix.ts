@@ -28,13 +28,15 @@ export async function askAgentFix(deps: PmLaunchDeps, id: unknown, by = 'user'):
   if (released) {
     let hold: string | undefined
     const started = await reviveWorker(deps, task.id, `a fix the ${by} asked: ${reason}`, showIds(projects, text), (h) => { hold = h })
-    if (hold) throw new HerdrError('refused', `The worker cannot start now: ${hold}`)
-    if (started?.state !== 'working') throw new HerdrError('refused', `The worker could not start: ${started?.waiting ?? 'unknown reason'}`)
+    if (!(started?.state === 'todo' && started.startWait?.kind === 'revive')) {
+      if (hold) throw new HerdrError('refused', `The worker cannot start now: ${hold}`)
+      if (started?.state !== 'working') throw new HerdrError('refused', `The worker could not start: ${started?.waiting ?? 'unknown reason'}`)
+    }
   }
   else if (run?.terminal) await deps.call('terminal.send', { terminal: run.terminal, text: showIds(projects, text) }, 30000)
   else throw new HerdrError('not_found', 'The task has no worker to fix it')
   const fresh = (await store.task(task.id))!
   const live = fresh.state === 'waiting' && !fresh.waitKind ? { state: 'working' as const, waiting: undefined } : {}
   const asked = await store.logTask({ ...fresh, ...live, step: fixAskedStep(plan, fresh.step!, Date.now()) }, by, `asked the agent to fix: ${reason}`)
-  return noteBack(store, asked, plan, by, `the ${by} asked the agent to fix it`)
+  return asked.state === 'todo' ? asked : noteBack(store, asked, plan, by, `the ${by} asked the agent to fix it`)
 }

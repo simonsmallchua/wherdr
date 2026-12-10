@@ -32,7 +32,7 @@ async function fire(deps: PmLaunchDeps, p: Project, a: Automation, f: Omit<Firin
     try {
       const task = await store.addTask(firingTask(a, p.key, Object.keys(t.taskTypes)[0]!, f.at, f.cause))
       const placed = await placeFor(deps, task, { waits: pace?.waits })
-      // "Run now" can force capacity, not a hold for an offline machine.
+      // "Run now" can force ordinary room, not an offline or throttle hold.
       if ('hold' in placed && (placed.waitFor !== undefined || f.by !== 'user')) {
         const held = await holdStart(store, task, f.by === 'user' ? 'user' : 'engine', placed.hold, { retry: f.by === 'user' ? placed.waitFor : undefined })
         return { ...f, task: held.id, error: placed.hold, held: true }

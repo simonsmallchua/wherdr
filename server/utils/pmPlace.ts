@@ -1,9 +1,11 @@
 // Where a task of a project starts (shared/pm/placement.ts): each allowed
 // machine read now (capacity, settings, agents at work, readiness, pace),
 // then placeTask picks one or holds the start with each machine's reason.
+import { isDeepStrictEqual } from 'node:util'
 import { HerdrError } from './herdr'
 import { PAUSED, allowedMachines, isPaused, preferredMachineOf, taskMachine, type Project } from '../../shared/pm/project'
 import { machineLine, machineNow, placeTask, type Candidate, type Estimate, type MachineView, type Placement } from '../../shared/pm/placement'
+import { isThrottleHold, throttleHit, throttleHold, throttleOf } from '../../shared/pm/throttle'
 import { DEFAULT_MEMORY } from '../../shared/pm/memory'
 import { weightOf, type Weight } from '../../shared/pm/weight'
 import { paceWait } from '../../shared/pm/pace'
@@ -92,11 +94,19 @@ async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, 
   }))
   const w = weight ?? weightOf(t, task).weight
   const estimate = (read?.estimates ?? await projectEstimates(deps.store, p.key))[w]
-  const placed = placeTask({ weight: w, estimate, home, pinned, prefer, candidates, strategy: p.placement, offlineFallback: p.offlineFallback, now: read?.now })
-  // An online Home that fails readiness still gives the user's start the
-  // normal launch refusal when it has nowhere else to go.
-  if ('hold' in placed && placed.waitFor === undefined && placed.best === undefined && !isPaused(p, home) && candidates.some(c => c.key === home && c.online))
-    return { ...placed, best: home }
+  const throttle = throttleOf(p)
+  const placed = placeTask({ weight: w, estimate, home, pinned, prefer, candidates, strategy: p.placement, offlineFallback: p.offlineFallback, throttle, now: read?.now })
+  if ('hold' in placed && placed.waitFor === undefined && placed.best === undefined) {
+    // An online Home that fails readiness still gives the user's start the
+    // normal launch refusal, unless even that fallback is over the throttle.
+    const homeReady = !isPaused(p, home) && candidates.find(c => c.key === home && c.online)
+    const fallback = homeReady || candidates.find(c => c.key === fixed.machine && c.online)
+    if (fallback) {
+      const hit = throttleHit(fallback.capacity, throttle)
+      if (hit) return { hold: throttleHold([{ label: fallback.label || 'this host', hit }]), waitFor: fallback.key }
+    }
+    if (homeReady) return { ...placed, best: home }
+  }
   return placed
 }
 
@@ -114,18 +124,37 @@ export async function placeFor(deps: PmLaunchDeps, task: Task, opts: PlaceOption
   return placed
 }
 
+// A path that could already force ordinary room (Continue, reviewer, login retry)
+// still waits on the throttle. Off needs no placement read on these paths.
+export async function throttleFor(deps: PmLaunchDeps, p: Project, task: Task) {
+  if (throttleOf(p) === undefined) return
+  const placed = await placementOf(deps, p, task, {})
+  if ('hold' in placed && placed.waitFor !== undefined && isThrottleHold(placed.hold))
+    return { hold: placed.hold, waitFor: placed.waitFor }
+}
+
 // A waitFor hold never reaches startTask; the other results retain manual force.
 export const goesTo = (placed: Exclude<Placement, { waitFor: string }>) =>
   'machine' in placed ? { on: placed.machine } : { on: placed.best, short: placed.hold }
 
 // The start remains queued. A user's or file release's retry is already
 // authorized (machineWait), whereas a wake still needs to pass its limits.
-export async function holdStart(store: PmStore, task: Task, by: string, hold: string, { asked, retry, wake }: { asked?: string, retry?: string, wake?: boolean } = {}) {
+export async function holdStart(store: PmStore, task: Task, by: string, hold: string, opts: {
+  asked?: string, retry?: string, wake?: boolean, anyway?: true, startWait?: Task['startWait'], fromWorking?: true
+} = {}) {
+  const { asked, retry, wake, anyway, fromWorking } = opts
+  const requested = opts.startWait ?? (retry !== undefined && isThrottleHold(hold) ? { kind: 'manual' as const, ...(anyway ? { anyway } : {}) } : undefined)
   const saved = await store.updateTask(task.id, t => {
-    if (t.state === 'working' || t.machine !== task.machine || t.run !== task.run) return null
+    if ((t.state === 'working' && !(fromWorking && task.state === 'working')) || t.machine !== task.machine || t.run !== task.run
+      || t.step?.at !== task.step?.at || t.step?.since !== task.step?.since || t.step?.done !== task.step?.done || t.stopped?.at !== task.stopped?.at) return null
+    // An automatic dispatch planned before the user's queued start must not replace it.
+    if (requested?.kind === 'busy' && t.held && t.startWait?.kind !== 'busy') return null
+    const startWait = wake && retry === undefined && t.startWait?.kind === 'manual' ? t.startWait : requested
     const startOn = asked ?? t.startOn, machineWait = retry ?? t.machineWait, autopilot = wake ? true as const : t.autopilot
-    if (t.state === 'todo' && t.held === hold && t.startOn === startOn && t.machineWait === machineWait && t.autopilot === autopilot) return null
-    return { ...t, state: 'todo', waiting: undefined, waitKind: undefined, held: hold, startOn, machineWait, autopilot }
+    const sameFiles = startWait?.kind === 'manual' && startWait.anyway ? undefined : t.sameFiles
+    if (t.state === 'todo' && t.held === hold && t.startOn === startOn && t.machineWait === machineWait && t.autopilot === autopilot
+      && t.sameFiles === sameFiles && isDeepStrictEqual(t.startWait, startWait)) return null
+    return { ...t, state: 'todo', waiting: undefined, waitKind: undefined, held: hold, startOn, machineWait, autopilot, startWait, sameFiles }
   }, { by, text: hold })
   return saved ?? await store.task(task.id) ?? task
 }
@@ -134,14 +163,15 @@ export async function holdStart(store: PmStore, task: Task, by: string, hold: st
 // task's own cached check and account pace without running readiness checks.
 async function machineViews(deps: PmLaunchDeps, p: Project, now: number, machines: Inventory = { known: deps.machines(), listed: null }): Promise<MachineView[]> {
   const [settings, { waits }] = await Promise.all([readMemorySettings(), paceOf(deps.store, p, undefined, now).catch(() => ({ waits: {} as Record<string, string> }))])
-  const homeKey = preferredMachineOf(p)
+  const homeKey = preferredMachineOf(p), throttle = throttleOf(p)
   return Promise.all(allowedMachines(p).map(async (key) => {
     const { label, online } = machineState(machines, key)
     const ready = key === p.machine ? '' : lastReadiness(p.key, key)
     const paused = isPaused(p, key), wait = waits[key] ?? roomWaits.get(key) ?? (ready ? `not ready (${ready})` : undefined)
     const [capacity, running] = online ? await Promise.all([machineCapacity(deps, key), atWork(deps.store, key).catch(() => null)]) : [null, undefined] as const
+    const blocked = wait ?? (running === null ? 'could not read agents at work' : undefined)
     return {
-      key, label, online, home: key === homeKey, paused, wait: wait ?? (running === null ? 'could not read agents at work' : undefined), unchecked: ready === undefined,
+      key, label, online, home: key === homeKey, paused, wait: blocked ?? throttleHit(capacity, throttle)?.text, unchecked: ready === undefined,
       settings: settings[key] ?? DEFAULT_MEMORY, capacity, running: running ?? [],
     }
   }))

@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import type { Turn } from '../../shared/pm/coordinator'
 import { shownTaskId } from '../../shared/pm/projectKey'
 import { taskPlan, type Task } from '../../shared/pm/run'
+import { isThrottleHold } from '../../shared/pm/throttle'
 import { actionBlock, actionLabel, actionRefusal, actionStamp, cardNow, cardOutcome, changeStamp, defaultChoice, keepCards, outcomeText, settingStamp, type CardChoice, type ProjectChange, type SettingChange, type ThemeProposal, type UiAction, type UiCard } from '../../shared/uiActions'
 import { MAIN, cardTurn } from '../../shared/pm/coordinator'
 import { tellCardOutcome } from './cardOutcome'
@@ -172,7 +173,8 @@ async function act(deps: ActDeps, id: unknown, cancel: boolean, choice?: CardCho
   if (card.kind === 'step' && turn?.reason === 'action') return { ...card, refused: turn.badge }
   if (card.kind === 'step') await userActedOn(deps.store, task.id, 'step').catch(() => {})
   const same = card.kind === 'step' && (await stampOf(deps.store, 'step', task)).stamp === card.stamp
-  return save(deps.store, { ...card, state: 'done', outcome: { text: outcomeText(card, same ? task : undefined), at: Date.now() } })
+  const text = card.kind === 'resume' && isThrottleHold(task.held) ? task.held! : outcomeText(card, same ? task : undefined)
+  return save(deps.store, { ...card, state: 'done', outcome: { text, at: Date.now() } })
 }
 
 async function save(store: PmStore, card: UiCard) {

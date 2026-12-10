@@ -84,7 +84,7 @@ const laneLabel = (id: string) => (columns.value && id !== 'your-turn' ? id : t(
 // The card's branch line, only for a task that goes elsewhere than its project's working branch.
 const baseOf = (c: Card) => data.value?.projects.find(p => p.key === c.project)?.base
 const branchOf = (c: Card) => { const b = baseOf(c), l = branchLine(c, b); return b && l && l.base !== b ? l : undefined }
-const statusOf = (c: Card) => { const s = cardStatus(c); return s && { ...s, text: statusText(s, at => fmtWhen(new Date(at).toISOString())) } }
+const statusOf = (c: Card) => { const s = cardStatus(c); return s && { ...s, text: tl(statusText(s, at => fmtWhen(new Date(at).toISOString()))) } }
 const showStep = (c: Card, lane: string) => c.step && (!columns.value || lane === 'your-turn')
 // '12 min in review' while it works (the step in it), '42 min' from start to done.
 const timeOf = (c: Card) => cardTime(c, Date.now())

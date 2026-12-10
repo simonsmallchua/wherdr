@@ -270,6 +270,23 @@ its message under the field and keeps what you typed.
   idle agents after this time to free memory, never less than 30 minutes after
   your last message to one; they start again when it needs them. A workspace
   member's value is its own (see [Agents of a task that waits for you](#agents-of-a-task-that-waits-for-you)).
+- **Throttle task starts**: *Off* by default. Select a whole percentage (50–99 %;
+  90 % is the default threshold when enabled). wherdr skips a machine when its
+  memory use or load per core is at or above that threshold, even if you press
+  *Start*. It tries the other eligible machines by the project's placement
+  strategy. If the throttle holds the start, the task stays in *To do*, shows
+  *Waits for room (throttle)*, and starts by itself in board order once a machine
+  is below the threshold and can take it. Adding tasks and work already running
+  are unaffected. Only you change the setting; `wherdr pm autopilot show` lists
+  it as `throttle`, and `task start` reports a held task as queued behind it.
+
+  The throttle uses the figures in the machine report: memory used is total
+  minus the reported free (available) memory, divided by total; load per core
+  is the one-minute load divided by the number of cores. An unknown reading
+  does not hold a start. The throttle is an extra hard gate per project: the
+  room rule still applies, and the autopilot's limits still determine whether
+  an automatic start is attempted. Task weight affects the room estimate only,
+  not the throttle.
 - **Delete the task's branch after its merge**: on by default. Once a task's
   PR is merged, by its merge step or by you on the Git host (*I merged it*,
   *Check on GitHub*), wherdr deletes the task's remote branch and says so in
@@ -353,15 +370,16 @@ its message under the field and keeps what you typed.
   first* (other machines only once home is full). A machine fits a task when
   its free memory covers the task's estimate plus the machine's reserve
   (Settings › Machines; on macOS the memory macOS reports available, its free
-  percentage of the RAM, which counts what it can reclaim or compress). An idle machine (no wherdr agent at work there) always
-  takes one task its RAM can hold, even with less free memory than that: the
-  reserve only holds its second task and beyond; on macOS a *critical* memory
-  pressure still holds every task. A task that waits for room names it, and so does the
+  percentage of the RAM, which counts what it can reclaim or compress). An
+  idle machine (no wherdr agent at work there) can take one task its RAM can
+  hold even with less free memory than that: the reserve only holds its
+  second task and beyond. The start throttle and macOS *critical* memory
+  pressure still apply. A task that waits for room names it, and so does the
   coordinator's `autopilot show`. A task too big for every machine it may use
   (their RAM less the reserve is under its estimate) runs on the best one
-  instead of waiting forever, and its log says so once. A worker started
-  again in its worktree (a catch-up, red CI, a send-back, the step it is woken
-  for) is weighed by what it does, not by its type: heavy only while its step
+  instead of waiting forever, subject to the start throttle, and its log says so
+  once. A worker started again in its worktree (a catch-up, red CI, a send-back,
+  the step it is woken for) is weighed by what it does, not by its type: heavy only while its step
   still lacks its screenshots, standard otherwise.
 - **Shown in**: the home tab that shows the project's coordinator and its tasks
   to handle, saved at once. *Automatic* (the default, with the groups it means
@@ -800,7 +818,7 @@ leave every start to the coordinator's wakes and to you.
 
 The coordinator sees the same with `wherdr pm autopilot show`: whether Keep the
 board busy is on and the task it starts next (or why none), the project's
-placement strategy, one line per machine the project allows (memory, cores and load, its agents at work by
+placement strategy and start throttle, one line per machine the project allows (memory, cores and load, its agents at work by
 weight, and the heaviest weight it takes now, or why none: full, not ready,
 paced, offline), and what each weight counts (*light* ≈ 0.7 GB, *standard* ≈
 1.8 GB, *heavy* ≈ 3.9 GB at first) with the weight of each task type. While a

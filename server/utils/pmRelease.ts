@@ -8,6 +8,7 @@ import { LABEL, type LabelledTerminal, type Run, type Task } from '../../shared/
 import { PUSH_LEFT_SCRIPT, idleSince, releaseDue, restartedLine, roomWanted, waitsForUser, waitsInQueue, wasReleased } from '../../shared/pm/release'
 import { DEFAULT_RELEASE_IDLE_MIN, releaseIdleMs, releaseIdleText, releasedWhy } from '../../shared/pm/releaseIdle'
 import { roomShort } from '../../shared/pm/placement'
+import { isThrottleHold } from '../../shared/pm/throttle'
 import { HerdrError } from './herdr'
 import { talkOf } from './pmTalk'
 import { errorText } from '../../shared/pm/actions'
@@ -16,7 +17,7 @@ import { runOn, startTask, type PmLaunchDeps } from './pmLaunch'
 import { actionShell } from './pmActions'
 import { endAgents, load } from './pmStop'
 import { forgetMemory } from './pmMemory'
-import { placeFor } from './pmPlace'
+import { holdStart, placeFor } from './pmPlace'
 import { reviveWeight, weightOf } from '../../shared/pm/weight'
 
 type StatusTerminal = LabelledTerminal & { status?: string | { state?: string } | null }
@@ -94,10 +95,10 @@ export async function releaseIdle(deps: PmLaunchDeps, now = Date.now()) {
 const heldLogged = new Set<string>()
 // The released worker again, in its worktree, with a handover note; `now`:
 // what it is to do first (red CI, a conflict), when the step itself does not
-// say it. No room on its machine: not now, tried again on a later pass (undefined;
-// onHold gets why). stopped: why its handover says it was stopped. resume: a
-// Claude worker's conversation is taken up again, with that first message.
-export async function reviveWorker(deps: PmLaunchDeps, id: string, why: string, now?: string, onHold?: (hold: string) => void, stopped?: string, resume?: string): Promise<Task | undefined> {
+// say it. Ordinary room: tried again by the caller (undefined, onHold gets why).
+// Throttle: persist the request until the engine can start it; parked restarts
+// keep their own scheduler. resume: a Claude session's first message.
+export async function reviveWorker(deps: PmLaunchDeps, id: string, why: string, now?: string, onHold?: (hold: string) => void, stopped?: string, resume?: string, parked?: true): Promise<Task | undefined> {
   const { store } = deps
   const { task, plan, workflow } = await load(deps, id)
   const worker = (await store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
@@ -107,6 +108,11 @@ export async function reviveWorker(deps: PmLaunchDeps, id: string, why: string, 
   const placed = await placeFor(deps, task, { weight })
   if ('hold' in placed) {
     onHold?.(placed.hold)
+    if (isThrottleHold(placed.hold) || (task.state === 'todo' && task.startWait?.kind === 'revive')) {
+      return holdStart(store, task, 'engine', placed.hold, {
+        fromWorking: true, startWait: { kind: 'revive', why, message: now, stopped, resume, parked },
+      })
+    }
     if (!heldLogged.has(id)) await store.logTask(task, 'engine', `the worker starts again once there is room (${why}): ${placed.hold}`)
     return void heldLogged.add(id)
   }
@@ -118,6 +124,7 @@ export async function reviveWorker(deps: PmLaunchDeps, id: string, why: string, 
   if (started.state !== 'working') return store.logTask(started, 'engine', `could not start the worker again (${why}): ${started.waiting ?? ''}`)
   // The handover gives the step's text: not sent again.
   const step = started.step && { ...started.step, told: started.step.since }
+  if (step?.agent && task.startWait?.kind === 'revive') step.agent = { ...step.agent, waits: undefined, revived: Date.now() }
   return store.logTask({ ...started, step }, 'engine', `started the worker again in its worktree: ${why}`)
 }
 
@@ -130,6 +137,7 @@ export async function wakeReleased(deps: PmLaunchDeps, id: string): Promise<Task
   const at = new Date(worker!.endedAt ?? Date.now()).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
   let hold = ''
   const t = await reviveWorker(deps, id, 'the user opened its conversation', undefined, (h) => { hold = h }, undefined, restartedLine(at))
+  if (t?.state === 'todo' && t.startWait?.kind === 'revive') return t
   if (t?.state !== 'working') throw new HerdrError('refused', hold ? `Not enough room to start it again now: ${roomShort(hold) ?? hold}` : `It could not start again: ${t?.waiting ?? 'try again later'}`)
   return t
 }

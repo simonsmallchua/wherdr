@@ -6,6 +6,7 @@
 // server/utils/pmRecovery.ts reads the machines and starts the agents.
 import { afterIds } from './advance'
 import { CAUSE_TEXT, incidentLine, recovering, type Incident, type Recovery } from './incident'
+import { byBoardOrder } from './boardOrder'
 import type { Task } from './run'
 
 // A new failure this soon after the engine's resume, for the same cause, is "in a row".
@@ -36,8 +37,10 @@ export const causeGone = (r: Pick<Recovery, 'cause' | 'at'>, now: { online: bool
 // The recovering tasks the engine may resume, oldest first: none whose
 // earlier tasks (after) are still recovering. Those wait for them.
 export function resumeOrder(tasks: Task[]): Task[] {
-  const waiting = new Set(tasks.filter(recovering).map(t => t.id))
-  return tasks.filter(t => waiting.has(t.id) && !afterIds(t).some(id => waiting.has(id))).sort((a, b) => a.createdAt - b.createdAt)
+  const queued = tasks.filter(t => recovering(t) || (t.state === 'todo' && !!t.held && !!t.recovery?.waits && t.recovery.run === t.run && !t.stopped))
+  const waiting = new Set(queued.map(t => t.id))
+  const order = queued.some(t => t.state === 'todo') ? byBoardOrder : (a: Task, b: Task) => a.createdAt - b.createdAt
+  return queued.filter(t => !afterIds(t).some(id => waiting.has(id))).sort(order)
 }
 
 // A follower of a task the engine resumes waits for it quietly, never as stopped.

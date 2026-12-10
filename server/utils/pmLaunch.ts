@@ -359,7 +359,7 @@ export async function noteWorkflowBase(store: PmStore, key: string, base: string
   if (!(await store.projectLog(key)).some(e => e.text === text)) await store.logProject(key, { by: 'engine', text })
 }
 
-const wait = (store: PmStore, task: Task, reason: string, waitKind?: Task['waitKind']) => store.saveTask({ ...task, state: 'waiting', waiting: reason, waitKind, held: undefined, sameFiles: undefined, machineWait: undefined })
+const wait = (store: PmStore, task: Task, reason: string, waitKind?: Task['waitKind']) => store.saveTask({ ...task, state: 'waiting', waiting: reason, waitKind, held: undefined, sameFiles: undefined, machineWait: undefined, startWait: undefined })
 
 // Its machine out of reach: herdr-core's inventory, or an answer of herdr-core midway.
 // A terminal.run whose answer never came: the agent may have started all the same.
@@ -375,7 +375,7 @@ async function machineHold(deps: PmLaunchDeps, task: Task, machine: string, now 
   const label = deps.machines().find(m => m.key === machine)?.label ?? machine
   const tasks = await deps.store.tasks()
   const i = (await deps.store.incidents()).filter(x => x.machine === machine && x.cause === 'offline' && isOpen(x, tasks)).at(-1)
-  const base = { ...task, waitKind: undefined, sameFiles: undefined, held: undefined, machineWait: undefined }
+  const base = { ...task, waitKind: undefined, sameFiles: undefined, held: undefined, machineWait: undefined, startWait: undefined }
   if (!i) return deps.store.saveTask({ ...base, state: 'todo', waiting: undefined, held: `Waits for ${label} (unreachable)`, machineWait: machine })
   await deps.store.linkIncident(i.id, task.id)
   const recovery: Recovery = { incident: i.id, cause: 'offline', machine, label, ...(task.run ? { run: task.run } : {}), at: now, n: 1, waits: true }
@@ -448,7 +448,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, o
   const held = steps?.[s!.at]
   if (held && held.holder !== 'worker' && !revive) {
     const { told: _told, ...step } = actAgain(steps!, s!, Date.now())
-    const saved = await store.saveTask({ ...task, state: 'working', waiting: undefined, waitKind: undefined, stopped: undefined, held: undefined, sameFiles: undefined, machineWait: undefined, step })
+    const saved = await store.saveTask({ ...task, state: 'working', waiting: undefined, waitKind: undefined, stopped: undefined, held: undefined, sameFiles: undefined, machineWait: undefined, startWait: undefined, step })
     return noteBack(store, saved, taskPlan(t, saved, p), by, `started again by the ${by}`)
   }
   // Only where a worker is launched: a running one would share its worktree.
@@ -526,7 +526,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, o
   let run: Run = { id: randomUUID().replace(/-/g, '').slice(0, 12), task: task.id, role: 'worker', ...plan, machine, ...paths, attempt: 1, state: 'starting', startedAt: Date.now(), ...(taken ? { session: taken.session } : session()), ...(ctx.folders.length ? { context: ctx.folders } : {}) }
   for (;;) {
     await store.saveRun(run) // the receipt, before the terminal exists
-    await store.saveTask({ ...task, state: 'working', waiting: undefined, waitKind: undefined, stopped: undefined, held: undefined, sameFiles: undefined, machineWait: undefined, run: run.id, step, base, branch: paths.branch, branchStart: task.branchStart ?? paths.branch, ...(shotToken ? { shotToken } : {}) })
+    await store.saveTask({ ...task, state: 'working', waiting: undefined, waitKind: undefined, stopped: undefined, held: undefined, sameFiles: undefined, machineWait: undefined, startWait: undefined, run: run.id, step, base, branch: paths.branch, branchStart: task.branchStart ?? paths.branch, ...(shotToken ? { shotToken } : {}) })
     let address: string
     try {
       address = (await deps.call<{ address: string }>('terminal.run', {
@@ -571,7 +571,8 @@ export async function reconcileRuns(deps: PmLaunchDeps) {
     const task = await store.task(f.run.task)
     if (f.state === 'running') {
       await store.saveRun({ ...f.run, terminal: f.terminal, state: 'running' })
-      if (task && task.run === f.run.id && task.state !== 'working') await store.saveTask({ ...task, state: 'working', waiting: undefined })
+      if (task && task.run === f.run.id && task.state !== 'working' && !(task.state === 'todo' && task.held))
+        await store.saveTask({ ...task, state: 'working', waiting: undefined })
       continue
     }
     await store.saveRun({ ...f.run, state: 'ended', endedBy: f.state })

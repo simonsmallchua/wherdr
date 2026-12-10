@@ -51,7 +51,7 @@ const earlier = (id: string) => props.card.state?.earlierShots?.[id] ?? []
 const switched = computed(() => reviewSwitch(props.card.log))
 const switchAt = computed(() => props.card.plan.findLastIndex((s, i) => s.holder === 'reviewer' && (done.value || i <= at.value)))
 // Where its PR and merge stand (the card's line), with the full time and the approval's date.
-const status = computed(() => { const s = cardStatus(props.card); return s && { ...s, text: statusText(s, fmtDateTime, true) } })
+const status = computed(() => { const s = cardStatus(props.card); return s && { ...s, text: tl(statusText(s, fmtDateTime, true)) } })
 
 // Which branch merges into which, once it has a branch.
 const branch = computed(() => branchLine(props.card, props.projectBase))

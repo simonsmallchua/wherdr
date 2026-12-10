@@ -21,7 +21,8 @@ export function pressureOf(freePercent: number | null, level: string | undefined
   return freePercent < WARN_FREE ? 'warn' : 'normal'
 }
 
-// Linux: nproc, /proc/loadavg, /proc/meminfo. macOS: sysctl (memory free percentage, pressure level) and vm_stat.
+// Linux: nproc, /proc/loadavg, /proc/meminfo and the process's cgroup limits.
+// macOS: sysctl (memory free percentage, pressure level) and vm_stat.
 export const CAPACITY_SCRIPT = `if [ "$(uname -s)" = Darwin ]; then
   echo "cores: $(sysctl -n hw.ncpu)"
   echo "memsize: $(sysctl -n hw.memsize)"
@@ -33,6 +34,54 @@ else
   echo "cores: $(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
   echo "loadavg: $(cat /proc/loadavg)"
   cat /proc/meminfo
+  cgroup_path() {
+    awk -F: -v c="$1" 'index("," $2 ",", "," c ",") { print substr($0, length($1) + length($2) + 3); exit }' /proc/self/cgroup 2>/dev/null
+  }
+  cgroup_capacity() {
+    root=$1 group=\${1}\${2%/}
+    # Some containers mount their own group at the root of the visible hierarchy.
+    [ -d "$group" ] || group=$root
+    while :; do
+      case "$3" in
+        memory)
+          limit=$(cat "$group/$4" 2>/dev/null)
+          case "$limit" in
+            ''|max) ;;
+            *)
+              current=$(cat "$group/$5" 2>/dev/null)
+              inactive=$(awk '$1 == "inactive_file" { n=$2 } $1 == "total_inactive_file" { n=$2; exit } END { print n+0 }' "$group/memory.stat" 2>/dev/null)
+              printf 'cgroup-memory: %s %s %s\\n' "$limit" "\${current:--}" "\${inactive:-0}"
+              ;;
+          esac
+          ;;
+        cpu)
+          if [ -n "$5" ]; then
+            quota=$(cat "$group/$4" 2>/dev/null)
+            [ -n "$quota" ] && printf 'cgroup-cpu: %s %s\\n' "$quota" "$(cat "$group/$5" 2>/dev/null)"
+          elif [ -r "$group/$4" ]; then
+            printf 'cgroup-cpu: %s\\n' "$(cat "$group/$4" 2>/dev/null)"
+          fi
+          ;;
+      esac
+      [ "$group" = "$root" ] && break
+      group=\${group%/*}
+    done
+  }
+  unified=$(cgroup_path '')
+  if [ -n "$unified" ]; then
+    cgroup_capacity /sys/fs/cgroup "$unified" memory memory.max memory.current
+    cgroup_capacity /sys/fs/cgroup "$unified" cpu cpu.max
+  fi
+  memory=$(cgroup_path memory)
+  [ -z "$memory" ] || cgroup_capacity /sys/fs/cgroup/memory "$memory" memory memory.limit_in_bytes memory.usage_in_bytes
+  cpu=$(cgroup_path cpu)
+  if [ -n "$cpu" ]; then
+    for root in /sys/fs/cgroup/cpu /sys/fs/cgroup/cpu,cpuacct /sys/fs/cgroup/cpuacct,cpu; do
+      [ -d "$root" ] || continue
+      cgroup_capacity "$root" "$cpu" cpu cpu.cfs_quota_us cpu.cfs_period_us
+      break
+    done
+  fi
 fi`
 
 const field = (text: string, key: string) => new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(text)?.[1]?.trim()
@@ -41,10 +90,20 @@ const head = (text: string) => ({ cores: Math.max(0, Math.round(num(field(text, 
 
 // Linux: /proc/meminfo in kB. null when MemTotal or MemAvailable is missing.
 export function parseLinux(text: string): MachineCapacity | null {
-  const mb = (k: string) => { const n = num(field(text, k)); return n === null ? null : Math.round(n / 1024) }
-  const total = mb('MemTotal'), available = mb('MemAvailable')
+  const mb = (k: string) => { const n = num(field(text, k)); return n === null ? null : n / 1024 }
+  let total = mb('MemTotal'), available = mb('MemAvailable')
   if (total === null || available === null) return null
-  return { ...head(text), total, available, swapTotal: mb('SwapTotal') ?? 0, swapFree: mb('SwapFree') ?? 0 }
+  const info = head(text)
+  for (const [, max, current, inactive] of text.matchAll(/^cgroup-memory: (\d+) (\d+|-) (\d+)$/gm)) {
+    const limit = Number(max) / 2 ** 20
+    total = Math.min(total, limit)
+    const free = current === '-' ? limit : (Number(max) - (Number(current) - Number(inactive))) / 2 ** 20
+    available = Math.max(0, Math.min(available, total, free))
+  }
+  for (const [, quota, period] of text.matchAll(/^cgroup-cpu: (\d+) +(\d+)$/gm)) {
+    if (Number(period) > 0) info.cores = Math.min(info.cores, Math.ceil(Number(quota) / Number(period)))
+  }
+  return { ...info, total: Math.round(total), available: Math.round(available), swapTotal: Math.round(mb('SwapTotal') ?? 0), swapFree: Math.round(mb('SwapFree') ?? 0) }
 }
 
 // macOS: available is macOS's own estimate, the memory free percentage

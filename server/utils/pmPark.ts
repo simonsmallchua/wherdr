@@ -53,24 +53,26 @@ export async function blockedOn(deps: PmLaunchDeps, run: Run, label: string, now
 export async function resumeParked(deps: PmLaunchDeps, now = Date.now()) {
   const { store } = deps, projects = await store.projects(), tasks = await store.tasks()
   // A task stopped meanwhile waits for the user's Continue: never started here.
-  const going = (t: typeof tasks[number]) => !!t.parked && !t.step?.done && !t.stopped && t.state === 'working'
+  const going = (t: Task) => !!t.parked && !t.step?.done && !t.stopped && (t.state === 'working'
+    || (t.state === 'todo' && t.startWait?.kind === 'revive' && t.startWait.parked))
   // Paused for room: in board order, each once its machine has room (placeFor keeps the cap). One that
   // still waits keeps the machine for itself: neither a later paused task nor a new one starts there.
   const waits = new Map<string, string>()
-  for (const task of boardOrder(tasks.filter(t => going(t) && t.parked!.room))) {
+  for (const task of boardOrder(tasks.filter(t => t.parked?.room && (going(t) || (t.state === 'todo' && t.startWait?.kind === 'manual'))))) {
     const p = task.parked!
     if (waits.has(p.on)) continue
     const wait = `${shownTaskId(projects, task.id)}, paused for room there, starts first`
+    if (task.startWait?.kind === 'manual') { waits.set(p.on, wait); continue }
     const failed = roomFailed.get(task.id)
     if (failed && now - failed.at < ROOM_RETRY_MS) { waits.set(p.on, wait); continue }
     const worker = (await store.runs()).filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
     const text = roomResumeText(p)
     // A throw (busy: the user's Resume now meanwhile) keeps the machine this pass; the others go on.
-    const t = await reviveWorker(deps, task.id, `there is room on ${p.room} again`, worker?.session ? undefined : text, undefined, ROOM_WHY, text).catch(() => 'threw' as const)
+    const t = await reviveWorker(deps, task.id, `there is room on ${p.room} again`, worker?.session ? undefined : text, undefined, ROOM_WHY, text, true).catch(() => 'threw' as const)
     if (t === 'threw') { waits.set(p.on, wait); continue }
     if (t?.state === 'working') { roomFailed.delete(task.id); await store.saveTask({ ...(await store.task(task.id))!, parked: undefined }); continue }
     // No room yet (no task back): it keeps the machine for itself.
-    if (!t) { waits.set(p.on, wait); continue }
+    if (!t || t.state === 'todo') { waits.set(p.on, wait); continue }
     // Its start failed for another reason (startTask left it waiting with it): still paused, never
     // the user's turn, tried again later; past ROOM_TRIES the pause ends and the real reason shows.
     const tries = (failed?.tries ?? 0) + 1
@@ -103,6 +105,6 @@ async function resumeOne(deps: PmLaunchDeps, task: Task, tasks: Task[], projects
     await store.logTask({ ...task, parked: undefined }, 'engine', why)
     return
   }
-  const t = await reviveWorker(deps, task.id, why, worker?.session ? undefined : text, undefined, PARKED_WHY, text)
+  const t = await reviveWorker(deps, task.id, why, worker?.session ? undefined : text, undefined, PARKED_WHY, text, true)
   if (t?.state === 'working') await store.saveTask({ ...(await store.task(task.id))!, parked: undefined })
 }

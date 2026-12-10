@@ -167,6 +167,7 @@ export async function stepAction(deps: CoreAdminDeps & { store: PmStore }, id: u
   try {
     const { task, p, t } = await store.taskWorkflow(id)
     if (!task) throw new HerdrError('not_found', 'Unknown task')
+    if (task.state === 'todo' && task.step?.started && task.held) return task
     if (task.stopped) throw new HerdrError('refused', 'The task is stopped: continue it first')
     // A reported problem that blocks the merge: no step action, the engine's neither.
     if (task.report?.block) { if (by === 'user') throw new HerdrError('refused', 'A problem you reported blocks the merge: withdraw it, or wait for the coordinator'); return task }
@@ -297,7 +298,7 @@ export async function worktreeHead(deps: CoreAdminDeps, store: PmStore, task: Ta
 export async function resumeMerges(deps: CoreAdminDeps & { store: PmStore }) {
   const { projects, templates, tasks } = await boardRecords(deps.store)
   for (const task of tasks) {
-    if (!task.step?.acting || task.step.done || task.stopped) continue
+    if (!task.step?.acting || task.step.done || task.stopped || (task.state === 'todo' && task.held)) continue
     const p = projects.find(x => x.key === task.project)
     const step = planOf(templates.get(task.project) ?? null, task, p)[task.step.at]
     if (step?.action?.kind === 'github.merge') startAction(deps, task.id, () => {})

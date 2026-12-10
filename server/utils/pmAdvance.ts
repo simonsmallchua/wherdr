@@ -38,6 +38,9 @@ import { isBlockedOn } from '../../shared/pm/park'
 import { isNeedsHuman } from '../../shared/pm/needsHuman'
 import { needsHumanReport } from './pmNeedsHuman'
 import { blockedOn } from './pmPark'
+import { holdStart, throttleFor } from './pmPlace'
+import { forgetMemory } from './pmMemory'
+import { throttleOf } from '../../shared/pm/throttle'
 
 // The task's commit, its diff size since the branch started, the worker's note, the verdict file,
 // its branch, then its own commits (no merges) and files per line count since its fork from the base ($5), the report file before this round, then the uncommitted changes.
@@ -110,7 +113,7 @@ async function readLimits(deps: PmLaunchDeps, alive: (r?: Run) => LabelledTermin
 }
 
 const waitFor = async (deps: PmLaunchDeps, id: string, reason: string) =>
-  deps.store.logTask({ ...(await deps.store.task(id))!, state: 'waiting', waiting: reason, waitKind: undefined }, 'engine', reason)
+  deps.store.logTask({ ...(await deps.store.task(id))!, state: 'waiting', waiting: reason, waitKind: undefined, held: undefined, startWait: undefined }, 'engine', reason)
 
 export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
   const { store } = deps
@@ -172,7 +175,8 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number) {
   if (res.refused) return void await Promise.all([tell(`${res.refused}\n\nWhen done: ${DONE_CMD}`), deps.store.logTask(c.task, 'engine', `${step!.id}: ${res.refused}`)])
   const what = ev.kind === 'verdict' ? `verdict, ${ev.findings.length} finding(s)` : 'done'
   const fresh = await deps.store.task(run.task)
-  await deps.store.logTask({ ...fresh!, step: res.state, needsHuman: undefined, ...signalKept(fresh!, step!.id, ev, read) }, `${run.role} ${run.program} ${run.model}`, `${step!.id}: ${what}`)
+  const reviewed = run.role === 'reviewer' && fresh!.startWait?.kind === 'reviewer'
+  await deps.store.logTask({ ...fresh!, ...(reviewed ? { state: 'working' as const, held: undefined, startWait: undefined } : {}), step: res.state, needsHuman: undefined, ...signalKept(fresh!, step!.id, ev, read) }, `${run.role} ${run.program} ${run.model}`, `${step!.id}: ${what}`)
 }
 
 // The worker pushed another branch than the task's: the engine pushes, opens
@@ -218,6 +222,8 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
     if (task.refs?.length && !s.abandoned && !task.planTick) void tickPlanFile(deps, id).catch(() => {})
     return
   }
+  const queued = task.startWait?.kind === 'reviewer' ? task.startWait : undefined
+  if (task.state === 'todo' && !queued) return
   // Stopped on a failure: it waits for the user, nothing is tried again alone.
   if (task.state === 'waiting' && !task.waitKind) return
   // Started, never waited for: one slow action holds no other task (pmBoard.ts startAction).
@@ -236,10 +242,10 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
     const out = outOnScreen(q, rv.program, rv.machine, now) ?? accountOut(q, rv.program, rv.machine, now) ?? `${programName(rv.program)} hit its account limit during the review`
     return oneStart(id, 'reviewer', () => reviewer(deps, c, again.text, false, out)).catch(busy)
   }
-  const due = dueText(plan, s)
+  const due = dueText(plan, queued ? { ...s, told: undefined } : s)
   if (!due) return
   const told = { ...s, told: s.since }
-  if (due.holder === 'reviewer') return oneStart(id, 'reviewer', () => reviewer(deps, c, due.text, alive(rv) && rv)).catch(busy)
+  if (due.holder === 'reviewer') return oneStart(id, 'reviewer', () => reviewer(deps, c, due.text, alive(rv) && rv, queued?.out)).catch(busy)
   const worker = latest(runs, id, 'worker')
   // The report file is kept, a copy of it too, before the worker is told or revived:
   // this round's section, added at its end, alone gives this step's proofs (parseRead).
@@ -282,15 +288,24 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: strin
   const isMain = (r: Run) => 'program' in main && r.program === main.program && r.model === main.model
   // A new reviewer or round, a fallback set: the review agent's account read first.
   if (!out && fallback && (!live || isMain(live))) out = busy()
+  const replaceMain = live && out && isMain(live)
+  const replaceFallback = live && worker && 'program' in main && !isMain(live) && fallback && !busy()
+  if (worker && (!live || replaceMain || replaceFallback)) {
+    const throttle = await throttleFor(deps, p, { ...task, machine: worker.machine })
+    if (throttle) {
+      await holdStart(store, task, 'engine', throttle.hold, { fromWorking: true, startWait: { kind: 'reviewer', out } })
+      return
+    }
+  }
   // The live review agent's account is out: it ends, the fallback takes this round.
-  if (out && live && isMain(live)) {
+  if (replaceMain && live) {
     await killTerminal(deps, live.terminal!).catch(() => {})
     await store.saveRun({ ...live, state: 'ended', endedBy: 'stopped' })
     live = false
     handover = true
   }
   // A live fallback reviewer: once the review agent has room again, it ends and the review agent takes this round.
-  if (live && worker && 'program' in main && !isMain(live) && fallback && !busy()) {
+  if (replaceFallback && live && 'program' in main) {
     await killTerminal(deps, live.terminal!).catch(() => {})
     await store.saveRun({ ...live, state: 'ended', endedBy: 'stopped' })
     task = await store.logTask(task, 'engine', `review: ${programName(main.program)} has quota again, the fallback reviewer (${live.program} ${live.model}) ends`)
@@ -310,7 +325,7 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: strin
       return
     }
   }
-  task = { ...task, held: undefined, reviewWait: undefined }
+  task = { ...task, ...(task.startWait?.kind === 'reviewer' ? { state: 'working' as const, startWait: undefined } : {}), held: undefined, reviewWait: undefined }
   const ws = await workspaceFiles(deps, task, p)
   task = ws.task
   // A new reviewer reads the commits its worker read; a running one keeps its own (its folders were allowed at its start).
@@ -340,6 +355,7 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: strin
   await store.logTask({ ...task, step: told, run: run.id, ...(said ? { recovery: { ...task.recovery!, say: undefined } } : {}) }, 'engine',
     (switched ? `review: ${switched}, reviewed by ${plan.program} ${plan.model}` : `review: started the reviewer${again} (${plan.program} ${plan.model})`) + (said ? `; told it: ${said}` : ''))
   let address: string
+  if (throttleOf(p) !== undefined) forgetMemory(worker.machine)
   try {
     address = (await deps.call<{ address: string }>('terminal.run', {
       cwd: worker.worktree, ...(on ? { on } : {}), no_parent: true, wait: false, env: agentEnv(worker.worktree),

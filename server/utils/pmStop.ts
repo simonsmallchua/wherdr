@@ -10,11 +10,12 @@ import { taskPlan, type Run, type Task } from '../../shared/pm/run'
 import { killTerminal } from './pmProcs'
 import { roomParked, roomPauseRefusal, roomResumeText } from '../../shared/pm/park'
 import { currentStep } from '../../shared/pm/steps'
+import { holdStart, throttleFor } from './pmPlace'
 
 export async function load(deps: PmLaunchDeps, id: unknown) {
   const { task, p, t } = await deps.store.taskWorkflow(id)
   if (!task) throw new HerdrError('not_found', 'Unknown task')
-  return { task, plan: t ? taskPlan(t, task, p) : [], workflow: t }
+  return { task, plan: t ? taskPlan(t, task, p) : [], workflow: t, project: p }
 }
 
 // logBy: the task log's author ('user', 'coordinator KEY').
@@ -78,14 +79,14 @@ export async function removeTask(deps: Pick<PmLaunchDeps, 'store'>, id: unknown,
   return { removed: task.id }
 }
 
-export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, by: Stopper, logBy: string): Promise<Task> {
+export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, by: Stopper, logBy: string, placed = false): Promise<Task> {
   const { store } = deps
-  const { task, plan } = await load(deps, id)
+  const { task, plan, project } = await load(deps, id)
   const refused = resumeRefusal(task, how, by, plan[task.step?.at ?? -1])
   if (refused) throw new HerdrError('refused', refused)
   // Paused for room (park.ts): no longer once it goes on, whichever way.
   const room = task.parked?.room ? task.parked : undefined
-  const going = { ...task, stopped: undefined, waiting: undefined, waitKind: undefined, ...(room ? { parked: undefined } : {}) }
+  const going = { ...task, stopped: undefined, waiting: undefined, waitKind: undefined, held: undefined, startWait: undefined, machineWait: undefined, ...(room ? { parked: undefined } : {}) }
   if (how === 'archive') {
     const archived = await store.logTask({ ...going, state: 'working', step: archivedStep(task.step ?? initialState()) }, logBy, 'archived; its worktree goes, its branch stays')
     void cleanTask(deps, task.id).catch(() => {})
@@ -97,6 +98,13 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
     if (r.refused) throw new HerdrError('refused', r.refused)
     const next = r.state.done ? 'done' : `on to ${plan[r.state.at]!.id}`
     return store.logTask({ ...going, state: 'working', step: r.state }, logBy, `${plan[s.at]!.id}: taken as it is, ${next}`)
+  }
+  if (!placed && project) {
+    const throttle = await throttleFor(deps, project, task)
+    if (throttle) {
+      const wake = by.who === 'coordinator' && by.wake
+      return holdStart(store, task, logBy, throttle.hold, { retry: wake ? undefined : throttle.waitFor, wake, fromWorking: room ? true : undefined })
+    }
   }
   // Continue: a new agent for the step, in the same worktree; a worker reads a handover note first.
   const worker = (await store.runs()).filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]

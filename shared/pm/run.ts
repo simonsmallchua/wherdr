@@ -82,6 +82,7 @@ export interface Task {
   held?: string // a queued start waits for room or an eligible machine; the engine tries it again
   startOn?: string // an explicit machine requested for a deferred first start, not yet pinned
   machineWait?: string // a machine hold for an already authorized start (startHeld, startChained)
+  startWait?: StartWait // which scheduler or restart request owns a start queued by the throttle
   sentinel?: Sentinel // the liveness sentinel's tries at its current step (sentinel.ts)
   reviewWait?: string // the reviewer account its review waits on, in that account's queue (reviewQueue.ts)
   files?: string[] // the files or folders it plans to change (files.ts)
@@ -106,8 +107,14 @@ export interface Task {
   createdAt: number
 }
 
-// A task as the browser gets it: the agent's screenshot key stays on the server.
-export const publicTask = ({ shotToken: _, ...t }: Task): Task => t
+export type StartWait =
+  | { kind: 'busy' }
+  | { kind: 'manual', anyway?: true }
+  | { kind: 'revive', why: string, message?: string, stopped: string, resume?: string, parked?: true }
+  | { kind: 'reviewer', out?: string }
+
+// A task as the browser gets it: the agent's screenshot key and pending start instructions stay on the server.
+export const publicTask = ({ shotToken: _, startWait: _startWait, ...t }: Task): Task => t
 
 // A PR's address without what follows its number (/files, a slash, an anchor), to compare two.
 export const prUrl = (u: string) => /^(.*\/pull\/\d+)(?:[/?#].*)?$/.exec(u)?.[1]

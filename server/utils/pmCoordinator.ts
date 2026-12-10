@@ -27,6 +27,7 @@ import type { Template } from '../../shared/pm/workflow'
 import { allowedMachines, machineNamed, taskMachine, type Project } from '../../shared/pm/project'
 import { projectOf, showIds, shownKey, shownTaskId, storedTaskId } from '../../shared/pm/projectKey'
 import { taskPlan, trustKeys, waitOf, type Task } from '../../shared/pm/run'
+import { isThrottleHold } from '../../shared/pm/throttle'
 import { HerdrError } from './herdr'
 import { cardNotesMessage, tellCardOutcome } from './cardOutcome'
 import { cardNoteOf } from '../../shared/uiActions'
@@ -48,6 +49,7 @@ import { reviveWorker } from './pmRelease'
 import { restartReview } from './pmWatchdog'
 import { handFix } from '../../shared/pm/release'
 import { releaseIdleText } from '../../shared/pm/releaseIdle'
+import { throttleText } from '../../shared/pm/throttle'
 import { CHAIN_WAIT, DONE_CMD, afterIds, mergeAfterIds } from '../../shared/pm/advance'
 import { checkTaskContext } from '../../shared/pm/context'
 import { READ_LINES, lastWords } from './pmRead'
@@ -169,8 +171,11 @@ const workingBranch = (p?: Project) => p?.base || 'not set: tasks start from the
 const planOf = (t: Template, task: Task, p?: Project) => taskPlan(t, task, p)
 const summary = (t: Template | null, task: Task, p?: Project) => {
   const step = t ? currentStep(planOf(t, task, p), task.step ?? initialState()) : undefined
-  return { id: p ? shownTaskId([p], task.id) : task.id, title: task.title, type: task.type, state: task.step?.abandoned ? 'abandoned' : task.step?.done ? 'done' : task.stopped ? 'stopped' : task.state, ...(task.stopped ? { stopped: task.stopped } : {}), step: step?.id, holder: step?.holder, yourTurn: task.step?.yourTurn?.badge, tags: task.tags, links: task.links, ...(task.after ? { after: task.after } : {}), ...(task.parked ? { parked: { on: task.parked.on, need: task.parked.need } } : {}), ...(task.mergeAfter ? { mergeAfter: task.mergeAfter } : {}), ...(task.files ? { files: task.files } : {}), ...(task.sameFiles ? { sameFiles: task.sameFiles } : {}), ...(task.plan?.file ? { planFile: task.plan.file } : {}), ...(task.refs ? { refs: task.refs } : {}), ...(task.planTick ? { planTick: task.planTick } : {}) }
+  const queued = task.state === 'todo' && (isThrottleHold(task.held) || !!task.startWait || !!task.recovery?.waits)
+  return { id: p ? shownTaskId([p], task.id) : task.id, title: task.title, type: task.type, state: task.step?.abandoned ? 'abandoned' : task.step?.done ? 'done' : task.stopped && !queued ? 'stopped' : task.state, ...(task.stopped && !queued ? { stopped: task.stopped } : {}), ...(queued && task.held ? { held: task.held } : {}), step: step?.id, holder: step?.holder, yourTurn: queued ? undefined : task.step?.yourTurn?.badge, tags: task.tags, links: task.links, ...(task.after ? { after: task.after } : {}), ...(task.parked ? { parked: { on: task.parked.on, need: task.parked.need } } : {}), ...(task.mergeAfter ? { mergeAfter: task.mergeAfter } : {}), ...(task.files ? { files: task.files } : {}), ...(task.sameFiles ? { sameFiles: task.sameFiles } : {}), ...(task.plan?.file ? { planFile: task.plan.file } : {}), ...(task.refs ? { refs: task.refs } : {}), ...(task.planTick ? { planTick: task.planTick } : {}) }
 }
+
+const queuedByThrottle = (hold: string) => `${hold}. It starts by itself once an eligible machine drops below the throttle.`
 
 // The machine a task runs on, by its name; before its first start, none yet.
 const machineOf = (task: Task, p: Project | undefined, known: { key: string, label: string }[]) => {
@@ -302,6 +307,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
         const placed = await placeFor(deps, t, { waits: pace?.waits })
         if ('hold' in placed && (placed.waitFor !== undefined || wake)) {
           await holdStart(store, t, by, placed.hold, { retry: wake ? undefined : placed.waitFor, wake })
+          if (isThrottleHold(placed.hold)) return { held: queuedByThrottle(placed.hold) }
           throw new Error(placed.hold)
         }
         const { on } = goesTo(placed)
@@ -410,7 +416,11 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       return { acked: cmd.wakes }
     }
     case 'autopilot show': {
-      if (main && !key) return { autopilots: Object.fromEntries(await Promise.all(projects.map(async x => [x.key, { on: !!(await store.coordinator(x.key))?.autopilot?.on }]))), note: 'You have no autopilot: each project\'s coordinator runs its own. Add --project <KEY> for one project\'s' }
+      const throttle = !key || isWorkspace(p)
+        ? Object.fromEntries((key ? handledBy(key, projects) : projects).map(x => [x.key, throttleText(x.throttlePercent)]))
+        : throttleText(p!.throttlePercent)
+      const throttleNote = 'throttle: no task of a project starts on a machine at or above its threshold for memory use or load per core. Held tasks wait in To do and start by themselves; only the user changes the throttle.'
+      if (main && !key) return { autopilots: Object.fromEntries(await Promise.all(projects.map(async x => [x.key, { on: !!(await store.coordinator(x.key))?.autopilot?.on }]))), throttle, note: `You have no autopilot: each project's coordinator runs its own. Add --project <KEY> for one project's. ${throttleNote}` }
       const ap = pilot ?? DEFAULT_AUTOPILOT
       const mine = await mineOf()
       const now = Date.now()
@@ -434,6 +444,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
         autopilot: ap, routines: routinesOf(ap), lookForWork: !!ap.lookForWork, lastOpenIncident: await lastOpenIncident(store, key),
         workingBranch: key ? workingBranch(p) : Object.fromEntries(projects.map(x => [x.key, workingBranch(x)])),
         releaseIdle: key ? (isWorkspace(p) ? Object.fromEntries(handledBy(key, projects).map(x => [x.key, releaseIdleText(x.releaseIdleMinutes)])) : releaseIdleText(p!.releaseIdleMinutes)) : Object.fromEntries(projects.map(x => [x.key, releaseIdleText(x.releaseIdleMinutes)])),
+        throttle,
         placement: key ? STRATEGY_LABELS[p!.placement ?? 'strongest'] : Object.fromEntries(projects.map(x => [x.key, STRATEGY_LABELS[x.placement ?? 'strongest']])),
         pacing: key ? await line(key) : Object.fromEntries(await Promise.all(projects.map(async x => [x.key, await line(x.key)]))),
         machines: key ? await lines(p!) : Object.fromEntries(await Promise.all(projects.map(async x => [x.key, await lines(x)]))),
@@ -443,7 +454,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
         // Wakes not sent, newest first: what and why.
         skippedWakes: [...(pilotRec?.skips ?? [])].slice(-20).reverse().map(x => ({ at: new Date(x.at).toISOString(), what: x.what, why: x.why })),
         today: { ...limitsLeft(ap, mine, await store.runs(), now, await slotsOf(store, held)), skippedWakes: today(pilotRec?.skipped, now), ...(ap.lookForWork ? { newWorkAdded: today(pilotRec?.lookAdded, now), newWorkPerDay: ap.lookPerDay ?? LOOK_PER_DAY } : {}) },
-        note: 'Only the user changes these, in wherdr. releaseIdle: how long a task\'s idle agents are kept while it waits for the user or in the merge queue before they are ended to free memory (or never). routines: at each one\'s time (when), a wake Routine: <its goal>, with the health lines, within the hours and the pace (off: none). keepBusy: with it on, the engine itself starts the next to-do task in board order (oldest first) while a machine has room, within the limits, hours and pace; next says which, or why none. With nothing to do and lookForWork off, scheduled wakes are skipped, and so are they while nothing you could act on changed since your last wake (no task startable now, no new block, no answer); unless its health lines say something new (or 12 h passed since they were sent); a question you already answered with tell, and an engine wake for a block that is only an offline or paused machine (the incident covers it; the engine resumes the task itself and wakes you if that fails) are skipped too. skippedWakes lists the last ones, what and why; today.skippedWakes counts today\'s skipped scheduled wakes. Pacing holds automatic work only (wakes, tasks added in wakes, automations): scheduled wakes are skipped and such starts refused while it waits; the user\'s own starts never are. The engine places each start on one of the project\'s allowed machines by its placement strategy (Heavy to the strongest: heavy work on the strongest, light and standard work at home when it fits; Balance the load: each task on the machine with most room; Home first: home until it is full; --on picks one); automatic starts wait while no machine has room (memory, cores, its cap of agents, all projects together) and start by themselves once one has. perDay, atOnce and hours hold automatic work only: a start the user asks for goes past them, and still counts in them. perDay null: no daily limit; atOnce null is Auto: as many tasks as the machines take (both the defaults of a new project). Whatever the counts, pacing and machine room still hold automatic work. machines: each allowed machine, its agents at work by weight, its available hours (automatic starts skip it outside them, heavy work in its last 2 hours) and the heaviest weight it takes now (or why none: offline, away, full…); weights: what placement counts per weight (learned from the measured peaks of the project after 3 runs of that weight, else the default), and the weight each task type gets. lastOpenIncident: the last time agents were gone and why, from facts (wherdr pm incidents lists them all); null when none is open. reviews: each reviewer account with reviews running or waiting, its 5-hour and weekly use, and how many it runs at once; the others wait their turn, oldest first',
+        note: `Only the user changes these, in wherdr. releaseIdle: how long a task's idle agents are kept while it waits for the user or in the merge queue before they are ended to free memory (or never). ${throttleNote} routines: at each one's time (when), a wake Routine: <its goal>, with the health lines, within the hours and the pace (off: none). keepBusy: with it on, the engine itself starts the next to-do task in board order (oldest first) while a machine has room, within the limits, hours and pace; next says which, or why none. With nothing to do and lookForWork off, scheduled wakes are skipped, and so are they while nothing you could act on changed since your last wake (no task startable now, no new block, no answer); unless its health lines say something new (or 12 h passed since they were sent); a question you already answered with tell, and an engine wake for a block that is only an offline or paused machine (the incident covers it; the engine resumes the task itself and wakes you if that fails) are skipped too. skippedWakes lists the last ones, what and why; today.skippedWakes counts today's skipped scheduled wakes. Pacing holds automatic work only (wakes, tasks added in wakes, automations): scheduled wakes are skipped and such starts refused while it waits; the user's own starts never are. The engine places each start on one of the project's allowed machines by its placement strategy (Heavy to the strongest: heavy work on the strongest, light and standard work at home when it fits; Balance the load: each task on the machine with most room; Home first: home until it is full; --on picks one); automatic starts wait while no machine has room (memory, cores, its cap of agents, all projects together) and start by themselves once one has. perDay, atOnce and hours hold automatic work only: a start the user asks for goes past them, and still counts in them. perDay null: no daily limit; atOnce null is Auto: as many tasks as the machines take (both the defaults of a new project). Whatever the counts, pacing and machine room still hold automatic work. machines: each allowed machine, its agents at work by weight, its available hours (automatic starts skip it outside them, heavy work in its last 2 hours) and the heaviest weight it takes now (or why none: offline, away, full…); weights: what placement counts per weight (learned from the measured peaks of the project after 3 runs of that weight, else the default), and the weight each task type gets. lastOpenIncident: the last time agents were gone and why, from facts (wherdr pm incidents lists them all); null when none is open. reviews: each reviewer account with reviews running or waiting, its 5-hour and weekly use, and how many it runs at once; the others wait their turn, oldest first`,
       }
     }
     case 'incidents': {
@@ -496,6 +507,10 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
         const why = tellRefusal(task, wake, fix)
         if (why) throw new HerdrError('refused', why)
         const started = await reviveWorker(deps, task.id, cmd.fix ? `a fix of the coordinator: ${cmd.reason}` : 'a message of the coordinator', said)
+        if (started?.state === 'todo' && started.startWait?.kind === 'revive' && started.held) {
+          const held = await noted(await handed(await store.logTask(fixed(started), by, `queued for the worker${fixNote}: ${cmd.text.slice(0, 300)}`)))
+          return { task: held, held: queuedByThrottle(started.held) }
+        }
         if (started?.state !== 'working') throw new HerdrError('refused', 'The task\'s worker could not start again now (short on memory?): try again later')
         const told = await noted(await handed(await store.logTask(fixed(started), by, `told the worker, started again${fixNote}: ${cmd.text.slice(0, 300)}`)))
         return { task: t ? await noteBack(store, told, planOf(t, told, p), by, `the ${by} told the worker`) : told, sentTo: 'worker (started again with your message)' }
@@ -550,16 +565,16 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       const past = wake ? undefined : pastLimit(pilot, mine, runs, now, holds)
       const requested = placed?.machine
       const placement = await placeFor(deps, task, { asked: requested, waits: pace?.waits })
-      // The user may force capacity, but not a hold for an offline machine.
+      // The user's turn may force ordinary room, but not an offline or throttle hold.
       if ('hold' in placement && (placement.waitFor !== undefined || (wake && !task.stopped))) {
         const held = await holdStart(store, task, by, placement.hold, { asked: requested, retry: wake ? undefined : placement.waitFor, wake })
-        return { task: held, held: `${placement.hold}. ${placement.waitFor !== undefined ? 'It starts by itself when an eligible machine is available' : 'It starts by itself once there is room'}` }
+        return { task: held, held: isThrottleHold(placement.hold) ? queuedByThrottle(placement.hold) : `${placement.hold}. ${placement.waitFor !== undefined ? 'It starts by itself when an eligible machine is available' : 'It starts by itself once there is room'}` }
       }
       const { on, short } = goesTo(placement)
       // Started in a wake: the autopilot's own task, which it may stop in a wake.
       if (wake && !task.autopilot) await store.saveTask({ ...(await store.task(task.id) ?? task), autopilot: true })
       const said = { ...(short ? { memory: `${short}: started anyway, as the user asked` } : {}), ...(past ? { note: `started; ${past}` } : {}) }
-      if (task.stopped) return { task: await resumeTask(deps, task.id, 'continue', who, by), ...said }
+      if (task.stopped) return { task: await resumeTask(deps, task.id, 'continue', who, by, true), ...said }
       if (on !== undefined) forgetMemory(on)
       const started = await startTask(deps, task.id, { by, on, startOn: requested })
       if (started.sameFiles) return { task: started, held: `${sameFilesText(started.sameFiles)}: it starts by itself once that task no longer touches them` }

@@ -12,13 +12,14 @@ import { showIds } from '../../shared/pm/projectKey'
 import { isOpen, type Incident } from '../../shared/pm/incident'
 import { causeGone, interrupted, interruptedWhy, loginRestartText, resumeOrder, resumeText } from '../../shared/pm/recovery'
 import { handoverText } from '../../shared/pm/stop'
+import { isThrottleHold } from '../../shared/pm/throttle'
 import type { Run, Task } from '../../shared/pm/run'
 import { machineOn } from './coreCreate'
 import { HerdrError } from './herdr'
 import { limitOf, readAccounts, type IncidentDeps } from './pmIncidents'
 import { exec, startTask, type PmLaunchDeps } from './pmLaunch'
 import { killTerminal } from './pmProcs'
-import { paceOf, placeFor } from './pmPlace'
+import { holdStart, paceOf, placeFor } from './pmPlace'
 import { forgetMemory } from './pmMemory'
 import { load } from './pmStop'
 
@@ -124,7 +125,13 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
       await store.saveRun({ ...stuck, state: 'ended', endedBy: 'exit' })
     }
     const placed = await placeFor(deps, t, { waits: (await paceOf(store, p, t, now)).waits })
-    if ('hold' in placed) { if (t.held !== placed.hold) await store.logTask({ ...t, held: placed.hold }, 'engine', `resumes once there is room: ${placed.hold}`); continue }
+    if ('hold' in placed) {
+      if (isThrottleHold(placed.hold) || t.state === 'todo') {
+        await holdStart(store, t, 'engine', placed.hold)
+        busy.add(r.incident)
+      } else if (t.held !== placed.hold) await store.logTask({ ...t, held: placed.hold }, 'engine', `resumes once there is room: ${placed.hold}`)
+      continue
+    }
     machines.add(placed.machine)
     busy.add(r.incident)
     forgetMemory(placed.machine)

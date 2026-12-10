@@ -172,10 +172,14 @@ describe('workspaces (WHR-314)', () => {
     await noteTurn(store, 'WS', 'user', 'go')
   })
 
-  it('autopilot show gives each member its own idle release limit', async () => {
+  it('autopilot show gives each member its own idle release limit and throttle', async () => {
     await store.updateProject('PA', { releaseIdleMinutes: 'never' })
     await store.updateProject('QA', { releaseIdleMinutes: 90 })
     expect((await cli(['autopilot', 'show'])).releaseIdle).toEqual({ WS: '10 minutes', PA: 'never', QA: '90 minutes' })
+    await store.updateProject('WS', { throttlePercent: 80 })
+    await store.updateProject('PA', { throttlePercent: 95 })
+    expect((await cli(['autopilot', 'show'])).throttle).toEqual({ WS: '80 %', PA: '95 %', QA: 'off' })
+    expect((await cli(['autopilot', 'show', '--project', 'PA'])).throttle).toBe('95 %')
   })
 
   it('reads and acts on its members only, no setting needed', async () => {
@@ -328,6 +332,12 @@ describe('the main coordinator (WHR-398)', () => {
     await refused(cli(['task', 'tag', st.id, 'Y']), 'project CO only')
     expect(ids(await cli(['list']))).toEqual([co.id])
     expect(parseCommand(['show', 'CO-1', '--project', 'CO'])).toEqual({ error: expect.stringContaining('--project is for') })
+  })
+
+  it('autopilot show with no project lists the throttle of every project', async () => {
+    const main = await issueToken(store, MAIN)
+    await store.updateProject('ST', { throttlePercent: 90 })
+    expect((await cli(['autopilot', 'show'], undefined, main)).throttle).toEqual({ CO: 'off', ST: '90 %' })
   })
 
   // Alfred's AGENTS.md points to `wherdr pm help` instead of listing the commands.
@@ -1576,11 +1586,13 @@ describe('commands of lot 10', () => {
   it('autopilot show gives the goal and what is left today', async () => {
     await store.saveCoordinator({ ...(await store.coordinator('CO'))!, autopilot: { on: true, goal: 'Ship', events: [], perDay: 4, atOnce: 2 } })
     await store.saveTask({ ...(await store.addTask({ project: 'CO', title: 'Fix', type: 'feature' })), state: 'working' })
-    expect(await cli(['autopilot', 'show'])).toMatchObject({ autopilot: { goal: 'Ship' }, today: { started: 0, perDay: 4, working: 1, atOnce: 2, startLeft: 1 } })
+    expect(await cli(['autopilot', 'show'])).toMatchObject({ autopilot: { goal: 'Ship' }, today: { started: 0, perDay: 4, working: 1, atOnce: 2, startLeft: 1 }, throttle: 'off' })
     expect((await cli(['autopilot', 'show'])).releaseIdle).toBe('10 minutes')
     await store.updateProject('CO', { releaseIdleMinutes: 'never' })
     expect((await cli(['autopilot', 'show'])).releaseIdle).toBe('never')
     await store.updateProject('CO', { releaseIdleMinutes: 10 })
+    await store.updateProject('CO', { throttlePercent: 90 })
+    expect((await cli(['autopilot', 'show'])).throttle).toBe('90 %')
  
     // A machine whose account is ahead of its pace takes nothing, as placement skips it.
     const now = Date.now()

@@ -111,17 +111,18 @@ export function boardColumns(plans: PlannedStep[][]): string[] {
 
 export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.now()): Card {
   const s = task.step
+  const queued = task.state === 'todo' && !!task.held
   const started = !!s?.started && !!plan.length
   // Working with no step recorded (started before the engine kept it): its worker's step.
   const running = !started && task.state === 'working'
   const step = started ? plan[s!.at] : running ? plan.find(p => p.holder === 'worker') : undefined
-  const holder: Holder = (!s?.done && step?.holder) || (running ? 'worker' : 'none')
+  const holder: Holder = (!queued && !s?.done && step?.holder) || (running ? 'worker' : 'none')
   // Each role's latest run that has not ended; the holder's is the card's terminal.
   const live = (role: 'worker' | 'reviewer') => runs.filter(r => r.task === task.id && r.role === role && r.state !== 'ended').sort((a, b) => b.startedAt - a.startedAt)[0]
   const run = holder === 'worker' || holder === 'reviewer' ? live(holder) : undefined
   const worker = live('worker')?.terminal
   const reviewer = live('reviewer')?.terminal
-  const stall = stallOf(task, plan, now)
+  const stall = queued ? undefined : stallOf(task, plan, now)
   const replied = repliedOpen(task)
   const lastWorker = runs.filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
   const branch = lastWorker?.branch
@@ -130,11 +131,11 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
   const queue = task.queue && !s?.done ? task.queue : undefined
   const queueOut = queue ? task.queueOut : undefined
   // A refused merge out of line is the user's: the engine does not try it again at that commit.
-  const queued = (queue ?? 0) > 1 || (!!queueOut && !queueOut.startsWith(MERGE_REFUSED))
+  const queuedForMerge = (queue ?? 0) > 1 || (!!queueOut && !queueOut.startsWith(MERGE_REFUSED))
   // Just updated with its base: the user's turn waits for GitHub's read of the new commit (prUpdating).
   const settling = !!s?.caughtUp && !caughtUpSettled(s.caughtUp, undefined, now)
-  const needsHuman = s?.done || task.stopped ? undefined : needsHumanOpen(task)
-  const yourTurn = s?.done ? undefined : (needsHuman ? needsHumanTurn(needsHuman) : undefined) || ((queued && s?.yourTurn?.reason === 'action') || settling ? undefined : s?.yourTurn?.badge) || (task.state === 'waiting' && !recovering(task) ? task.waiting || 'Waiting' : undefined)
+  const needsHuman = queued || s?.done || task.stopped ? undefined : needsHumanOpen(task)
+  const yourTurn = queued || s?.done ? undefined : (needsHuman ? needsHumanTurn(needsHuman) : undefined) || ((queuedForMerge && s?.yourTurn?.reason === 'action') || settling ? undefined : s?.yourTurn?.badge) || (task.state === 'waiting' && !recovering(task) ? task.waiting || 'Waiting' : undefined)
     || (stall && now - stall.since >= HANDLE_AFTER_MS ? stallTurn(stall) : undefined)
     // Work handed to an agent that cannot do it, no coordinator woken for it: the user's.
     || (s?.agent?.waits && s.agent.told === 'user' && !s.done ? s.agent.waits : undefined)
@@ -142,8 +143,8 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
     id: task.id, shown: task.id, project: task.project, title: task.title, description: task.description,
     ...(task.specNotes?.length ? { specNotes: task.specNotes } : {}),
     ...(task.wsFiles?.names.length ? { wsFiles: task.wsFiles.names } : {}),
-    column: plan.length ? columnOf((s?.done ? plan.at(-1) : step) ?? plan[0]!) : 'To do',
-    phase: s?.done ? 'done' : started || running ? 'working' : 'todo',
+    column: plan.length ? columnOf((queued ? plan[0] : s?.done ? plan.at(-1) : step) ?? plan[0]!) : 'To do',
+    phase: s?.done ? 'done' : !queued && (started || running) ? 'working' : 'todo',
     ...(step ? { step: step.id } : {}),
     holder,
     ...(run?.terminal ? { terminal: run.terminal } : {}),
@@ -156,7 +157,7 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
     ...(stall ? { stall } : {}),
     ...(queue ? { queue } : {}),
     ...(queueOut ? { queueOut } : {}),
-    ...(step?.ends === 'user' && started && !s?.done ? { userLabel: stepLabels(step).button } : {}),
+    ...(step?.ends === 'user' && !queued && started && !s?.done ? { userLabel: stepLabels(step).button } : {}),
     // A feature's sub-task: its feature's id first.
     tags: [...(task.feature ? [task.feature] : []), ...task.tags ?? []],
     // Then the links steps gave as their proof, labelled 'PR' when a pull request, else by step; each address once.
@@ -168,7 +169,7 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
     ...(s ? { state: s } : {}),
     ...(task.workReports?.length ? { workReports: task.workReports } : {}),
     ...(replied ? { replied } : {}),
-    ...(task.stopped ? { stopped: task.stopped } : {}),
+    ...(task.stopped && !queued ? { stopped: task.stopped } : {}),
     ...(task.state === 'waiting' && task.waitKind ? { asks: { kind: task.waitKind, text: task.waiting?.split('\n')[0] ?? '', ...askedOf(task) } } : {}),
     // Waiting for the engine to resume it after an incident, or for its agent to start again (watchdog.ts): shown as a wait, not the user's turn.
     ...(task.held && (task.state === 'todo' || task.state === 'working') ? { held: task.held } : recovering(task) ? { held: task.held || task.waiting || 'Waiting' } : {}),
@@ -239,7 +240,7 @@ export const asker = (c: Pick<Card, 'asks' | 'stopped' | 'terminal'>) => (c.asks
 
 // The card's one-tap link: its PR when it has one, else its first link.
 // A task the user may stop: started, not done, not stopped already.
-export const canStop = (c: Pick<Card, 'state' | 'stopped'>) => !!c.state?.started && !c.state.done && !c.stopped
+export const canStop = (c: Pick<Card, 'state' | 'stopped'> & Partial<Pick<Card, 'phase'>>) => c.phase !== 'todo' && !!c.state?.started && !c.state.done && !c.stopped
 
 // A task the user may start by hand: to do, not stopped (its sheet resumes it).
 // One that waits for others shows them instead (waitsFor).
@@ -394,9 +395,9 @@ export function branchLine(c: Pick<Card, 'branch' | 'pr' | 'plan' | 'state'>, pr
 // in the merge queue, its checks, its machine back online…), from the task's
 // approval kept on the server. undefined once it merged, failed or was
 // refused (the user's turn again), or when no merge was approved.
-export function mergeWaits(c: Pick<Card, 'plan' | 'state' | 'stopped' | 'yourTurn' | 'prNow' | 'held' | 'queue' | 'queueOut' | 'sameFiles'>): string | undefined {
+export function mergeWaits(c: Pick<Card, 'plan' | 'state' | 'stopped' | 'yourTurn' | 'prNow' | 'held' | 'queue' | 'queueOut' | 'sameFiles'> & Partial<Pick<Card, 'phase'>>): string | undefined {
   const s = c.state
-  if (!s?.approved || s.done || c.stopped || c.yourTurn || !waitsToMerge(c.plan[s.at])) return
+  if (c.phase === 'todo' || !s?.approved || s.done || c.stopped || c.yourTurn || !waitsToMerge(c.plan[s.at])) return
   const pr = c.prNow && c.prNow !== 'ready to merge' && c.prNow !== 'merged' ? c.prNow : undefined
   return cardStatus(c)?.text || pr || 'waiting for its turn to merge'
 }
@@ -437,6 +438,7 @@ export function prUpdating(c: Pick<Card, 'plan' | 'state' | 'stopped'> & Partial
 // handed to its worker that waits counts even once it is the user's turn (no
 // coordinator took it over: agent.told 'user').
 export function mergeStuck(c: Parameters<typeof mergeWaits>[0], now = Date.now()): string | undefined {
+  if (c.phase === 'todo') return
   const s = c.state
   const handed = !!s?.agent?.waits && !s.done && !c.stopped && waitsToMerge(c.plan[s.at])
   if (!handed && mergeWaits(c) === undefined) return

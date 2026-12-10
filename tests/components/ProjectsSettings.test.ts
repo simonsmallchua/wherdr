@@ -71,7 +71,7 @@ registerEndpoint('/api/pm/project-update', { method: 'POST', handler: async (eve
   calls.push({ url: '/api/pm/project-update', body: b })
   if (!refuse) {
     if (b.prefs) savedPrefs.set(b.key, b.prefs)
-    return edit(b, { ...own(b), ...(b.name !== undefined ? { name: b.name as string } : {}), ...(b.base !== undefined ? { base: b.base as string } : {}), ...(b.releaseIdleMinutes !== undefined ? { releaseIdleMinutes: b.releaseIdleMinutes as number } : {}), ...(b.branchName !== undefined ? { branchName: b.branchName as string } : {}), ...(b.newKey ? { label: b.newKey as string } : {}) })
+    return edit(b, { ...own(b), ...(b.name !== undefined ? { name: b.name as string } : {}), ...(b.base !== undefined ? { base: b.base as string } : {}), ...(b.releaseIdleMinutes !== undefined ? { releaseIdleMinutes: b.releaseIdleMinutes as number } : {}), ...(b.throttlePercent !== undefined ? { throttlePercent: b.throttlePercent ?? undefined } : {}), ...(b.branchName !== undefined ? { branchName: b.branchName as string } : {}), ...(b.newKey ? { label: b.newKey as string } : {}) })
   }
   setResponseStatus(event, 400)
   return { error: refuse }
@@ -578,4 +578,30 @@ it('the General tab\'s release row: 10 minutes unset, saves a pick alone, keeps 
   mounted = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=general' })
   await vi.waitFor(() => expect((inSheet('pm-name')!.querySelector('input') ?? inSheet('pm-name') as HTMLInputElement as HTMLInputElement).value).toBe('Web'), { timeout: 5000 })
   expect(selectValue(mounted as never, 'pm-release-idle')).toBe('never')
+})
+
+it('the General tab throttle is off by default, saves by itself, and shows a stored custom percentage', async () => {
+  state = { ...state, enabled: true, projects: [web()] }
+  const route = '/settings?section=projects&project=WEB&tab=general'
+  const w = await mountSuspended(ProjectsSettings, { props: { active: true }, route })
+  mounted = w
+  await vi.waitFor(() => expect(inSheet('pm-throttle')?.textContent?.trim()).toBe('Off'), { timeout: 5000 })
+  expect(inSheet('pm-throttle')?.getAttribute('aria-label')).toBe('Throttle task starts')
+  await pick(w, 'pm-throttle', '90')
+  await vi.waitFor(() => expect(calls.at(-1)).toEqual({ url: '/api/pm/project-update', body: { key: 'WEB', throttlePercent: 90 } }))
+  expect(state.projects[0]!.throttlePercent).toBe(90)
+  w.unmount()
+
+  const saved = await mountSuspended(ProjectsSettings, { props: { active: true }, route })
+  mounted = saved
+  await vi.waitFor(() => expect(inSheet('pm-throttle')?.textContent?.trim()).toBe('90 %'), { timeout: 5000 })
+  await pick(saved, 'pm-throttle', 'off')
+  await vi.waitFor(() => expect(calls.at(-1)!.body).toEqual({ key: 'WEB', throttlePercent: null }))
+  saved.unmount()
+
+  state.projects[0] = { ...state.projects[0]!, throttlePercent: 87 }
+  const reopened = await mountSuspended(ProjectsSettings, { props: { active: true }, route })
+  mounted = reopened
+  await vi.waitFor(() => expect(inSheet('pm-throttle')?.textContent?.trim()).toBe('87 %'), { timeout: 5000 })
+  expect(selectLabels(reopened, 'pm-throttle')).toContain('87 %')
 })

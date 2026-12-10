@@ -19,7 +19,7 @@ import type { PmStore } from './pmStore'
 type Deps = CoreAdminDeps & { store: PmStore }
 
 // from: the plan's file (--from, a path under the workspace's root) instead of input.
-export async function splitFeature(deps: Deps, ws: Project | undefined, feature: Task, input: unknown, { by, origin, from }: { by: string, origin: 'user' | 'coordinator', from?: string }, start: (t: Task) => Promise<unknown>) {
+export async function splitFeature(deps: Deps, ws: Project | undefined, feature: Task, input: unknown, { by, origin, from }: { by: string, origin: 'user' | 'coordinator', from?: string }, start: (t: Task) => Promise<void | { held: string }>) {
   if (!ws || !isWorkspace(ws) || feature.kind !== 'feature') throw new HerdrError('bad_input', `${feature.id} is not a workspace's feature`)
   let text = String(input ?? '')
   if (from) {
@@ -70,9 +70,12 @@ export async function splitFeature(deps: Deps, ws: Project | undefined, feature:
       mergeAfter: t.mergeAfter.filter(a => index(a) < 0).join(','), mergeAfterIndex: t.mergeAfter.map(index).filter(x => x >= 0),
     })), plan.order, by, plan.file)
     // A start that fails leaves its sub-task to do, as task start would: the split stays.
-    const started: string[] = [], notStarted: Record<string, string> = {}
-    for (const t of tasks.filter(x => !x.after)) await start(t).then(() => started.push(t.id), (e: Error) => { notStarted[t.id] = e.message })
-    return { feature: split, ...(plan.file ? { planFile: plan.file } : {}), tasks: tasks.map(t => ({ id: t.id, project: t.project, title: t.title, ...(t.refs ? { refs: t.refs } : {}), ...(t.after ? { after: t.after } : {}), ...(t.mergeAfter ? { mergeAfter: t.mergeAfter } : {}) })), ...(adopted.length ? { adopted: adopted.map(a => a.key) } : {}), started, ...(Object.keys(notStarted).length ? { notStarted } : {}) }
+    const started: string[] = [], notStarted: Record<string, string> = {}, held: Record<string, string> = {}
+    for (const t of tasks.filter(x => !x.after)) await start(t).then(result => {
+      if (result) held[t.id] = result.held
+      else started.push(t.id)
+    }, (e: Error) => { notStarted[t.id] = e.message })
+    return { feature: split, ...(plan.file ? { planFile: plan.file } : {}), tasks: tasks.map(t => ({ id: t.id, project: t.project, title: t.title, ...(t.refs ? { refs: t.refs } : {}), ...(t.after ? { after: t.after } : {}), ...(t.mergeAfter ? { mergeAfter: t.mergeAfter } : {}) })), ...(adopted.length ? { adopted: adopted.map(a => a.key) } : {}), started, ...(Object.keys(held).length ? { held } : {}), ...(Object.keys(notStarted).length ? { notStarted } : {}) }
   } catch (e) {
     await dropAdopted(deps, ws, adopted, by, feature.id)
     throw e

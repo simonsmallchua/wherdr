@@ -944,6 +944,8 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
         const ownMessage = !isWorkspace(p) ? { ...(commitMessage ? { commitMessage } : {}), ...(onStateChange ? { onStateChange } : {}) } : {}
         const placement = update.placement ?? p.placement
         let saved: Project = { ...kept, ...memberOverrides(p, update), ...renamed(p, next), ...(update.name ? { name: update.name } : {}), ...ownName, ...(base ? { base } : {}), ...(branchName ? { branchName } : {}), ...ownMessage, ...(update.color ? { color: update.color } : {}), ...(placement && placement !== 'strongest' ? { placement } : {}), ...(update.archiveAfter !== undefined ? { archiveAfter: update.archiveAfter } : {}), ...(update.offlineFallback !== undefined ? { offlineFallback: update.offlineFallback } : {}), ...(preferred !== undefined ? { preferredMachine: preferred } : {}), ...(keepBranch ? { deleteBranch: false as const } : {}), ...(releaseIdle !== undefined && releaseIdle !== DEFAULT_RELEASE_IDLE_MIN ? { releaseIdleMinutes: releaseIdle } : {}), ...(reach.length ? { reach } : {}), ...instr, ...sharedMessage }
+        if (update.throttlePercent === null) delete saved.throttlePercent
+        else if (update.throttlePercent !== undefined) saved.throttlePercent = update.throttlePercent
         // A workspace's root skills: only None is kept (rootSkills: false).
         if (isWorkspace(saved) && update.rootSkills !== undefined) {
           const { rootSkills: _rs, ...others } = saved.shared ?? {}

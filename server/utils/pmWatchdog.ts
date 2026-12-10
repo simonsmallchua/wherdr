@@ -14,6 +14,7 @@ import { reviveWorker } from './pmRelease'
 import { HerdrError } from './herdr'
 import { killTerminal } from './pmProcs'
 import type { PmLaunchDeps } from './pmLaunch'
+import { holdStart, throttleFor } from './pmPlace'
 
 // Task id → its missing agent's watch. In memory: a restart starts the minutes again.
 const watches = new Map<string, AgentWatch>()
@@ -31,12 +32,16 @@ export async function restartReview(deps: PmLaunchDeps, id: string, by: string, 
   const plan = taskPlan(t, task, p)
   const why = reviewRestartRefusal(task, plan)
   if (why) throw new HerdrError('refused', why)
-  const run = latest(await store.runs(), id, 'reviewer')
+  const runs = await store.runs(), run = latest(runs, id, 'reviewer')
   if (run && run.state !== 'ended') {
     if (run.terminal) await killTerminal(deps, run.terminal).catch(() => {})
     await store.saveRun({ ...run, state: 'ended', endedBy: 'stopped' })
   }
-  return store.logTask(reviewRestarted((await store.task(id))!, plan, Date.now()), by, text)
+  const restarted = reviewRestarted((await store.task(id))!, plan, Date.now())
+  const worker = latest(runs, id, 'worker')
+  const throttle = await throttleFor(deps, p, worker ? { ...restarted, machine: worker.machine } : restarted)
+  const saved = await store.logTask(restarted, by, text)
+  return throttle ? holdStart(store, saved, by, throttle.hold, { fromWorking: true, startWait: { kind: 'reviewer' } }) : saved
 }
 
 // Why its machine takes no agent now: offline, or paused for the project.
