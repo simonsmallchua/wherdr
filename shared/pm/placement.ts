@@ -4,6 +4,7 @@
 import type { MachineCapacity, Pressure } from './capacity'
 import { agentCap, memoryStrain, reserveOf, capacityParts, hoursLabel, hoursWait, roomWord, type MemorySettings } from './memory'
 import { WEIGHTS, WEIGHT_DEFAULTS, type Weight } from './weight'
+import { isThrottleHold, throttleHit, throttleHold, type ThrottleHit } from './throttle'
 
 export interface Estimate { mb: number, cores: number }
 
@@ -108,9 +109,9 @@ const offlineHold = (waitFor: string, c?: Candidate) => ({ hold: `Waits for ${c 
 // otherwise the strategy chooses, with the project's preferred Home as Home.
 // If the preferred machine is offline, only a confirmed fit may take its place.
 export function placeTask(args: {
-  weight: Weight, estimate?: Estimate, home: string, pinned?: string, prefer?: string, candidates: Candidate[], strategy?: Strategy, offlineFallback?: boolean, now?: Date
+  weight: Weight, estimate?: Estimate, home: string, pinned?: string, prefer?: string, candidates: Candidate[], strategy?: Strategy, offlineFallback?: boolean, throttle?: number, now?: Date
 }): Placement {
-  const { weight, estimate = WEIGHT_DEFAULTS[weight], home, pinned, prefer, candidates, strategy = 'strongest', offlineFallback = true, now = new Date() } = args
+  const { weight, estimate = WEIGHT_DEFAULTS[weight], home, pinned, prefer, candidates, strategy = 'strongest', offlineFallback = true, throttle, now = new Date() } = args
   const waitFor = prefer ?? home
   const preferred = pinned === undefined ? candidates.find(c => c.key === waitFor) : undefined
   const offline = pinned === undefined && !preferred?.online && (prefer !== undefined || preferred?.wait !== PAUSED)
@@ -118,22 +119,38 @@ export function placeTask(args: {
 
   const only = pinned ?? (offline ? undefined : prefer)
   const pool = only === undefined ? candidates : candidates.filter(c => c.key === only)
-  const why = new Map(pool.map(c => [c.key, misfit(c, weight, estimate, now)]))
+  const hits = throttle === undefined ? undefined : new Map<string, ThrottleHit>()
+  const why = new Map(pool.map(c => {
+    const hit = hits && c.online ? throttleHit(c.capacity, throttle) : undefined
+    if (hit) hits?.set(c.key, hit)
+    return [c.key, hit && !c.wait ? hit.text : misfit(c, weight, estimate, now)] as const
+  }))
   const fits = pool.filter(c => !why.get(c.key) && (!offline || (c.capacity !== null && !c.unchecked)))
   const homeFirst = strategy === 'home' || (strategy === 'strongest' && weight !== 'heavy')
   const pick = (homeFirst && fits.find(c => c.key === home)) || fits.sort(strategy === 'balance' ? roomier(estimate) : stronger)[0]
   if (pick) return { machine: pick.key }
+  // No otherwise usable machine is under the cap. A user cannot force it.
+  const ready = pool.filter(c => c.online && !c.wait)
+  const usable = (hits?.size ? ready.filter(c => !hits.has(c.key)) : ready).sort(stronger)
+  if (ready.length && !usable.length) {
+    const at = ready.find(c => c.key === home) ?? ready[0]!
+    return { hold: throttleHold(ready.map(c => ({ label: label(c), hit: hits!.get(c.key)! }))), waitFor: at.key }
+  }
   // Neither the capacity override nor "too big even if empty" applies to offline fallback.
   if (offline) return offlineHold(waitFor, preferred)
 
   // Nothing fits: the machine a start that must go takes, home when it has as much room.
-  const usable = pool.filter(c => c.online && !c.wait).sort(stronger)
+  // A fixed target also cannot be forced if it is both waiting and throttled.
+  if (only !== undefined) {
+    const hit = hits?.get(only)
+    if (hit) return { hold: throttleHold([{ label: label(pool[0]!), hit }]), waitFor: only }
+  }
   const top = usable[0], h = usable.find(c => c.key === home)
   const best = only ?? (h && top && roomOf(h) >= roomOf(top) ? h.key : top?.key)
   if (only !== undefined && !pool[0]?.online) return { hold: `Waits for ${pool[0] ? label(pool[0]) : only} (offline)`, best }
-  // Every machine it may use now is too small for it: waiting would last forever.
+  // Only run oversized work automatically if waiting for a throttled host cannot help either.
   const at = usable.find(c => c.key === best)
-  if (at && usable.every(c => tooSmall(c, estimate)))
+  if (at && ready.every(c => tooSmall(c, estimate)))
     return { machine: at.key, anyway: `${weight} (≈${gb(estimate.mb)}) is more than any allowed machine can take: runs on ${label(at)} (${gb(at.capacity!.total)}) instead of waiting` }
   const reasons = pool.map(c => `${label(c)}: ${why.get(c.key)}`).join('; ')
   return { hold: `Waits for room (${STRATEGY_LABELS[strategy]}): ${weight} (≈${gb(estimate.mb)}) fits nowhere — ${reasons}`, ...(best !== undefined ? { best } : {}) }
@@ -142,7 +159,9 @@ export function placeTask(args: {
 // placeTask's hold for room, short: "no room on machine-a (needs ≈3.4 GB: 3.1 GB
 // free, …)" for one machine. Undefined: not a hold for room.
 const ROOM_HOLD = /^Waits for room \([^)]*\): \S+ \(≈([\d.]+ GB)\) fits nowhere — (.*)$/
-export const isRoomHold = (hold: string) => ROOM_HOLD.test(hold)
+// A throttle hold is room pressure for idle-agent release, but keeps its own
+// reason instead of being shortened as though a task's estimated size caused it.
+export const isRoomHold = (hold: string) => isThrottleHold(hold) || ROOM_HOLD.test(hold)
 export function roomShort(hold: string): string | undefined {
   const m = ROOM_HOLD.exec(hold)
   if (!m) return

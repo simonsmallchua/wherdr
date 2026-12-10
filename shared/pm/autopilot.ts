@@ -122,11 +122,11 @@ export function cleanAutopilot(raw: unknown): { autopilot: Autopilot } | { error
 export const keepsBusy = (ap: Autopilot | undefined) => !!ap?.on && ap.keepBusy !== false
 
 // The to-do tasks the engine starts by itself to keep the board busy, in
-// board order (boardOrder.ts: the coordinator's order, then oldest first). A chained task is startChained's (it waits for
-// its 'after'), a start held for room startHeld's.
+// board order (boardOrder.ts: the coordinator's order, then oldest first). Its
+// throttled head stays here; chained or separately held starts have their own pass.
 // A task behind another one's files starts from startFileWaits (pmFiles.ts).
 export const busyQueue = (tasks: Task[]) =>
-  tasks.filter(t => t.kind !== 'feature' && t.state === 'todo' && !t.after && !t.held && !t.sameFiles && !t.step?.started).sort(byBoardOrder)
+  tasks.filter(t => t.kind !== 'feature' && t.state === 'todo' && !t.after && (!t.held || t.startWait?.kind === 'busy') && !t.sameFiles && !t.step?.started).sort(byBoardOrder)
 
 // The goal as a sentence in a wake's text: one final period, never two.
 export const sentence = (s: string) => (/[.!?…]$/.test(s.trim()) ? s.trim() : `${s.trim()}.`)
@@ -142,7 +142,7 @@ export function inHours(hours: Autopilot['hours'], d: Date) {
 // One the engine resumes after an incident (recovery.ts) is working: not stuck, not the user's.
 export type TaskStatus = 'todo' | 'working' | 'stalled' | 'waiting' | 'ready' | 'done'
 export const taskStatus = (t: Task): TaskStatus =>
-  t.step?.done ? 'done' : recovering(t) ? 'working' : t.state === 'waiting' ? 'waiting' : t.step?.yourTurn ? 'ready' : t.state === 'working' && t.stall ? 'stalled' : t.state
+  t.step?.done ? 'done' : t.state === 'todo' && t.held ? 'todo' : recovering(t) ? 'working' : t.state === 'waiting' ? 'waiting' : t.step?.yourTurn ? 'ready' : t.state === 'working' && t.stall ? 'stalled' : t.state
 
 // A working task whose step holds no agent (a PR or merge waiting for checks
 // or the queue, a user step) takes no slot, unless the engine handed its
@@ -204,7 +204,7 @@ export const WAKE_RETRIES = 2
 // (pacedStart); `engine`: the engine starts it, after its chain.
 export function coordinatorStartRefusal(ap: Autopilot | undefined, task: Task, tasks: Task[], runs: Run[], now: number, wake: boolean, { pace, engine, holds }: { pace?: PaceVerdict, engine?: boolean, holds?: SlotOf } = {}): string | undefined {
   if (task.kind === 'feature') return `${task.id} is a feature: it runs no agent`
-  const stopped = task.state === 'waiting' && !task.waitKind && !task.step?.done
+  const stopped = (task.state === 'waiting' || (task.state === 'todo' && !!task.stopped)) && !task.waitKind && !task.step?.done
   if (task.state !== 'todo' && !stopped) return `${task.id} is not to do (${taskStatus(task)})`
   // Starts, not attempts: an agent that exits at once gets a second run in the same start.
   const tries = runs.filter(r => r.task === task.id && r.role === 'worker' && r.attempt === 1).length

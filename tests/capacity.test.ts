@@ -49,6 +49,21 @@ describe('machine capacity', () => {
     expect(parseCapacity(linux)).toEqual({ cores: 8, load1: 2.13, total: 32000, available: 9100, swapTotal: 2048, swapFree: 1984 })
   })
 
+  it('uses cgroup memory (excluding reclaimable files) and CPU limits on Linux', () => {
+    // 8 GB limit, 7.5 GB charged, 1 GB reclaimable; 2.5 CPUs round up to 3.
+    expect(parseCapacity(`${linux}\ncgroup-memory: 8589934592 8053063680 1073741824\ncgroup-cpu: 250000 100000`))
+      .toMatchObject({ cores: 3, total: 8192, available: 1536 })
+    // An ancestor can have the tighter limit or less free memory than the leaf.
+    expect(parseCapacity(`${linux}\ncgroup-memory: 8589934592 8053063680 1073741824\ncgroup-memory: 4294967296 4831838208 0\ncgroup-cpu: 250000 100000\ncgroup-cpu: 100000 100000`))
+      .toMatchObject({ cores: 1, total: 4096, available: 0 })
+  })
+
+  it('keeps tighter /proc figures and ignores unlimited cgroups', () => {
+    const confined = linux.replace('32768000', '4194304').replace('9318400', '524288').replace('cores: 8', 'cores: 2')
+    expect(parseCapacity(`${confined}\ncgroup-memory: 4294967296 3221225472 0\ncgroup-cpu: 400000 100000`)).toEqual(parseCapacity(confined))
+    expect(parseCapacity(`${linux}\ncgroup-memory: max 8053063680 1073741824\ncgroup-cpu: max 100000\ncgroup-cpu: -1 100000`)).toEqual(parseCapacity(linux))
+  })
+
   it('reads macOS: available is its memory free percentage of the RAM, else the pages it can reclaim', () => {
     // 45 % of 16 GB.
     expect(parseCapacity(macos)).toEqual({ cores: 10, load1: 3.42, total: 16384, available: 7373, swapTotal: 0, swapFree: 0, pressure: 'normal' })

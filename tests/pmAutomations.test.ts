@@ -9,6 +9,8 @@ import { createPmStore } from '../server/utils/pmStore'
 import { issueToken, runCommand } from '../server/utils/pmCoordinator'
 import { company } from '../shared/pm/examples'
 import type { CoreAdminDeps } from '../server/utils/coreCreate'
+import { startHeld } from '../server/utils/pmMechanic'
+import { forgetMemory } from '../server/utils/pmMemory'
 
 // The engine's start of a task, without herdr-core.
 const started: string[] = []
@@ -78,16 +80,19 @@ describe('automations', () => {
 
 describe('the engine', () => {
   let dir = '', store: ReturnType<typeof createPmStore>
+  let free: number
   const deps = () => ({
     store,
     machines: () => [{ key: '', label: 'host', local: true }, { key: 'b', label: 'machine-b', local: false, status: 'offline' }],
     call: async (method: string) => method === 'machine.list'
       ? { machines: [{ name: 'machine-b', state: 'disconnected' }] }
-      : { code: 0, stdout: Buffer.from('MemTotal: 33554432 kB\nMemAvailable: 25165824 kB').toString('base64') },
+      : { code: 0, stdout: Buffer.from(`MemTotal: 33554432 kB\nMemAvailable: ${free} kB`).toString('base64') },
   }) as unknown as CoreAdminDeps & { store: typeof store }
   const save = (list: Automation[]) => store.changeAutomations('CO', f => ({ file: { ...f, automations: list }, out: 0 }))
   beforeEach(async () => {
     started.length = 0
+    free = 25165824
+    forgetMemory('')
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-auto-'))
     store = createPmStore(dir)
     await store.setEnabled(true)
@@ -132,6 +137,22 @@ describe('the engine', () => {
     expect(await fireAutomation(deps(), 'CO', 'clean', at(5, 12))).toMatchObject({ task: 'CO-2', error: hold, held: true })
     expect((await store.tasks()).map(t => [t.state, t.held])).toEqual([['todo', hold], ['todo', hold]])
     expect(started).toEqual([])
+  })
+
+  it('queues scheduled and Run now starts at the throttle, then starts them without firing twice', async () => {
+    await store.updateProject('CO', { throttlePercent: 90 })
+    await save([auto({ id: 'clean', name: 'Clean', schedule: 'daily 04:17', last: at(4, 5) })])
+    free = 2097152
+    const hold = 'Waits for room (throttle): host: memory 93 % used (30.0 of 32.0 GB), cap 90 %'
+    expect(await automationTick(deps(), at(5, 10))).toEqual(['CO-1'])
+    expect(await fireAutomation(deps(), 'CO', 'clean', at(5, 12))).toMatchObject({ task: 'CO-2', error: hold, held: true })
+    expect((await store.tasks()).map(t => [t.state, t.held])).toEqual([['todo', hold], ['todo', hold]])
+    expect(started).toEqual([])
+    free = 25165824
+    forgetMemory('')
+    expect(await startHeld(deps(), at(5, 12))).toEqual(['CO-1'])
+    expect(await startHeld(deps(), at(5, 12))).toEqual(['CO-2'])
+    expect(await automationTick(deps(), at(5, 13))).toEqual([])
   })
 
   it('fires on an event of another task; run now fires one that is off', async () => {

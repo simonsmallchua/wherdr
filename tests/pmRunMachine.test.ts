@@ -1,11 +1,11 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createPmStore } from '../server/utils/pmStore'
 import { SIGNAL_READ_SCRIPT, advanceTick } from '../server/utils/pmAdvance'
 import { actionsSettled } from '../server/utils/pmBoard'
-import { mechanicTick, startHeld } from '../server/utils/pmMechanic'
+import { mechanicTick, startChained, startHeld, startNext } from '../server/utils/pmMechanic'
 import { cleanTask } from '../server/utils/pmCleanup'
 import { startTask } from '../server/utils/pmLaunch'
 import { issueToken, noteTurn, runCommand } from '../server/utils/pmCoordinator'
@@ -15,7 +15,17 @@ import { machinesNow, placeFor } from '../server/utils/pmPlace'
 import { CAPACITY_SCRIPT } from '../shared/pm/capacity'
 import { github } from '../shared/pm/examples'
 import { initialState, onEvent, planSteps } from '../shared/pm/steps'
-import type { Run } from '../shared/pm/run'
+import { pauseForRoom, stopTask, resumeTask } from '../server/utils/pmStop'
+import { reviveWorker } from '../server/utils/pmRelease'
+import { resumeInterrupted } from '../server/utils/pmRecovery'
+import { resumeParked } from '../server/utils/pmPark'
+import { interrupted } from '../shared/pm/recovery'
+import { DEFAULT_AUTOPILOT } from '../shared/pm/autopilot'
+import { boardLanes, cardOf, cardStatus, toHandle } from '../shared/pm/board'
+import type { Run, Task } from '../shared/pm/run'
+
+vi.mock('../server/utils/coreAdminDeps', () => ({ coreAdminDeps: () => deps() }))
+vi.mock('../server/utils/pmStore', async original => ({ ...(await original<object>()), pmStore: () => store() }))
 
 // A project on the wherdr host whose task runs on machine B: everything done
 // for that run (signal read, actions, reviewer, login check, cleanup) goes to B.
@@ -72,6 +82,217 @@ async function setup(machine = '', key = 'CO') {
 // B's clone under its home (~ is made B's home folder, /h here).
 const allowB = (key = 'CO') => store().updateProject(key, { machines: ['b'], clones: { b: '~/src-b' } })
 const worktreeCall = () => calls.find(([m, p]) => m === 'machine.exec' && (p.argv as string[])[2]!.includes('worktree add'))?.[1]
+const launches = () => calls.filter(([m]) => m === 'terminal.run').map(([, p]) => p)
+const readCapacity = (text: string) => { capacity = text; forgetMemory(''); forgetMemory('b') }
+const hot = meminfo.replace('25165824', '2097152')
+const throttleHold = 'Waits for room (throttle): host: memory 93 % used (30.0 of 32.0 GB), cap 90 %'
+const throttle = async (t: Task) => { await store().updateProject(t.project, { throttlePercent: 90 }); readCapacity(hot) }
+
+it('queues the user API even with Start anyway, then starts without a second request', async () => {
+  const t = await setup()
+  await store().saveTask({ ...t, files: ['src'] })
+  const blocker = await store().addTask({ project: t.project, type: 'simple', title: 'Other task' })
+  await store().saveTask({ ...blocker, changed: ['src/a.ts'], state: 'working', step: { ...initialState(), started: true, at: 1, since: 1 } })
+  vi.stubGlobal('defineApi', (handler: unknown) => handler)
+  vi.stubGlobal('getRequestURL', () => new URL('http://localhost'))
+  try {
+    // The route needs Nitro's API helpers installed before module evaluation.
+    const start = (await import('../server/api/pm/task-start.post')).default as unknown as (event: object, body: object) => Promise<{ task: Task }>
+    expect(await start({}, { id: t.id })).toMatchObject({ task: { state: 'todo', sameFiles: blocker.id } })
+    await throttle(t)
+    expect(await start({}, { id: t.id, anyway: true })).toMatchObject({ task: { state: 'todo', held: throttleHold } })
+    expect(launches()).toHaveLength(0)
+    readCapacity(meminfo)
+    expect(await startHeld(deps())).toEqual([t.id])
+    expect(await store().task(t.id)).toMatchObject({ state: 'working', machine: '' })
+  } finally { vi.unstubAllGlobals() }
+})
+
+it('answers and lists coordinator throttle holds, then starts held tasks in board order', async () => {
+  const a = await setup()
+  await throttle(a)
+  const b = await store().addTask({ project: a.project, type: 'simple', title: 'First on the board' })
+  await store().saveTask({ ...b, order: -1 })
+  const token = await issueToken(store(), a.project)
+  await noteTurn(store(), a.project, 'user')
+  const cli = (...argv: string[]) => runCommand(deps(), token, { argv })
+  for (const task of [a, b]) expect(await cli('task', 'start', task.id)).toMatchObject({ task: { state: 'todo', held: throttleHold }, held: expect.stringMatching(/throttle.*starts by itself/) })
+  expect(await cli('show', a.id)).toMatchObject({ task: { state: 'todo', held: throttleHold } })
+  expect(await cli('list')).toMatchObject({ tasks: [{ id: b.id, held: throttleHold }, { id: a.id, held: throttleHold }] })
+  expect(await startHeld(deps())).toEqual([])
+  expect(launches()).toHaveLength(0)
+  readCapacity(meminfo)
+  expect(await startHeld(deps())).toEqual([b.id])
+  expect(await startHeld(deps())).toEqual([a.id])
+  expect(launches().map(p => (p.labels as Record<string, string>)['wherdr.task'])).toEqual([b.id, a.id])
+})
+
+it.each(['user', 'coordinator'] as const)('queues a stopped task continued by the %s and resumes its own worktree', async (by) => {
+  const t = await setup()
+  const d = deps()
+  await startTask(d, t.id)
+  await stopTask(d, t.id, { who: 'user' }, 'take a break', 'user')
+  await throttle(t)
+  const token = await issueToken(store(), t.project)
+  await noteTurn(store(), t.project, 'user')
+  if (by === 'user') expect(await resumeTask(d, t.id, 'continue', { who: 'user' }, by)).toMatchObject({ state: 'todo', held: throttleHold })
+  else expect(await runCommand(d, token, { argv: ['task', 'start', t.id] })).toMatchObject({ task: { state: 'todo', held: throttleHold }, held: expect.stringContaining('starts by itself') })
+  const queued = (await store().task(t.id))!
+  const plan = planSteps(github, { type: t.type })
+  const todo = cardOf(queued, plan, await store().runs())
+  expect(boardLanes([todo], ['To do', 'Working']).find(l => l.id === 'To do')?.cards).toContain(todo)
+  expect(cardStatus(todo)).toEqual({ tone: 'wait', text: throttleHold })
+  expect(toHandle([todo])).toEqual([])
+  expect(launches()).toHaveLength(1)
+  readCapacity(meminfo)
+  expect(await startHeld(d)).toEqual([t.id])
+  expect(await store().task(t.id)).toMatchObject({ state: 'working', machine: '' })
+  expect((await store().task(t.id))!.stopped).toBeUndefined()
+  expect(launches()[1]!.cwd).toBe(launches()[0]!.cwd)
+})
+
+it('keeps the automatic board head queued without handing it to startHeld', async () => {
+  const first = await setup()
+  await throttle(first)
+  const second = await store().addTask({ project: first.project, type: 'simple', title: 'Second' })
+  const coordinator = { project: first.project, tokenHash: '', autopilot: { ...DEFAULT_AUTOPILOT, on: true, atOnce: 1 } }
+  await store().saveCoordinator(coordinator)
+  expect(await startNext(deps())).toEqual([])
+  expect(await store().task(first.id)).toMatchObject({ state: 'todo', held: throttleHold })
+  expect((await store().task(second.id))!.held).toBeUndefined()
+  readCapacity(meminfo)
+  await store().saveCoordinator({ ...coordinator, autopilot: { ...coordinator.autopilot, keepBusy: false } })
+  expect(await startHeld(deps())).toEqual([])
+  expect(await startNext(deps())).toEqual([])
+  await store().saveCoordinator(coordinator)
+  expect(await startNext(deps())).toEqual([first.id])
+  expect(await startNext(deps())).toEqual([])
+  expect(launches()).toHaveLength(1)
+})
+
+it('queues a formerly blocked dependency and a file wait until the machine cools', async () => {
+  const t = await setup()
+  const d = deps()
+  const follower = await store().addTask({ project: t.project, type: 'simple', title: 'After', after: t.id })
+  const files = await store().addTask({ project: t.project, type: 'simple', title: 'Same files', files: ['src/'] })
+  await store().saveTask({ ...t, state: 'working', changed: ['src/a.ts'], step: { at: 1, started: true, since: 1, proofs: {}, rounds: {} } })
+  expect(await startTask(d, files.id)).toMatchObject({ sameFiles: t.id })
+  const blocker = (await store().task(t.id))!
+  await store().saveTask({ ...blocker, step: { ...blocker.step!, done: true } })
+  await throttle(t)
+  expect(await startChained(d)).toEqual([])
+  expect(await startFileWaits(d)).toEqual([])
+  for (const queued of [follower, files]) expect(await store().task(queued.id)).toMatchObject({ state: 'todo', held: throttleHold })
+  expect(launches()).toHaveLength(0)
+  readCapacity(meminfo)
+  expect(await startChained(d)).toEqual([follower.id])
+  expect(await startHeld(d)).toEqual([files.id])
+})
+
+it('keeps a released worker’s requested message through a throttle hold', async () => {
+  const t = await setup()
+  const d = deps()
+  const original = await startTask(d, t.id)
+  const run = (await store().runs()).at(-1)!
+  await store().saveRun({ ...run, state: 'ended', endedBy: 'released' })
+  await throttle(t)
+  expect(await reviveWorker(d, t.id, 'a requested fix', 'Fix the red tests, then report')).toMatchObject({ state: 'todo', held: throttleHold })
+  expect(launches()).toHaveLength(1)
+  readCapacity(meminfo)
+  expect(await startHeld(d)).toEqual([t.id])
+  expect(launches()[1]!.cwd).toBe(launches()[0]!.cwd)
+  expect((await store().task(t.id))!.step?.at).toBe(original.step?.at)
+  const instructions = calls.flatMap(([m, p]) => m === 'machine.exec' && typeof p.input === 'string' ? [Buffer.from(p.input, 'base64').toString()] : [])
+  expect(instructions.at(-1)).toContain('Fix the red tests, then report')
+})
+
+it('holds a wake start without consuming its limits or ignoring them on retry', async () => {
+  const t = await setup()
+  await throttle(t)
+  const d = deps(), token = await issueToken(store(), t.project)
+  await noteTurn(store(), t.project, 'wake')
+  const c = (await store().coordinator(t.project))!
+  const on = { ...DEFAULT_AUTOPILOT, on: true, perDay: 1, atOnce: 1 }
+  await store().saveCoordinator({ ...c, autopilot: on })
+  expect(await runCommand(d, token, { argv: ['task', 'start', t.id] })).toMatchObject({
+    task: { state: 'todo', held: throttleHold, autopilot: true }, held: expect.stringContaining('It starts by itself'),
+  })
+  expect(await store().runs()).toEqual([])
+  readCapacity(meminfo)
+  await store().saveCoordinator({ ...c, autopilot: { ...on, perDay: 0 } })
+  expect(await startHeld(d)).toEqual([])
+  await store().saveCoordinator({ ...c, autopilot: on })
+  expect(await startHeld(d)).toEqual([t.id])
+})
+
+it('starts a feature’s unthrottled member, while a throttled member stays queued', async () => {
+  const s = store()
+  const check = async (_m: string, p: string) => p
+  await s.addProject({ key: 'WS', kind: 'workspace', machine: '', path: '/src/ws', template: 'github' }, check)
+  await s.addProject({ key: 'AA', workspace: 'WS', machine: '', path: '/src/ws/aa' }, check)
+  await s.addProject({ key: 'BB', workspace: 'WS', machine: 'b', path: '/src/ws/bb' }, check)
+  const feature = await s.addTask({ project: 'WS', type: 'feature', title: 'Both' })
+  await s.updateProject('AA', { throttlePercent: 90 })
+  readCapacity(hot)
+  const token = await issueToken(s, 'WS')
+  await noteTurn(s, 'WS', 'user')
+  const input = JSON.stringify({ order: 'Independent', tasks: [
+    { repo: 'AA', type: 'simple', title: 'One' }, { repo: 'BB', type: 'simple', title: 'Two' },
+  ] })
+  expect(await runCommand(deps(), token, { argv: ['feature', 'split', feature.id], input })).toMatchObject({
+    started: ['BB-1'], held: { 'AA-1': expect.stringContaining(throttleHold) },
+  })
+  expect(await s.task('AA-1')).toMatchObject({ state: 'todo', held: throttleHold })
+  expect(await s.task('BB-1')).toMatchObject({ state: 'working', machine: 'b' })
+  readCapacity(meminfo)
+  expect(await startHeld(deps())).toEqual(['AA-1'])
+})
+
+it('does not spawn a reviewer on a throttled pinned machine, but keeps the running worker', async () => {
+  const t = await setup()
+  const s = store()
+  await allowB()
+  const plan = planSteps(github, { type: t.type })
+  await s.saveRun(worker())
+  await s.saveTask({ ...t, state: 'working', machine: 'b', run: 'r1', step: { ...initialState(), at: plan.findIndex(x => x.holder === 'reviewer'), started: true, since: 1 } })
+  terms['b/t1'] = {}
+  await throttle(t)
+  await advanceTick(deps())
+  expect(await s.task(t.id)).toMatchObject({ state: 'todo', held: expect.stringContaining('machine-b: memory 93 %') })
+  expect(await s.runs()).toMatchObject([{ id: 'r1', state: 'running' }])
+  expect(calls.some(([m]) => m === 'terminal.kill')).toBe(false)
+  expect(launches()).toHaveLength(0)
+  readCapacity(meminfo)
+  await advanceTick(deps())
+  await advanceTick(deps())
+  expect(launches()).toHaveLength(1)
+  expect(launches()[0]).toMatchObject({ on: 'machine-b', labels: { 'wherdr.role': 'reviewer' } })
+  expect(await s.task(t.id)).toMatchObject({ state: 'working', machine: 'b' })
+})
+
+it.each(['incident', 'room pause'] as const)('keeps %s retry queued and resumes the original session below the cap', async (kind) => {
+  const t = await setup()
+  const d = deps(), s = store()
+  const working = await startTask(d, t.id)
+  const worker = (await s.runs())[0]!
+  if (kind === 'room pause') await pauseForRoom(d, t.id, 'make room for another task', 'coordinator CO')
+  else {
+    await s.saveRun({ ...worker, state: 'ended', endedBy: 'lost' })
+    await s.saveTask(interrupted(working, { id: 'i1', cause: 'killed', machine: '', label: 'host' }, Date.now()).task)
+  }
+  await throttle(t)
+  const retry = kind === 'room pause' ? resumeParked : resumeInterrupted
+  await retry(d)
+  expect(await s.task(t.id)).toMatchObject({ state: 'todo', held: throttleHold })
+  expect(await startHeld(d)).toEqual([])
+  expect(launches()).toHaveLength(1)
+  readCapacity(meminfo)
+  await retry(d)
+  expect(await s.task(t.id)).toMatchObject({ state: 'working', machine: '' })
+  expect(launches()).toHaveLength(2)
+  expect(launches()[1]!.line).toContain(`'--resume' '${worker.session}'`)
+  if (kind === 'room pause') await resumeParked(d) // clear the room reservation for the next test
+})
 
 it('starts a task of a two-machine project on either; a started task goes back to its own', async () => {
   const t = await setup()

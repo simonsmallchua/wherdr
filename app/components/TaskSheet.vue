@@ -58,7 +58,7 @@ const switched = computed(() => reviewSwitch(props.card.log))
 const switchAt = computed(() => props.card.plan.findLastIndex((s, i) => s.holder === 'reviewer' && (done.value || i <= at.value)))
 // Where it stands before it has a PR (same files as another task, held, opening
 // the PR); once it has one, the PR's badge says it.
-const status = computed(() => { const s = !pr.value && cardStatus(props.card); return s ? { ...s, text: statusText(s, fmtDateTime, true) } : undefined })
+const status = computed(() => { const s = !pr.value && cardStatus(props.card); return s ? { ...s, text: tl(statusText(s, fmtDateTime, true)) } : undefined })
 
 // Which branch merges into which, once it has a branch.
 const branch = computed(() => branchLine(props.card, props.projectBase))

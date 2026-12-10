@@ -3,7 +3,7 @@
 // started task goes back to its own. Answers with the task: 'working', or
 // 'waiting' with the reason it could not start, or 'todo' behind a started task
 // that touches its files (sameFiles), unless `anyway`. The user's start can
-// go past capacity (`memory` says so), but an offline hold still waits.
+// go past ordinary room (`memory` says so), but offline and throttle holds wait.
 import { coreAdminDeps } from '../../utils/coreAdminDeps'
 import { startTask } from '../../utils/pmLaunch'
 import { forgetMemory } from '../../utils/pmMemory'
@@ -17,7 +17,7 @@ export default defineApi(async (event, body) => {
   const asked = typeof body.machine === 'string' ? body.machine : undefined
   const placed = before && before.state !== 'working' && before.kind !== 'feature' ? await placeFor(deps, before, { asked }) : undefined
   if (placed && 'hold' in placed && placed.waitFor !== undefined)
-    return { task: publicTask(await holdStart(deps.store, before!, 'user', placed.hold, { asked, retry: placed.waitFor })) }
+    return { task: publicTask(await holdStart(deps.store, before!, 'user', placed.hold, { asked, retry: placed.waitFor, anyway: body.anyway === true ? true : undefined })) }
   const { on, short } = placed ? goesTo(placed) : { on: undefined, short: undefined }
   let task = await startTask(deps, body.id, { by: 'user', on, startOn: asked, ...(body.anyway === true ? { anyway: true } : {}) })
   if (on !== undefined) forgetMemory(on)

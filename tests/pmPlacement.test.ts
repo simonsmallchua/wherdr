@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { machineLine, machineNow, PAUSED, placeTask, type Candidate, type Strategy } from '../shared/pm/placement'
+import { isRoomHold, machineLine, machineNow, PAUSED, placeTask, roomShort, type Candidate, type Strategy } from '../shared/pm/placement'
 import { WEIGHT_DEFAULTS, weightsLine, type Weight } from '../shared/pm/weight'
 import type { MemorySettings } from '../shared/pm/memory'
 
@@ -93,6 +93,55 @@ describe('placing a task', () => {
     // Its machine is full or offline: it waits there, though another has room.
     expect(place('standard', [a], 'machine-a')).toMatchObject({ hold: expect.stringContaining('machine-a: 2.5 GB free'), best: 'machine-a' })
     expect(place('standard', [{ ...b, online: false }], 'machine-b')).toEqual({ hold: 'Waits for machine-b (offline)', best: 'machine-b' })
+  })
+
+  it('checks live memory at the cap, only when throttling is on', () => {
+    const on = (free: number, throttle?: number) => placeTask({ weight: 'light', home: 'machine-a', candidates: [machine('machine-a', 20, free, 4)], throttle })
+    expect(on(1)).toEqual({ machine: 'machine-a' })
+    expect(on(2.1, 90)).toEqual({ machine: 'machine-a' })
+    expect(on(2, 90)).toEqual({ hold: 'Waits for room (throttle): machine-a: memory 90 % used (18.0 of 20.0 GB), cap 90 %', waitFor: 'machine-a' })
+    expect(on(1, 90)).toMatchObject({ hold: expect.stringContaining('memory 95 % used'), waitFor: 'machine-a' })
+  })
+
+  it('checks load per core even for light tasks; unknown readings do not hold', () => {
+    const a = machine('machine-a', 16, 12, 4)
+    const on = (capacity: Candidate['capacity']) => placeTask({ weight: 'light', home: a.key, candidates: [{ ...a, capacity }], throttle: 90 })
+    expect(on(null)).toEqual({ machine: a.key })
+    expect(on({ ...a.capacity!, cores: 0, load1: 12 })).toEqual({ machine: a.key })
+    expect(on({ ...a.capacity!, load1: 3.59 })).toEqual({ machine: a.key })
+    expect(on({ ...a.capacity!, load1: 3.6 })).toEqual({ hold: 'Waits for room (throttle): machine-a: load 90 % per core (3.6 on 4 cores), cap 90 %', waitFor: a.key })
+  })
+
+  it('skips a throttled home, never moves pinned work, and lists only usable hosts in a throttle hold', () => {
+    const a = machine('machine-a', 20, 2, 4), b = machine('machine-b', 32, 24, 8)
+    const c = machine('machine-c', 16, 1, 4, [], { wait: PAUSED })
+    const placeOn = (candidates: Candidate[], pinned?: string) => placeTask({ weight: 'light', home: a.key, candidates, pinned, strategy: 'home', throttle: 90 })
+    expect(placeOn([a, b, c])).toEqual({ machine: b.key })
+    expect(placeOn([a, b, c], a.key)).toMatchObject({ hold: expect.stringContaining('machine-a: memory 90 %'), waitFor: a.key })
+    const loaded = { ...b, capacity: { ...b.capacity!, load1: 8 } }
+    expect(placeOn([loaded, c, a])).toEqual({
+      hold: 'Waits for room (throttle): machine-b: load 100 % per core (8.0 on 8 cores), cap 90 %; machine-a: memory 90 % used (18.0 of 20.0 GB), cap 90 %',
+      waitFor: a.key,
+    })
+  })
+
+  it('keeps ordinary room overrides but cannot force a throttled candidate, even for oversized work', () => {
+    const a = machine('machine-a', 32, 20, 8), b = machine('machine-b', 16, 4, 4, ['light'])
+    const loaded = { ...a, capacity: { ...a.capacity!, load1: 8 } }
+    const on = (candidates: Candidate[]) => placeTask({ weight: 'heavy', home: a.key, candidates, throttle: 90 })
+    const room = on([loaded, b])
+    expect(room).toMatchObject({ hold: expect.stringContaining('machine-b: 4.0 GB free'), best: b.key })
+    if ('hold' in room) expect(roomShort(room.hold)).toContain('needs ≈3.9 GB')
+    const small = machine('machine-b', 2, 1, 4)
+    expect(on([loaded, small])).toMatchObject({ hold: expect.stringContaining('machine-a: load 100 %'), best: small.key })
+    const hotSmall = { ...small, key: a.key, capacity: { ...small.capacity!, available: 0 } }
+    expect(on([hotSmall, small])).toMatchObject({ machine: small.key, anyway: expect.any(String) })
+    const throttled = on([hotSmall])
+    expect(throttled).toMatchObject({ hold: expect.stringContaining('Waits for room (throttle)'), waitFor: a.key })
+    if ('hold' in throttled) {
+      expect(isRoomHold(throttled.hold)).toBe(true)
+      expect(roomShort(throttled.hold)).toBeUndefined()
+    }
   })
 
   it('keeps an online explicit target, but waits or falls back when that target is offline', () => {
