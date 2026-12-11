@@ -9,12 +9,16 @@ import { startTask } from '../../utils/pmLaunch'
 import { forgetMemory } from '../../utils/pmMemory'
 import { goesTo, holdStart, placeFor } from '../../utils/pmPlace'
 import { pmStore } from '../../utils/pmStore'
+import { startQueuedRevive } from '../../utils/pmRelease'
 import { publicTask } from '../../../shared/pm/run'
 
 export default defineApi(async (event, body) => {
   const deps = { ...coreAdminDeps(), store: pmStore(), origin: getRequestURL(event).origin }
   const before = await deps.store.task(body.id)
   const asked = typeof body.machine === 'string' ? body.machine : undefined
+  // Its released worker's restart is queued: this start is that restart, with the request queued for it.
+  const revived = before && await startQueuedRevive(deps, before)
+  if (revived) return { task: publicTask(revived) }
   const placed = before && before.state !== 'working' && before.kind !== 'feature' ? await placeFor(deps, before, { asked }) : undefined
   if (placed && 'hold' in placed && placed.waitFor !== undefined)
     return { task: publicTask(await holdStart(deps.store, before!, 'user', placed.hold, { asked, retry: placed.waitFor, anyway: body.anyway === true ? true : undefined })) }
