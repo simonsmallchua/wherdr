@@ -69,3 +69,20 @@ it('ends with its step: the card and the tick drop an ask said in an earlier ste
   await needsHumanTick(store as never, 99 * MIN, (async () => 1) as never)
   expect(saved.get('CO-1')!.needsHuman).toBeUndefined()
 })
+
+it('ends the ask of an already parked task on the next tick; a task that is not parked keeps it', async () => {
+  const ask = { kind: '1password-cli-unlock', at: 0, pushed: 1, step: 1 }
+  const all = [task({ needsHuman: ask, parked: { on: 'CO-9', need: 'access', at: 1, before: [] } }), task({ id: 'CO-2', needsHuman: ask })]
+  const saved = new Map<string, Task>()
+  const logged: string[] = []
+  const store = {
+    projects: async () => [], tasks: async () => all.map(t => saved.get(t.id) ?? t),
+    saveTask: async (t: Task) => { saved.set(t.id, t); return t }, logTask: async (t: Task, _by: string, text: string) => { saved.set(t.id, t); logged.push(`${t.id}: ${text}`); return t },
+  }
+  const sent: string[] = []
+  await needsHumanTick(store as never, MIN, (async (t: Task) => { sent.push(t.id); return 1 }) as never)
+  expect(saved.get('CO-1')!.needsHuman).toBeUndefined()
+  expect(logged).toEqual(['CO-1: needs a person: over (1password-cli-unlock)'])
+  expect(saved.get('CO-2')?.needsHuman ?? all[1]!.needsHuman).toEqual(ask)
+  expect(sent).toEqual([])
+})

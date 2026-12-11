@@ -40,7 +40,11 @@ export async function blockedOn(deps: PmLaunchDeps, run: Run, label: string, now
     if (r.key && r.wake) await wake(r.key, r.wake)
     return void await tell(r.refused)
   }
-  const saved = await store.logTask(r.park, 'engine', `parked: waits for ${r.park.parked!.on}: ${asked.need}`)
+  // A parked task does not need the person: an open ask ends with the park (a `needs-human: clear`
+  // said just before can be lost, the report label holding one value at a time).
+  let park = r.park
+  if (park.needsHuman) park = { ...park, needsHuman: undefined, log: (await store.logTask({ ...task, needsHuman: undefined }, 'engine', `needs a person: over (${park.needsHuman.kind})`)).log }
+  const saved = await store.logTask(park, 'engine', `parked: waits for ${park.parked!.on}: ${asked.need}`)
   // Ended only when its conversation can be taken up again (a Claude worker's pinned session);
   // another stays, idle, out of its machine's cap (agentsAtWork), and is told when it goes on.
   const live = (await store.runs()).filter(x => x.task === task.id && x.state !== 'ended')
