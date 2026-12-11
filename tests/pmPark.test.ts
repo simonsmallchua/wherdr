@@ -147,6 +147,23 @@ describe('parking on the server', () => {
     expect(calls.filter(c => c[0] === 'terminal.send').map(c => c[1].text)).toEqual(Array(2).fill(expect.stringContaining('already waits for this task')))
     expect(calls.some(c => c[0] === 'terminal.kill')).toBe(false)
   })
+
+  it('ends a needs-human ask when the task parks, even when the clear before blocked:on was never seen', async () => {
+    const { store, env, deps } = await setup()
+    env.label = 'needs-human: 1password-cli-unlock'
+    await advanceTick(deps, 1000)
+    expect((await store.task('WH-1'))!.needsHuman).toMatchObject({ kind: '1password-cli-unlock' })
+    // `needs-human: clear` then `blocked:on` in the same window: only the last label is read.
+    env.label = 'blocked:on WH-2: the analytics access'
+    await advanceTick(deps, 2000)
+    const t = (await store.task('WH-1'))!
+    expect(t.parked).toMatchObject({ on: 'WH-2' })
+    expect(t.needsHuman).toBeUndefined()
+    expect(cardOf(t, taskPlan(wherdr, t), []).yourTurn).toBeUndefined()
+    const lines = t.log!.map(l => l.text)
+    expect(lines.indexOf('needs a person: over (1password-cli-unlock)')).toBe(lines.indexOf('parked: waits for WH-2: the analytics access') - 1)
+  })
+
   it('paused for room: out of the user\'s lists, kept to its machine\'s cap, resumed in its conversation before a new task starts there', async () => {
     expect(parseCommand(['task', 'stop', 'WH-1', '--for-room', '--reason', 'machine over its cap'])).toMatchObject({ name: 'task stop', forRoom: true })
     const { store, calls, env, deps } = await setup()

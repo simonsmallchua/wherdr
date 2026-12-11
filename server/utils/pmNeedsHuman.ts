@@ -36,13 +36,13 @@ const pushNotify: Notify = async (task, n, shown, again) =>
     : 0
 
 // The pushes due: noted on the task before sending, so a failure never repeats one.
-// One that is done, stopped or archived, or whose step moved on, is over.
+// One that is done, stopped, archived or parked, or whose step moved on, is over.
 export async function needsHumanTick(store: PmStore, now = Date.now(), notify: Notify = pushNotify) {
   const projects = await store.projects()
   for (const task of await store.tasks()) {
     const n = task.needsHuman
     if (!n) continue
-    if (task.step?.done || task.stopped || task.archived || !needsHumanOpen(task)) { await store.logTask({ ...task, needsHuman: undefined }, 'engine', `needs a person: over (${n.kind})`); continue }
+    if (task.step?.done || task.stopped || task.archived || task.parked || !needsHumanOpen(task)) { await store.logTask({ ...task, needsHuman: undefined }, 'engine', `needs a person: over (${n.kind})`); continue }
     if (!needsHumanDue(n, now)) continue
     await store.saveTask({ ...task, needsHuman: { ...n, pushed: n.pushed + 1 } })
     await notify(task, n, shownTaskId(projects, task.id), n.pushed > 0).catch(() => 0)
