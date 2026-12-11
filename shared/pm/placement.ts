@@ -159,9 +159,11 @@ export function placeTask(args: {
 // placeTask's hold for room, short: "no room on machine-a (needs ≈3.4 GB: 3.1 GB
 // free, …)" for one machine. Undefined: not a hold for room.
 const ROOM_HOLD = /^Waits for room \([^)]*\): \S+ \(≈([\d.]+ GB)\) fits nowhere — (.*)$/
-// A throttle hold is room pressure for idle-agent release, but keeps its own
-// reason instead of being shortened as though a task's estimated size caused it.
-export const isRoomHold = (hold: string) => isThrottleHold(hold) || ROOM_HOLD.test(hold)
+export const isRoomHold = (hold: string) => ROOM_HOLD.test(hold)
+// Waits for room or for the throttle: handed work that waits for either is
+// retried each pass and wakes its coordinator only after a while. Idle-agent
+// release (roomWanted) reads isRoomHold alone: the throttle releases no agent.
+export const waitsForRoom = (hold: string) => isRoomHold(hold) || isThrottleHold(hold)
 export function roomShort(hold: string): string | undefined {
   const m = ROOM_HOLD.exec(hold)
   if (!m) return

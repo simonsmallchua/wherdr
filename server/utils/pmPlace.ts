@@ -10,7 +10,7 @@ import { DEFAULT_MEMORY } from '../../shared/pm/memory'
 import { weightOf, type Weight } from '../../shared/pm/weight'
 import { paceWait } from '../../shared/pm/pace'
 import type { PaceVerdict } from '../../shared/pm/pacing'
-import { taskPlan, type Task } from '../../shared/pm/run'
+import { mergeStartWait, taskPlan, type Task } from '../../shared/pm/run'
 import { busyNext, busyQueue, coordinatorStartRefusal, holdsSlot, type SlotOf } from '../../shared/pm/autopilot'
 import { byBoardOrder } from '../../shared/pm/boardOrder'
 import { sameFilesText } from '../../shared/pm/files'
@@ -149,7 +149,7 @@ export async function holdStart(store: PmStore, task: Task, by: string, hold: st
       || t.step?.at !== task.step?.at || t.step?.since !== task.step?.since || t.step?.done !== task.step?.done || t.stopped?.at !== task.stopped?.at) return null
     // An automatic dispatch planned before the user's queued start must not replace it.
     if (requested?.kind === 'busy' && t.held && t.startWait?.kind !== 'busy') return null
-    const startWait = wake && retry === undefined && t.startWait?.kind === 'manual' ? t.startWait : requested
+    const startWait = wake && retry === undefined && t.startWait?.kind === 'manual' ? t.startWait : mergeStartWait(t.startWait, requested)
     const startOn = asked ?? t.startOn, machineWait = retry ?? t.machineWait, autopilot = wake ? true as const : t.autopilot
     const sameFiles = startWait?.kind === 'manual' && startWait.anyway ? undefined : t.sameFiles
     if (t.state === 'todo' && t.held === hold && t.startOn === startOn && t.machineWait === machineWait && t.autopilot === autopilot

@@ -45,7 +45,7 @@ import { boardOrder, orderTasks } from '../../shared/pm/boardOrder'
 import { endAgents, pauseForRoom, removeTask, resumeTask, stopTask } from './pmStop'
 import { checkOnGithub } from './pmGhCheck'
 import { noteBack } from './pmStall'
-import { reviveWorker } from './pmRelease'
+import { reviveWorker, startQueuedRevive } from './pmRelease'
 import { restartReview } from './pmWatchdog'
 import { handFix } from '../../shared/pm/release'
 import { releaseIdleText } from '../../shared/pm/releaseIdle'
@@ -175,7 +175,7 @@ const summary = (t: Template | null, task: Task, p?: Project) => {
   return { id: p ? shownTaskId([p], task.id) : task.id, title: task.title, type: task.type, state: task.step?.abandoned ? 'abandoned' : task.step?.done ? 'done' : task.stopped && !queued ? 'stopped' : task.state, ...(task.stopped && !queued ? { stopped: task.stopped } : {}), ...(queued && task.held ? { held: task.held } : {}), step: step?.id, holder: step?.holder, yourTurn: queued ? undefined : task.step?.yourTurn?.badge, tags: task.tags, links: task.links, ...(task.after ? { after: task.after } : {}), ...(task.parked ? { parked: { on: task.parked.on, need: task.parked.need } } : {}), ...(task.mergeAfter ? { mergeAfter: task.mergeAfter } : {}), ...(task.files ? { files: task.files } : {}), ...(task.sameFiles ? { sameFiles: task.sameFiles } : {}), ...(task.plan?.file ? { planFile: task.plan.file } : {}), ...(task.refs ? { refs: task.refs } : {}), ...(task.planTick ? { planTick: task.planTick } : {}) }
 }
 
-const queuedByThrottle = (hold: string) => `${hold}. It starts by itself once an eligible machine drops below the throttle.`
+const queuedByThrottle = (hold: string) => `Queued behind the throttle: ${hold}. It starts by itself once an eligible machine drops below the throttle.`
 
 // The machine a task runs on, by its name; before its first start, none yet.
 const machineOf = (task: Task, p: Project | undefined, known: { key: string, label: string }[]) => {
@@ -563,6 +563,12 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       if (why) throw new HerdrError('refused', why)
       // The user's start goes past the autopilot's limits, and says so.
       const past = wake ? undefined : pastLimit(pilot, mine, runs, now, holds)
+      // Its released worker's restart is queued: this start is that restart, with the request queued for it.
+      const revived = await startQueuedRevive(deps, task)
+      if (revived) {
+        if (revived.state === 'working') return { task: await store.logTask(revived, by, 'started the task (its worker again, with the request queued for it)'), ...(past ? { note: `started; ${past}` } : {}) }
+        return { task: revived, held: revived.held && isThrottleHold(revived.held) ? queuedByThrottle(revived.held) : revived.held ?? revived.waiting ?? 'It starts by itself once there is room' }
+      }
       const requested = placed?.machine
       const placement = await placeFor(deps, task, { asked: requested, waits: pace?.waits })
       // The user's turn may force ordinary room, but not an offline or throttle hold.

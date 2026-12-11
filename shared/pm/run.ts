@@ -113,6 +113,25 @@ export type StartWait =
   | { kind: 'revive', why: string, message?: string, stopped: string, resume?: string, parked?: true }
   | { kind: 'reviewer', out?: string }
 
+// A start queued again keeps the request already queued: a worker's restart
+// (revive) or a review (reviewer) is never downgraded to a plain start, and a
+// second restart request adds its message to the first, so no sender's queued
+// instruction is lost. The same message again (the engine's retry) is not repeated.
+export function mergeStartWait(was: StartWait | undefined, next: StartWait | undefined): StartWait | undefined {
+  if (was?.kind === 'revive' && next?.kind === 'revive') {
+    const join = (a: string | undefined, b: string | undefined, sep: string) => !a ? b : !b || a.includes(b) ? a : `${a}${sep}${b}`
+    const message = join(was.message, next.message, '\n\n'), resume = was.resume ?? next.resume
+    return { kind: 'revive', why: join(was.why, next.why, '; ')!, stopped: next.stopped ?? was.stopped,
+      ...(message ? { message } : {}), ...(resume ? { resume } : {}), ...(was.parked && next.parked ? { parked: true as const } : {}) }
+  }
+  if (was?.kind === 'reviewer' && next?.kind === 'reviewer') {
+    const out = next.out ?? was.out
+    return { kind: 'reviewer', ...(out ? { out } : {}) }
+  }
+  if ((was?.kind === 'revive' || was?.kind === 'reviewer') && next?.kind !== 'revive' && next?.kind !== 'reviewer') return was
+  return next
+}
+
 // A task as the browser gets it: the agent's screenshot key and pending start instructions stay on the server.
 export const publicTask = ({ shotToken: _, startWait: _startWait, ...t }: Task): Task => t
 

@@ -594,7 +594,7 @@ it('the General tab throttle is off by default, saves by itself, and shows a sto
 
   const saved = await mountSuspended(ProjectsSettings, { props: { active: true }, route })
   mounted = saved
-  await vi.waitFor(() => expect(inSheet('pm-throttle')?.textContent?.trim()).toBe('90 %'), { timeout: 5000 })
+  await vi.waitFor(() => expect(inSheet('pm-throttle')?.textContent?.trim()).toBe('90 % (default)'), { timeout: 5000 })
   await pick(saved, 'pm-throttle', 'off')
   await vi.waitFor(() => expect(calls.at(-1)!.body).toEqual({ key: 'WEB', throttlePercent: null }))
   saved.unmount()

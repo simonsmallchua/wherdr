@@ -37,7 +37,7 @@ import { resumeParked } from './pmPark'
 import { watchAgents } from './pmWatchdog'
 import { startFileWaits, syncFiles } from './pmFiles'
 import { agentBack, agentWaits, fixWatch, handToAgent, handedWatch, MACHINE_OFFLINE, MACHINE_PAUSED, retriesAction, roomWakeDue, type WorkerNow } from '../../shared/pm/release'
-import { isRoomHold } from '../../shared/pm/placement'
+import { isRoomHold, waitsForRoom } from '../../shared/pm/placement'
 import { isThrottleHold, throttleOf } from '../../shared/pm/throttle'
 import { byBoardOrder } from '../../shared/pm/boardOrder'
 import { resumeTask } from './pmStop'
@@ -348,7 +348,7 @@ async function skipWake(deps: PmLaunchDeps, task: Task, why: string, now: number
 // either, until it has lasted 30 minutes (roomWakeDue), then once.
 async function handedWaits(deps: PmLaunchDeps, task: Task, why: string, now: number): Promise<Task> {
   const work = task.step!.agent!
-  const room = isRoomHold(why)
+  const room = waitsForRoom(why)
   if (work.waits === why && !(room && roomWakeDue(work, now))) return task
   if (why === MACHINE_OFFLINE || why === MACHINE_PAUSED) {
     const n = await skipWake(deps, task, showIds(await deps.store.projects(), `${task.id} (${task.title}): ${work.kind} handed to its worker, which ${why.toLowerCase()}.`), now)
@@ -357,7 +357,7 @@ async function handedWaits(deps: PmLaunchDeps, task: Task, why: string, now: num
   const step = agentWaits(task.step!, why, work.told, now)
   if (room && !roomWakeDue(step.agent!, now)) {
     // Its numbers changed (free memory): saved, not logged again.
-    return work.waits && isRoomHold(work.waits) ? deps.store.saveTask({ ...task, step })
+    return work.waits && waitsForRoom(work.waits) ? deps.store.saveTask({ ...task, step })
       : deps.store.logTask({ ...task, step }, 'engine', `${work.kind}: ${why}. The coordinator is woken if that lasts 30 minutes.`)
   }
   const cannot = room ? 'which has waited 30 minutes for room on its machine' : 'which cannot do it'

@@ -191,7 +191,7 @@ const THROTTLE_PRESETS = [50, 60, 70, 75, 80, 85, DEFAULT_THROTTLE_PERCENT, 95, 
 const throttleItems = computed(() => {
   const saved = throttleOf(last.value)
   const items = saved === undefined || THROTTLE_PRESETS.includes(saved) ? THROTTLE_PRESETS : [...THROTTLE_PRESETS, saved].sort((a, b) => a - b)
-  return [{ label: tl('Off'), value: 'off' }, ...items.map(n => ({ label: tl(throttleText(n)), value: String(n) }))]
+  return [{ label: tl('Off'), value: 'off' }, ...items.map(n => ({ label: n === DEFAULT_THROTTLE_PERCENT ? tl(`${throttleText(n)} (default)`, `${throttleText(n)} (par défaut)`) : tl(throttleText(n)), value: String(n) }))]
 })
 
 // The working branch: a remote branch of the repo, or a name typed in.

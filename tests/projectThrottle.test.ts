@@ -6,6 +6,26 @@ import { updateProject } from '../server/utils/pmProject'
 import { createPmStore, type PmStore } from '../server/utils/pmStore'
 import { cleanProjectUpdate } from '../shared/pm/project'
 import { THROTTLE_ERROR, throttleOf } from '../shared/pm/throttle'
+import { mergeStartWait } from '../shared/pm/run'
+
+it('a start queued again keeps a queued restart or review, adding a second message to the first', () => {
+  const revive = { kind: 'revive' as const, why: 'a message of the coordinator', message: 'fix X', stopped: 'released' }
+  // The user opens the conversation: no message, a first line to resume with.
+  expect(mergeStartWait(revive, { kind: 'revive', why: 'the user opened its conversation', stopped: 'released', resume: 'back' }))
+    .toEqual({ kind: 'revive', why: 'a message of the coordinator; the user opened its conversation', message: 'fix X', stopped: 'released', resume: 'back' })
+  const twice = mergeStartWait(revive, { ...revive, message: 'and Y' })
+  expect(twice).toMatchObject({ message: 'fix X\n\nand Y', why: revive.why })
+  // The engine's retry passes the stored request again: nothing repeated.
+  expect(mergeStartWait(twice, twice as typeof revive)).toEqual(twice)
+  // A plain or automatic start never downgrades a queued restart or review.
+  for (const next of [undefined, { kind: 'manual' as const }, { kind: 'busy' as const }]) {
+    expect(mergeStartWait(revive, next)).toBe(revive)
+    expect(mergeStartWait({ kind: 'reviewer', out: 'limit' }, next)).toEqual({ kind: 'reviewer', out: 'limit' })
+  }
+  expect(mergeStartWait({ kind: 'reviewer', out: 'limit' }, { kind: 'reviewer' })).toEqual({ kind: 'reviewer', out: 'limit' })
+  expect(mergeStartWait({ ...revive, parked: true }, revive)).not.toHaveProperty('parked')
+  expect(mergeStartWait({ kind: 'manual' }, { kind: 'busy' })).toEqual({ kind: 'busy' })
+})
 
 it('accepts a whole percentage from 50 to 99 or null to turn it off', () => {
   for (const v of [50, 90, 99, null]) expect(cleanProjectUpdate({ throttlePercent: v })).toEqual({ update: { throttlePercent: v }, errors: [] })

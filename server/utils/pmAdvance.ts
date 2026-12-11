@@ -293,7 +293,8 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: strin
   if (worker && (!live || replaceMain || replaceFallback)) {
     const throttle = await throttleFor(deps, p, { ...task, machine: worker.machine })
     if (throttle) {
-      await holdStart(store, task, 'engine', throttle.hold, { fromWorking: true, startWait: { kind: 'reviewer', out } })
+      // Only a hand-over's `out` is kept: a new review's account reading is taken again at its start, in its account's queue.
+      await holdStart(store, task, 'engine', throttle.hold, { fromWorking: true, startWait: { kind: 'reviewer', ...(handover && out ? { out } : {}) } })
       return
     }
   }

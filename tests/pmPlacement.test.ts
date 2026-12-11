@@ -139,7 +139,7 @@ describe('placing a task', () => {
     const throttled = on([hotSmall])
     expect(throttled).toMatchObject({ hold: expect.stringContaining('Waits for room (throttle)'), waitFor: a.key })
     if ('hold' in throttled) {
-      expect(isRoomHold(throttled.hold)).toBe(true)
+      expect(isRoomHold(throttled.hold)).toBe(false)
       expect(roomShort(throttled.hold)).toBeUndefined()
     }
   })

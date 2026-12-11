@@ -86,6 +86,9 @@ describe('the release rules', () => {
     expect(roomWanted([{ state: 'todo', held: roomHold }], 'm1')).toBe(true)
     expect(roomWanted([{ state: 'todo', held: roomHold, machine: 'm2' }], 'm1')).toBe(false)
     expect(roomWanted([{ state: 'todo', held: 'paused by the pace' }, { state: 'working', held: roomHold }], 'm1')).toBe(false)
+    // A throttle hold releases no agent: the conversation grace still keeps them.
+    const throttled = 'Waits for room (throttle): m1: memory 93 % used (14.9 of 16.0 GB), cap 90 %'
+    expect(roomWanted([{ state: 'todo', held: throttled }], 'm1')).toBe(false)
   })
 
   it('work handed to the agent takes the task out of Your turn until it is in', () => {

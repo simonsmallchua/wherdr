@@ -271,7 +271,7 @@ its message under the field and keeps what you typed.
   your last message to one; they start again when it needs them. A workspace
   member's value is its own (see [Agents of a task that waits for you](#agents-of-a-task-that-waits-for-you)).
 - **Throttle task starts**: *Off* by default. Select a whole percentage (50–99 %;
-  90 % is the default threshold when enabled). wherdr skips a machine when its
+  the list marks 90 % as the default). wherdr skips a machine when its
   memory use or load per core is at or above that threshold, even if you press
   *Start*. It tries the other eligible machines by the project's placement
   strategy. If the throttle holds the start, the task stays in *To do*, shows

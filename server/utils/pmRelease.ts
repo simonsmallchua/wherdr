@@ -4,7 +4,7 @@
 // its worker starts again in the same worktree when the task needs it: a
 // send-back, a conflict, red CI, or the user opening its conversation
 // (wakeReleased). The rules are in shared/pm/release.ts.
-import { LABEL, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
+import { LABEL, mergeStartWait, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { PUSH_LEFT_SCRIPT, idleSince, releaseDue, restartedLine, roomWanted, waitsForUser, waitsInQueue, wasReleased } from '../../shared/pm/release'
 import { DEFAULT_RELEASE_IDLE_MIN, releaseIdleMs, releaseIdleText, releasedWhy } from '../../shared/pm/releaseIdle'
 import { roomShort } from '../../shared/pm/placement'
@@ -104,14 +104,17 @@ export async function reviveWorker(deps: PmLaunchDeps, id: string, why: string, 
   const worker = (await store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
   if (!worker) return
   stopped ??= releasedWhy(worker.idleLimit)
+  // A restart already queued behind the throttle keeps its request: this one adds to it.
+  const asked = { kind: 'revive' as const, why, ...(now ? { message: now } : {}), stopped, ...(resume ? { resume } : {}), ...(parked ? { parked } : {}) }
+  const queued = task.state === 'todo' && task.startWait?.kind === 'revive' ? mergeStartWait(task.startWait, asked) as typeof asked : asked
+  ;({ why, stopped, resume } = queued)
+  now = queued.message
   const weight = reviveWeight(weightOf(workflow, task).weight, task.step && plan[task.step.at], task.step?.shots)
   const placed = await placeFor(deps, task, { weight })
   if ('hold' in placed) {
     onHold?.(placed.hold)
     if (isThrottleHold(placed.hold) || (task.state === 'todo' && task.startWait?.kind === 'revive')) {
-      return holdStart(store, task, 'engine', placed.hold, {
-        fromWorking: true, startWait: { kind: 'revive', why, message: now, stopped, resume, parked },
-      })
+      return holdStart(store, task, 'engine', placed.hold, { fromWorking: true, startWait: queued })
     }
     if (!heldLogged.has(id)) await store.logTask(task, 'engine', `the worker starts again once there is room (${why}): ${placed.hold}`)
     return void heldLogged.add(id)
@@ -140,4 +143,13 @@ export async function wakeReleased(deps: PmLaunchDeps, id: string): Promise<Task
   if (t?.state === 'todo' && t.startWait?.kind === 'revive') return t
   if (t?.state !== 'working') throw new HerdrError('refused', hold ? `Not enough room to start it again now: ${roomShort(hold) ?? hold}` : `It could not start again: ${t?.waiting ?? 'try again later'}`)
   return t
+}
+
+// A start of a task whose released worker's restart is queued behind the
+// throttle is that restart, with the request queued for it (its message,
+// handover); undefined: the task has no such restart queued.
+export async function startQueuedRevive(deps: PmLaunchDeps, task: Task): Promise<Task | undefined> {
+  const w = task.state === 'todo' ? task.startWait : undefined
+  if (w?.kind !== 'revive') return
+  return await reviveWorker(deps, task.id, w.why, w.message, undefined, w.stopped, w.resume) ?? await deps.store.task(task.id) ?? task
 }

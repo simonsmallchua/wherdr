@@ -16,7 +16,7 @@ import { CAPACITY_SCRIPT } from '../shared/pm/capacity'
 import { github } from '../shared/pm/examples'
 import { initialState, onEvent, planSteps } from '../shared/pm/steps'
 import { pauseForRoom, stopTask, resumeTask } from '../server/utils/pmStop'
-import { reviveWorker } from '../server/utils/pmRelease'
+import { reviveWorker, wakeReleased } from '../server/utils/pmRelease'
 import { resumeInterrupted } from '../server/utils/pmRecovery'
 import { resumeParked } from '../server/utils/pmPark'
 import { interrupted } from '../shared/pm/recovery'
@@ -204,6 +204,31 @@ it('keeps a released worker’s requested message through a throttle hold', asyn
   expect((await store().task(t.id))!.step?.at).toBe(original.step?.at)
   const instructions = calls.flatMap(([m, p]) => m === 'machine.exec' && typeof p.input === 'string' ? [Buffer.from(p.input, 'base64').toString()] : [])
   expect(instructions.at(-1)).toContain('Fix the red tests, then report')
+})
+
+it.each(['the engine', 'a start'] as const)('a queued message survives the user opening the worker and a coordinator start, then %s delivers it', async (by) => {
+  const t = await setup()
+  const d = deps()
+  await startTask(d, t.id)
+  const run = (await store().runs()).at(-1)!
+  await store().saveRun({ ...run, state: 'ended', endedBy: 'released' })
+  await throttle(t)
+  expect(await reviveWorker(d, t.id, 'a message of the coordinator', 'fix X')).toMatchObject({ state: 'todo', held: throttleHold })
+  // The user opens the worker's conversation, and the coordinator starts the task: both queue behind the throttle.
+  expect(await wakeReleased(d, t.id)).toMatchObject({ state: 'todo', held: throttleHold })
+  const token = await issueToken(store(), t.project)
+  await noteTurn(store(), t.project, 'user')
+  const cli = () => runCommand(d, token, { argv: ['task', 'start', t.id] })
+  expect(await cli()).toMatchObject({ task: { state: 'todo', held: throttleHold }, held: expect.stringMatching(/^Queued behind the throttle: /) })
+  expect((await store().task(t.id))!.startWait).toMatchObject({ kind: 'revive', message: 'fix X', resume: expect.any(String) })
+  expect(launches()).toHaveLength(1)
+  readCapacity(meminfo)
+  if (by === 'the engine') expect(await startHeld(d)).toEqual([t.id])
+  else expect(await cli()).toMatchObject({ task: { state: 'working' } })
+  expect(launches()[1]!.cwd).toBe(launches()[0]!.cwd)
+  const instructions = calls.flatMap(([m, p]) => m === 'machine.exec' && typeof p.input === 'string' ? [Buffer.from(p.input, 'base64').toString()] : [])
+  expect(instructions.at(-1)).toContain('fix X')
+  expect((await store().task(t.id))!.startWait).toBeUndefined()
 })
 
 it('holds a wake start without consuming its limits or ignoring them on retry', async () => {
