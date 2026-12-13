@@ -11,6 +11,8 @@ import { runAlfredCommand } from '../server/utils/alfredCli'
 import { REMOTE_SCRIPT } from '../server/utils/pmVisibility'
 import { inTurn } from '../server/utils/terminalTurns'
 import { CREATE_SCRIPT, launched } from '../server/utils/pmLaunch'
+import { forgetMemory } from '../server/utils/pmMemory'
+import { wakeReleased } from '../server/utils/pmRelease'
 import { execFileSync } from 'node:child_process'
 import { trustKeys } from '../shared/pm/run'
 import { coordinatorStart, setupDone } from '../shared/pm/setup'
@@ -1547,6 +1549,75 @@ describe('wakes', () => {
       expect(await r.run()).toEqual(['CO'])
       expect(r.sent[0]!.text).toContain('CO-2 (New): added')
     })
+  })
+})
+
+describe('coordinator commands on a queued worker revive', () => {
+  const offlineHold = 'Waits for machine-b (offline)'
+
+  async function queuedWorker(online: boolean) {
+    await store.updateProject('CO', { machines: ['b'], clones: { b: '/src/co-b' }, throttlePercent: 90 })
+    const task = await store.addTask({ project: 'CO', title: 'Fix', type: 'feature' })
+    await store.saveRun({ id: 'r1', task: task.id, role: 'worker', program: 'claude', model: 'opus', machine: 'b', worktree: '/w', branch: 'b1', instructions: '', terminal: 'b/t3', attempt: 1, state: 'ended', endedBy: 'released', startedAt: 1 })
+    await store.saveTask({
+      ...task, machine: 'b', run: 'r1', step: state(1),
+      held: 'Waits for room (throttle): machine-b: memory 93 % used (30.0 of 32.0 GB), cap 90 %',
+      startWait: { kind: 'revive', why: 'a message of the coordinator', message: 'From the project coordinator: fix it', stopped: 'released to free memory' },
+    })
+    forgetMemory('b')
+    const d = {
+      ...deps(),
+      machines: () => [{ key: '', label: 'host', local: true }, { key: 'b', label: 'machine-b', status: online ? 'online' : 'offline' }],
+      call: async (method: string) => method === 'machine.list'
+        ? { machines: [{ name: 'machine-b', state: online ? 'connected' : 'disconnected' }] }
+        : { code: 0, stdout: Buffer.from('cores: 8\nMemTotal: 33554432 kB\nMemAvailable: 25165824 kB\nSwapTotal: 1048576 kB\nSwapFree: 0 kB').toString('base64') },
+    } as unknown as Parameters<typeof runCommand>[0]
+    return { task, d, run: (argv: string[]) => runCommand(d, token, { argv }) }
+  }
+
+  it.each([
+    { condition: 'offline', online: false, held: offlineHold },
+    { condition: 'short of room', online: true, held: expect.stringMatching(/^Waits for room .* — machine-b: swap 100 % used$/) },
+  ])('tell reports the current hold when the previously throttled machine is $condition', async ({ online, held }) => {
+    const { task, run } = await queuedWorker(online)
+    await noteTurn(store, 'CO', 'user', 'Tell the worker to check the tests')
+    expect(await run(['tell', task.id, 'check the tests'])).toMatchObject({ held, task: { state: 'todo', held } })
+  })
+
+  it('keeps a concurrent conversation open request when a queued tell saves its spec note', async () => {
+    const { task, d, run } = await queuedWorker(false)
+    await noteTurn(store, 'CO', 'user', 'Include the regression test in the spec')
+    const updateTask = store.updateTask
+    vi.spyOn(store, 'updateTask').mockImplementationOnce(async (...args) => {
+      const saved = await updateTask(...args)
+      // The user opens the worker after the tell queues its message, before it saves its note.
+      await wakeReleased(d, task.id)
+      return saved
+    })
+    await run(['tell', task.id, 'Include the regression test', '--spec'])
+    expect(await store.task(task.id)).toMatchObject({
+      state: 'todo',
+      startWait: {
+        kind: 'revive', resume: expect.stringMatching(/^Restarted:/),
+        message: expect.stringContaining('Include the regression test'),
+      },
+      specNotes: [{ by: 'coordinator CO', text: 'Include the regression test' }],
+      log: expect.arrayContaining([
+        expect.objectContaining({ text: 'queued for the worker: Include the regression test' }),
+        expect.objectContaining({ text: 'spec change: Include the regression test' }),
+      ]),
+    })
+  })
+
+  it('a wake can retry a queued revive with autopilot off, but cannot move it or start new work', async () => {
+    const { task, run } = await queuedWorker(false)
+    await noteTurn(store, 'CO', 'wake')
+    await refused(run(['task', 'start', task.id, '--on', 'host']), 'This task already started on another machine')
+    expect(await run(['task', 'start', task.id])).toMatchObject({
+      held: offlineHold, task: { state: 'todo', held: offlineHold, startWait: { kind: 'revive', message: 'From the project coordinator: fix it' } },
+    })
+    const fresh = await store.addTask({ project: 'CO', title: 'New work', type: 'feature' })
+    await refused(run(['task', 'start', fresh.id]), 'or in a wake with the autopilot on')
   })
 })
 

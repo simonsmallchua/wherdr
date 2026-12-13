@@ -13,17 +13,19 @@ it('a start queued again keeps a queued restart or review, adding a second messa
   // The user opens the conversation: no message, a first line to resume with.
   expect(mergeStartWait(revive, { kind: 'revive', why: 'the user opened its conversation', stopped: 'released', resume: 'back' }))
     .toEqual({ kind: 'revive', why: 'a message of the coordinator; the user opened its conversation', message: 'fix X', stopped: 'released', resume: 'back' })
-  const twice = mergeStartWait(revive, { ...revive, message: 'and Y' })
-  expect(twice).toMatchObject({ message: 'fix X\n\nand Y', why: revive.why })
-  // The engine's retry passes the stored request again: nothing repeated.
-  expect(mergeStartWait(twice, twice as typeof revive)).toEqual(twice)
+  const twice = mergeStartWait(revive, { ...revive, message: 'and Y\n\nthen report' })
+  expect(twice).toMatchObject({ message: 'fix X\n\nand Y\n\nthen report', why: revive.why })
+  // A new request may be a substring of another; a retry has no new request.
+  expect(mergeStartWait(twice, { ...revive, message: 'and Y' })).toMatchObject({ message: 'fix X\n\nand Y\n\nthen report\n\nand Y' })
+  expect(mergeStartWait(twice, undefined)).toBe(twice)
   // A plain or automatic start never downgrades a queued restart or review.
   for (const next of [undefined, { kind: 'manual' as const }, { kind: 'busy' as const }]) {
     expect(mergeStartWait(revive, next)).toBe(revive)
     expect(mergeStartWait({ kind: 'reviewer', out: 'limit' }, next)).toEqual({ kind: 'reviewer', out: 'limit' })
   }
   expect(mergeStartWait({ kind: 'reviewer', out: 'limit' }, { kind: 'reviewer' })).toEqual({ kind: 'reviewer', out: 'limit' })
-  expect(mergeStartWait({ ...revive, parked: true }, revive)).not.toHaveProperty('parked')
+  expect(mergeStartWait({ ...revive, parked: true }, revive)).toMatchObject({ parked: true })
+  expect(mergeStartWait(revive, { ...revive, parked: true })).toMatchObject({ parked: true })
   expect(mergeStartWait({ kind: 'manual' }, { kind: 'busy' })).toEqual({ kind: 'busy' })
 })
 

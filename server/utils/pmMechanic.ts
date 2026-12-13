@@ -32,7 +32,7 @@ import { loginExpired, resumeInterrupted, wakeIncidents } from './pmRecovery'
 import { advanceTick } from './pmAdvance'
 import { forgetMemory } from './pmMemory'
 import { samplePeaks } from './pmPeaks'
-import { releaseIdle, reviveWorker } from './pmRelease'
+import { releaseIdle, reviveWorker, startQueuedRevive } from './pmRelease'
 import { resumeParked } from './pmPark'
 import { watchAgents } from './pmWatchdog'
 import { startFileWaits, syncFiles } from './pmFiles'
@@ -180,7 +180,7 @@ export async function startChained(deps: PmLaunchDeps, now = Date.now()) {
 // their own passes. Each remaining start holds to its original limits.
 const heldStart = (t: Task) => t.state === 'todo' && !!t.held && !t.step?.done && !t.sameFiles && (!t.after || !!t.step?.started || t.startWait?.kind === 'manual')
   && !t.recovery?.waits && t.startWait?.kind !== 'busy' && t.startWait?.kind !== 'reviewer'
-  && !(t.startWait?.kind === 'revive' && t.startWait.parked)
+  && !(t.startWait?.kind === 'revive' && (t.parked || t.startWait.parked))
 
 export async function startHeld(deps: PmLaunchDeps, now = Date.now()) {
   const { store } = deps
@@ -193,8 +193,7 @@ export async function startHeld(deps: PmLaunchDeps, now = Date.now()) {
     if (t.startWait?.kind === 'revive') {
       const on = t.machine ?? p.machine
       if (machines.has(on)) return
-      const { why, message, stopped, resume } = t.startWait
-      const revived = await reviveWorker(deps, t.id, why, message, undefined, stopped, resume)
+      const revived = await startQueuedRevive(deps, t)
       if (revived?.state === 'working') { machines.add(on); started.push(t.id) }
       return
     }

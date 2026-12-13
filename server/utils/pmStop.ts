@@ -11,6 +11,8 @@ import { killTerminal } from './pmProcs'
 import { roomParked, roomPauseRefusal, roomResumeText } from '../../shared/pm/park'
 import { currentStep } from '../../shared/pm/steps'
 import { holdStart, throttleFor } from './pmPlace'
+import { startQueuedRevive } from './pmRelease'
+import { clearRoomWait } from './pmPark'
 
 export async function load(deps: PmLaunchDeps, id: unknown) {
   const { task, p, t } = await deps.store.taskWorkflow(id)
@@ -99,6 +101,10 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
     const next = r.state.done ? 'done' : `on to ${plan[r.state.at]!.id}`
     return store.logTask({ ...going, state: 'working', step: r.state }, logBy, `${plan[s.at]!.id}: taken as it is, ${next}`)
   }
+  if (room) {
+    const queued = await startQueuedRevive(deps, task, true)
+    if (queued) return queued
+  }
   if (!placed && project) {
     const throttle = await throttleFor(deps, project, task)
     if (throttle) {
@@ -113,7 +119,10 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
   // Paused, not stopped: still working, its worker started again (the same conversation when it can).
   if (paused) await store.saveTask(going)
   let started = await startTask(deps, task.id, { handover, by: logBy, ...(paused ? { revive: true as const, ...(worker?.session ? { resume: { session: worker.session, text: roomResumeText(room!) } } : {}) } : {}) })
-  if (paused && started.state !== 'working') started = await store.saveTask({ ...started, parked: room })
+  if (paused) {
+    if (started.state !== 'working') started = await store.saveTask({ ...started, parked: room })
+    else clearRoomWait(task.id, room!.on)
+  }
   // It could not start: now a failure of its own, no longer the stop.
   if (started.stopped) started = await store.saveTask({ ...started, stopped: undefined })
   return store.logTask(started, logBy, started.state === 'working' ? `${plan[s.at]?.id ?? 'step'}: continued` : `could not continue: ${started.waiting ?? ''}`)

@@ -113,16 +113,15 @@ export type StartWait =
   | { kind: 'revive', why: string, message?: string, stopped: string, resume?: string, parked?: true }
   | { kind: 'reviewer', out?: string }
 
-// A start queued again keeps the request already queued: a worker's restart
-// (revive) or a review (reviewer) is never downgraded to a plain start, and a
-// second restart request adds its message to the first, so no sender's queued
-// instruction is lost. The same message again (the engine's retry) is not repeated.
+// A queued restart or review is never downgraded to a plain start.
+// Only a new request supplies a message; a retry uses the saved request.
 export function mergeStartWait(was: StartWait | undefined, next: StartWait | undefined): StartWait | undefined {
   if (was?.kind === 'revive' && next?.kind === 'revive') {
-    const join = (a: string | undefined, b: string | undefined, sep: string) => !a ? b : !b || a.includes(b) ? a : `${a}${sep}${b}`
-    const message = join(was.message, next.message, '\n\n'), resume = was.resume ?? next.resume
-    return { kind: 'revive', why: join(was.why, next.why, '; ')!, stopped: next.stopped ?? was.stopped,
-      ...(message ? { message } : {}), ...(resume ? { resume } : {}), ...(was.parked && next.parked ? { parked: true as const } : {}) }
+    const message = was.message && next.message ? `${was.message}\n\n${next.message}` : was.message ?? next.message
+    const resume = (next.parked ? next.resume : undefined) ?? was.resume ?? next.resume
+    const why = was.why === next.why || `; ${was.why}; `.includes(`; ${next.why}; `) ? was.why : `${was.why}; ${next.why}`
+    return { kind: 'revive', why, stopped: was.parked && !next.parked ? was.stopped : next.stopped,
+      ...(message ? { message } : {}), ...(resume ? { resume } : {}), ...(was.parked || next.parked ? { parked: true as const } : {}) }
   }
   if (was?.kind === 'reviewer' && next?.kind === 'reviewer') {
     const out = next.out ?? was.out

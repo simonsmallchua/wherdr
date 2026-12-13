@@ -40,7 +40,8 @@ export async function paceOf(store: PmStore, p: Project, task?: Pick<Task, 'type
 
 const anywayLogged = new Set<string>()
 // Machines where a task paused for room waits to go on (pmPark.ts resumeParked): a new task starts elsewhere or waits.
-export const roomWaits = new Map<string, string>()
+export interface RoomWait { task: string, text: string }
+export const roomWaits = new Map<string, RoomWait[]>()
 type PlaceOptions = { asked?: string, waits?: Record<string, string>, weight?: Weight }
 
 // The live inventory can be newer than the UI's (e.g. a machine just disconnected).
@@ -74,7 +75,7 @@ async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, 
   const candidates = await Promise.all((pinned === undefined ? allowedMachines(p) : [pinned]).map(async (key): Promise<Candidate> => {
     const { label, online } = machineState(machines, key)
     const paused = fresh && isPaused(p, key)
-    const wait = paused ? PAUSED : waits[key] ?? (fresh ? roomWaits.get(key) : undefined)
+    const wait = paused ? PAUSED : waits[key] ?? (fresh ? roomWaits.get(key)?.[0]?.text : undefined)
     // The readiness exemption belongs to the original clone, not the Home preference.
     let notReady = '', unchecked = false
     if (online && fresh && !wait && key !== p.machine) {
@@ -149,7 +150,8 @@ export async function holdStart(store: PmStore, task: Task, by: string, hold: st
       || t.step?.at !== task.step?.at || t.step?.since !== task.step?.since || t.step?.done !== task.step?.done || t.stopped?.at !== task.stopped?.at) return null
     // An automatic dispatch planned before the user's queued start must not replace it.
     if (requested?.kind === 'busy' && t.held && t.startWait?.kind !== 'busy') return null
-    const startWait = wake && retry === undefined && t.startWait?.kind === 'manual' ? t.startWait : mergeStartWait(t.startWait, requested)
+    let startWait = wake && retry === undefined && t.startWait?.kind === 'manual' ? t.startWait : mergeStartWait(t.startWait, requested)
+    if (t.parked && startWait?.kind === 'revive' && !startWait.parked) startWait = { ...startWait, parked: true }
     const startOn = asked ?? t.startOn, machineWait = retry ?? t.machineWait, autopilot = wake ? true as const : t.autopilot
     const sameFiles = startWait?.kind === 'manual' && startWait.anyway ? undefined : t.sameFiles
     if (t.state === 'todo' && t.held === hold && t.startOn === startOn && t.machineWait === machineWait && t.autopilot === autopilot
@@ -167,7 +169,7 @@ async function machineViews(deps: PmLaunchDeps, p: Project, now: number, machine
   return Promise.all(allowedMachines(p).map(async (key) => {
     const { label, online } = machineState(machines, key)
     const ready = key === p.machine ? '' : lastReadiness(p.key, key)
-    const paused = isPaused(p, key), wait = waits[key] ?? roomWaits.get(key) ?? (ready ? `not ready (${ready})` : undefined)
+    const paused = isPaused(p, key), wait = waits[key] ?? roomWaits.get(key)?.[0]?.text ?? (ready ? `not ready (${ready})` : undefined)
     const [capacity, running] = online ? await Promise.all([machineCapacity(deps, key), atWork(deps.store, key).catch(() => null)]) : [null, undefined] as const
     const blocked = wait ?? (running === null ? 'could not read agents at work' : undefined)
     return {

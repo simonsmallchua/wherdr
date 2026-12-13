@@ -16,9 +16,9 @@ import { CAPACITY_SCRIPT } from '../shared/pm/capacity'
 import { github } from '../shared/pm/examples'
 import { initialState, onEvent, planSteps } from '../shared/pm/steps'
 import { pauseForRoom, stopTask, resumeTask } from '../server/utils/pmStop'
-import { reviveWorker, wakeReleased } from '../server/utils/pmRelease'
+import { reviveWorker, startQueuedRevive, wakeReleased } from '../server/utils/pmRelease'
 import { resumeInterrupted } from '../server/utils/pmRecovery'
-import { resumeParked } from '../server/utils/pmPark'
+import { blockedOn, resumeParked } from '../server/utils/pmPark'
 import { interrupted } from '../shared/pm/recovery'
 import { DEFAULT_AUTOPILOT } from '../shared/pm/autopilot'
 import { boardLanes, cardOf, cardStatus, toHandle } from '../shared/pm/board'
@@ -206,29 +206,78 @@ it('keeps a released worker’s requested message through a throttle hold', asyn
   expect(instructions.at(-1)).toContain('Fix the red tests, then report')
 })
 
-it.each(['the engine', 'a start'] as const)('a queued message survives the user opening the worker and a coordinator start, then %s delivers it', async (by) => {
+it.each([
+  ['tell first', 'the engine'], ['wake first', 'the engine'],
+  ['tell first', 'a coordinator start'], ['wake first', 'a coordinator start'],
+] as const)('%s: a queued message is delivered to the original Claude session by %s', async (order, by) => {
   const t = await setup()
   const d = deps()
   await startTask(d, t.id)
   const run = (await store().runs()).at(-1)!
-  await store().saveRun({ ...run, state: 'ended', endedBy: 'released' })
+  expect(run).toMatchObject({ program: 'claude', session: expect.any(String) })
+  await store().saveRun({ ...run, state: 'ended', endedBy: 'released', endedAt: 1 })
   await throttle(t)
-  expect(await reviveWorker(d, t.id, 'a message of the coordinator', 'fix X')).toMatchObject({ state: 'todo', held: throttleHold })
-  // The user opens the worker's conversation, and the coordinator starts the task: both queue behind the throttle.
-  expect(await wakeReleased(d, t.id)).toMatchObject({ state: 'todo', held: throttleHold })
   const token = await issueToken(store(), t.project)
   await noteTurn(store(), t.project, 'user')
   const cli = () => runCommand(d, token, { argv: ['task', 'start', t.id] })
+  const tell = () => runCommand(d, token, { argv: ['tell', t.id, 'Fix the red tests'] })
+  if (order === 'wake first') expect(await wakeReleased(d, t.id)).toMatchObject({ state: 'todo', held: throttleHold })
+  expect(await tell()).toMatchObject({ task: { state: 'todo', held: throttleHold } })
+  if (order === 'tell first') expect(await wakeReleased(d, t.id)).toMatchObject({ state: 'todo', held: throttleHold })
   expect(await cli()).toMatchObject({ task: { state: 'todo', held: throttleHold }, held: expect.stringMatching(/^Queued behind the throttle: /) })
-  expect((await store().task(t.id))!.startWait).toMatchObject({ kind: 'revive', message: 'fix X', resume: expect.any(String) })
   expect(launches()).toHaveLength(1)
   readCapacity(meminfo)
   if (by === 'the engine') expect(await startHeld(d)).toEqual([t.id])
   else expect(await cli()).toMatchObject({ task: { state: 'working' } })
+  expect(launches()).toHaveLength(2)
   expect(launches()[1]!.cwd).toBe(launches()[0]!.cwd)
-  const instructions = calls.flatMap(([m, p]) => m === 'machine.exec' && typeof p.input === 'string' ? [Buffer.from(p.input, 'base64').toString()] : [])
-  expect(instructions.at(-1)).toContain('fix X')
-  expect((await store().task(t.id))!.startWait).toBeUndefined()
+  const line = String(launches()[1]!.line)
+  expect(line).toContain(`'--resume' '${run.session}'`)
+  expect(line).toContain('Restarted: it was released to free memory')
+  expect(line).toContain('From the project coordinator: Fix the red tests')
+  expect(line).not.toContain('Wait for the user')
+})
+
+it.each(['engine retry', 'a new tell'] as const)('%s delivers each queued message once, including one inside another', async (by) => {
+  const t = await setup(), d = deps(), s = store()
+  await startTask(d, t.id)
+  const run = (await s.runs()).at(-1)!
+  await s.saveRun({ ...run, state: 'ended', endedBy: 'released', endedAt: 1 })
+  await throttle(t)
+  await wakeReleased(d, t.id)
+  const token = await issueToken(s, t.project)
+  await noteTurn(s, t.project, 'user')
+  const tell = (text: string) => runCommand(d, token, { argv: ['tell', t.id, text] })
+  expect(await tell('Fix the red tests and send a report')).toMatchObject({ task: { state: 'todo', held: throttleHold } })
+  expect(await tell('Fix the red tests')).toMatchObject({ task: { state: 'todo', held: throttleHold } })
+  expect(await tell('Check the fixtures\n\nThen report')).toMatchObject({ task: { state: 'todo', held: throttleHold } })
+  expect(await startHeld(d)).toEqual([])
+  expect(await startHeld(d)).toEqual([])
+  expect(launches()).toHaveLength(1)
+  readCapacity(meminfo)
+  if (by === 'engine retry') expect(await startHeld(d)).toEqual([t.id])
+  else expect(await tell('Include the relevant log')).toMatchObject({ task: { state: 'working' } })
+  expect(launches()).toHaveLength(2)
+  const line = String(launches()[1]!.line)
+  expect(line).toContain(`'--resume' '${run.session}'`)
+  expect(line).toContain('From the project coordinator: Fix the red tests and send a report\n\nFrom the project coordinator: Fix the red tests\n\nFrom the project coordinator: Check the fixtures\n\nThen report')
+  expect(line.match(/From the project coordinator: /g)).toHaveLength(by === 'engine retry' ? 3 : 4)
+  if (by === 'a new tell') expect(line).toContain('Then report\n\nFrom the project coordinator: Include the relevant log')
+  expect((await s.task(t.id))?.log?.map(x => x.text)).toContain('started the worker again in its worktree: the user opened its conversation; a message of the coordinator')
+})
+
+it('a queued conversation wake without work resumes Claude and tells it to wait for the user', async () => {
+  const t = await setup(), d = deps(), s = store()
+  await startTask(d, t.id)
+  const run = (await s.runs()).at(-1)!
+  await s.saveRun({ ...run, state: 'ended', endedBy: 'released', endedAt: 1 })
+  await throttle(t)
+  expect(await wakeReleased(d, t.id)).toMatchObject({ state: 'todo', held: throttleHold })
+  readCapacity(meminfo)
+  expect(await startHeld(d)).toEqual([t.id])
+  expect(launches()).toHaveLength(2)
+  expect(launches()[1]!.line).toContain(`'--resume' '${run.session}'`)
+  expect(launches()[1]!.line).toContain(String.raw`Wait for the user'\''s next message.'`)
 })
 
 it('holds a wake start without consuming its limits or ignoring them on retry', async () => {
@@ -317,6 +366,106 @@ it.each(['incident', 'room pause'] as const)('keeps %s retry queued and resumes 
   expect(launches()).toHaveLength(2)
   expect(launches()[1]!.line).toContain(`'--resume' '${worker.session}'`)
   if (kind === 'room pause') await resumeParked(d) // clear the room reservation for the next test
+})
+
+it.each(['task start', 'Resume now'] as const)('%s clears a room pause and its reservation after delivering the queued request', async (by) => {
+  const t = await setup(), d = deps(), s = store()
+  const fresh = await s.addTask({ project: t.project, type: 'simple', title: 'Next' })
+  await startTask(d, t.id)
+  const run = (await s.runs())[0]!
+  await pauseForRoom(d, t.id, 'make room for another task', 'coordinator CO')
+  await throttle(t)
+  await resumeParked(d)
+  const token = await issueToken(s, t.project)
+  await noteTurn(s, t.project, 'user')
+  const start = () => by === 'task start' ? runCommand(d, token, { argv: ['task', 'start', t.id] })
+    : resumeTask(d, t.id, 'continue', { who: 'user' }, 'user').then(task => ({ task }))
+  expect(await runCommand(d, token, { argv: ['tell', t.id, 'Check the fixtures'] })).toMatchObject({ task: { state: 'todo', held: throttleHold } })
+  expect(await start()).toMatchObject({ task: { state: 'todo', held: throttleHold, parked: { room: 'host' } } })
+  expect(launches()).toHaveLength(1)
+
+  // Resume now can override ordinary room, but neither explicit path can override the throttle.
+  readCapacity(by === 'Resume now' ? meminfo.replace('25165824', '4194304') : meminfo)
+  const reserved = { hold: expect.stringContaining(`${t.id}, paused for room there, starts first`) }
+  expect(await placeFor(d, fresh)).toMatchObject(reserved)
+  expect(await start()).toMatchObject({ task: { state: 'working' } })
+  expect(launches()).toHaveLength(2)
+  expect(launches()[1]!.line).toContain(`'--resume' '${run.session}'`)
+  expect(launches()[1]!.line).toContain('From the project coordinator: Check the fixtures')
+  expect((await s.task(t.id))!.parked).toBeUndefined()
+  expect(await placeFor(d, fresh)).not.toMatchObject(reserved)
+})
+
+it.each(['current', 'round-2'] as const)('the room scheduler owns a %s queued revive before a fresh task can start', async (savedBy) => {
+  const t = await setup(), d = deps(), s = store()
+  const fresh = await s.addTask({ project: t.project, type: 'simple', title: 'Next' })
+  await startTask(d, t.id)
+  const run = (await s.runs())[0]!
+  await pauseForRoom(d, t.id, 'make room for another task', 'coordinator CO')
+  await throttle(t)
+  await resumeParked(d)
+  await reviveWorker(d, t.id, 'a requested fix', 'Fix the red tests')
+  if (savedBy === 'round-2') {
+    const queued = (await s.task(t.id))!
+    if (queued.startWait?.kind !== 'revive') throw new Error('expected a queued revive')
+    await s.saveTask({ ...queued, startWait: { ...queued.startWait, parked: undefined } })
+  }
+  readCapacity(meminfo)
+  expect(await startHeld(d)).toEqual([])
+  expect(await placeFor(d, fresh)).toMatchObject({ hold: expect.stringContaining(`${t.id}, paused for room there, starts first`) })
+  expect(launches()).toHaveLength(1)
+  await resumeParked(d)
+  expect(launches()).toHaveLength(2)
+  expect(launches()[1]!.line).toContain(`'--resume' '${run.session}'`)
+  expect(launches()[1]!.line).toContain('Fix the red tests')
+  expect((await s.task(t.id))!.parked).toBeUndefined()
+  expect(await placeFor(d, fresh)).toMatchObject({ machine: '' })
+})
+
+it('starting the head room pause keeps the next paused task ahead of fresh work', async () => {
+  const head = await setup(), d = deps(), s = store()
+  const next = await s.addTask({ project: head.project, type: 'simple', title: 'Next paused' })
+  const fresh = await s.addTask({ project: head.project, type: 'simple', title: 'Fresh' })
+  for (const t of [head, next]) {
+    await startTask(d, t.id)
+    await pauseForRoom(d, t.id, 'make room', 'coordinator CO')
+  }
+  await throttle(head)
+  await resumeParked(d)
+  readCapacity(meminfo)
+  expect(await placeFor(d, fresh)).toMatchObject({ hold: expect.stringContaining(`${head.id}, paused for room there, starts first`) })
+  expect(await startQueuedRevive(d, (await s.task(head.id))!)).toMatchObject({ state: 'working' })
+  expect(await placeFor(d, fresh)).toMatchObject({ hold: expect.stringContaining(`${next.id}, paused for room there, starts first`) })
+  await resumeParked(d)
+  expect(launches().slice(2).map(p => p.labels)).toEqual([
+    expect.objectContaining({ 'wherdr.task': head.id }), expect.objectContaining({ 'wherdr.task': next.id }),
+  ])
+  expect(await placeFor(d, fresh)).toMatchObject({ machine: '' })
+})
+
+it('a queued revive does not bypass dependency parking, then delivers its message when the dependency is done', async () => {
+  const t = await setup(), d = deps(), s = store()
+  const other = await s.addTask({ project: t.project, type: 'simple', title: 'API' })
+  await startTask(d, t.id)
+  const run = (await s.runs())[0]!
+  await blockedOn(d, run, `blocked:on ${other.id}: the new field`, 1)
+  await throttle(t)
+  expect(await wakeReleased(d, t.id)).toMatchObject({ state: 'todo', parked: { on: other.id } })
+  expect(await reviveWorker(d, t.id, 'a requested fix', 'Fix the red tests')).toMatchObject({ state: 'todo' })
+  readCapacity(meminfo)
+  expect(await startQueuedRevive(d, (await s.task(t.id))!)).toMatchObject({ state: 'todo', parked: { on: other.id } })
+  expect(await startHeld(d)).toEqual([])
+  await resumeParked(d)
+  expect(launches()).toHaveLength(1)
+
+  await s.saveTask({ ...other, state: 'working', step: { ...initialState(), started: true, done: true } })
+  await resumeParked(d)
+  expect(launches()).toHaveLength(2)
+  const line = String(launches()[1]!.line)
+  expect(line).toContain(`'--resume' '${run.session}'`)
+  expect(line).toContain(`${other.id} (API) is done`)
+  expect(line).toContain('Fix the red tests')
+  expect((await s.task(t.id))!.parked).toBeUndefined()
 })
 
 it('starts a task of a two-machine project on either; a started task goes back to its own', async () => {

@@ -4,10 +4,11 @@
 // its worker starts again in the same worktree when the task needs it: a
 // send-back, a conflict, red CI, or the user opening its conversation
 // (wakeReleased). The rules are in shared/pm/release.ts.
-import { LABEL, mergeStartWait, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
+import { LABEL, mergeStartWait, type LabelledTerminal, type Run, type StartWait, type Task } from '../../shared/pm/run'
 import { PUSH_LEFT_SCRIPT, idleSince, releaseDue, restartedLine, roomWanted, waitsForUser, waitsInQueue, wasReleased } from '../../shared/pm/release'
 import { DEFAULT_RELEASE_IDLE_MIN, releaseIdleMs, releaseIdleText, releasedWhy } from '../../shared/pm/releaseIdle'
-import { roomShort } from '../../shared/pm/placement'
+import { isRoomHold, roomShort } from '../../shared/pm/placement'
+import { roomResumeText, type Parked } from '../../shared/pm/park'
 import { isThrottleHold } from '../../shared/pm/throttle'
 import { HerdrError } from './herdr'
 import { talkOf } from './pmTalk'
@@ -18,6 +19,7 @@ import { actionShell } from './pmActions'
 import { endAgents, load } from './pmStop'
 import { forgetMemory } from './pmMemory'
 import { holdStart, placeFor } from './pmPlace'
+import { clearRoomWait } from './pmPark'
 import { reviveWeight, weightOf } from '../../shared/pm/weight'
 
 type StatusTerminal = LabelledTerminal & { status?: string | { state?: string } | null }
@@ -93,42 +95,73 @@ export async function releaseIdle(deps: PmLaunchDeps, now = Date.now()) {
 }
 
 const heldLogged = new Set<string>()
-// The released worker again, in its worktree, with a handover note; `now`:
-// what it is to do first (red CI, a conflict), when the step itself does not
-// say it. Ordinary room: tried again by the caller (undefined, onHold gets why).
-// Throttle: persist the request until the engine can start it; parked restarts
-// keep their own scheduler. resume: a Claude session's first message.
-export async function reviveWorker(deps: PmLaunchDeps, id: string, why: string, now?: string, onHold?: (hold: string) => void, stopped?: string, resume?: string, parked?: true): Promise<Task | undefined> {
+const queuedRevive = (t: Task) => t.state === 'todo' && t.startWait?.kind === 'revive' ? t.startWait : undefined
+type ReviveRequest = Omit<Extract<StartWait, { kind: 'revive' }>, 'kind' | 'stopped' | 'parked'> & { stopped?: string, parked?: Parked }
+
+// The released worker again, in its worktree, with a handover note. Ordinary
+// room: retried by the caller; throttle: the engine keeps the request queued.
+// A parked restart keeps its scheduler. resume: a Claude session's first message.
+export function reviveWorker(deps: PmLaunchDeps, id: string, why: string, message?: string, onHold?: (hold: string) => void, stopped?: string, resume?: string) {
+  return revive(deps, id, { why, message, stopped, resume }, onHold)
+}
+
+// The park scheduler supplies the pause it decided to end, and (for a
+// dependency) what became available. This is context, not another queued message.
+export function reviveParkedWorker(deps: PmLaunchDeps, task: Task, why: string, stopped: string, resume?: string) {
+  return revive(deps, task.id, { why, stopped, resume, parked: task.parked })
+}
+
+async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHold?: (hold: string) => void, forceRoom = false): Promise<Task | undefined> {
   const { store } = deps
   const { task, plan, workflow } = await load(deps, id)
+  const queued = queuedRevive(task)
+  if (!ask && !queued) return
+  const parked = task.parked
+  if (ask?.parked && (parked?.at !== ask.parked.at || parked.on !== ask.parked.on || task.stopped || task.step?.done)) return task
   const worker = (await store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
   if (!worker) return
-  stopped ??= releasedWhy(worker.idleLimit)
-  // A restart already queued behind the throttle keeps its request: this one adds to it.
-  const asked = { kind: 'revive' as const, why, ...(now ? { message: now } : {}), stopped, ...(resume ? { resume } : {}), ...(parked ? { parked } : {}) }
-  const queued = task.state === 'todo' && task.startWait?.kind === 'revive' ? mergeStartWait(task.startWait, asked) as typeof asked : asked
-  ;({ why, stopped, resume } = queued)
-  now = queued.message
+  const request = ask && { kind: 'revive' as const, why: ask.why, stopped: ask.stopped ?? releasedWhy(worker.idleLimit),
+    ...(ask.message ? { message: ask.message } : {}), ...(ask.resume ? { resume: ask.resume } : {}), ...(ask.parked ? { parked: true as const } : {}) }
+  // Only the dependency scheduler knows when the wait is over.
+  if (parked && !parked.room && !ask?.parked) {
+    const hold = `Waits for ${parked.on}: ${parked.need}`
+    onHold?.(hold)
+    return holdStart(store, task, 'engine', hold, { fromWorking: true, startWait: request })
+  }
   const weight = reviveWeight(weightOf(workflow, task).weight, task.step && plan[task.step.at], task.step?.shots)
   const placed = await placeFor(deps, task, { weight })
-  if ('hold' in placed) {
+  if ('hold' in placed && !(forceRoom && parked?.room && isRoomHold(placed.hold))) {
     onHold?.(placed.hold)
-    if (isThrottleHold(placed.hold) || (task.state === 'todo' && task.startWait?.kind === 'revive')) {
-      return holdStart(store, task, 'engine', placed.hold, { fromWorking: true, startWait: queued })
+    if (isThrottleHold(placed.hold) || queued) {
+      // holdStart merges the raw request into the current task in its write.
+      return holdStart(store, task, 'engine', placed.hold, { fromWorking: true, startWait: request })
     }
-    if (!heldLogged.has(id)) await store.logTask(task, 'engine', `the worker starts again once there is room (${why}): ${placed.hold}`)
+    if (!heldLogged.has(id)) await store.logTask(task, 'engine', `the worker starts again once there is room (${ask!.why}): ${placed.hold}`)
     return void heldLogged.add(id)
   }
+  const current = await store.task(id)
+  if (!current || current.run !== task.run || current.stopped?.at !== task.stopped?.at || current.parked?.at !== parked?.at || current.parked?.on !== parked?.on) return
+  const saved = queuedRevive(current)
+  const next = mergeStartWait(saved, request)
+  if (next?.kind !== 'revive') return
+  const { why, message, stopped } = next
+  const resume = parked?.room ? roomResumeText(parked) : next.resume
   heldLogged.delete(id)
   forgetMemory(worker.machine)
-  const handover = handoverText({ ...task, stopped: { by: 'the engine', why: stopped, at: Date.now() } }, plan, worker.branch)
-    + (now ? `\nWhat to do now:\n\n${now}\n` : '')
-  const started = await startTask(deps, id, { handover, revive: true, ...(resume && worker.session ? { resume: { session: worker.session, text: resume } } : {}) })
+  const work = message ? `\n\nWhat to do now:\n\n${message}` : ''
+  const parkNote = parked && resume && message !== resume ? `\n\n${resume}` : ''
+  const handover = handoverText({ ...current, stopped: { by: 'the engine', why: stopped, at: Date.now() } }, plan, worker.branch) + parkNote + work
+  // Claude takes only this first message on --resume, not the handover file.
+  const prompt = resume && work ? resume.replace(/ Wait for the user's next message\.$/, '') + work : resume
+  const started = await startTask(deps, id, { handover, revive: true, ...(prompt && worker.session ? { resume: { session: worker.session, text: prompt } } : {}) })
   if (started.state !== 'working') return store.logTask(started, 'engine', `could not start the worker again (${why}): ${started.waiting ?? ''}`)
   // The handover gives the step's text: not sent again.
   const step = started.step && { ...started.step, told: started.step.since }
-  if (step?.agent && task.startWait?.kind === 'revive') step.agent = { ...step.agent, waits: undefined, revived: Date.now() }
-  return store.logTask({ ...started, step }, 'engine', `started the worker again in its worktree: ${why}`)
+  if (step?.agent && saved) step.agent = { ...step.agent, waits: undefined, revived: Date.now() }
+  const unpark = parked && started.parked?.at === parked.at && started.parked.on === parked.on
+  const active = await store.logTask({ ...started, step, ...(unpark ? { parked: undefined } : {}) }, 'engine', `started the worker again in its worktree: ${why}`)
+  if (unpark && parked.room) clearRoomWait(id, parked.on)
+  return active
 }
 
 // The user opens the conversation of a worker the engine released: started
@@ -145,11 +178,9 @@ export async function wakeReleased(deps: PmLaunchDeps, id: string): Promise<Task
   return t
 }
 
-// A start of a task whose released worker's restart is queued behind the
-// throttle is that restart, with the request queued for it (its message,
-// handover); undefined: the task has no such restart queued.
-export async function startQueuedRevive(deps: PmLaunchDeps, task: Task): Promise<Task | undefined> {
-  const w = task.state === 'todo' ? task.startWait : undefined
-  if (w?.kind !== 'revive') return
-  return await reviveWorker(deps, task.id, w.why, w.message, undefined, w.stopped, w.resume) ?? await deps.store.task(task.id) ?? task
+// A retry consumes the saved request; it adds nothing to the queue. Resume now
+// can override ordinary room for a room-parked task, but not the throttle.
+export async function startQueuedRevive(deps: PmLaunchDeps, task: Task, forceRoom = false): Promise<Task | undefined> {
+  if (!queuedRevive(task)) return
+  return await revive(deps, task.id, undefined, undefined, forceRoom) ?? await deps.store.task(task.id) ?? task
 }

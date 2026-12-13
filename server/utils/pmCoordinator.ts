@@ -487,8 +487,10 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       const task = await taskOf(cmd.task)
       const specWhy = cmd.spec ? specChangeRefusal(turn) : undefined
       if (specWhy) throw new HerdrError('refused', specWhy)
+      const preview = cmd.text.slice(0, 300)
       // --spec: the message is also a spec note, for the reviewer's next round.
-      const noted = (x: Task) => (cmd.spec ? store.logTask({ ...x, specNotes: [...(x.specNotes ?? []), { at: Date.now(), by, text: cmd.text }] }, by, `spec change: ${cmd.text.slice(0, 300)}`) : x)
+      const specNotes = (x: Task, at: number) => [...(x.specNotes ?? []), { at, by, text: cmd.text }]
+      const noted = (x: Task) => (cmd.spec ? store.logTask({ ...x, specNotes: specNotes(x, Date.now()) }, by, `spec change: ${preview}`) : x)
       const holder = t && !task.step?.done ? currentStep(planOf(t, task, p), task.step ?? initialState())?.holder : undefined
       const { role, run, released, review } = tellTarget(await store.runs(), task.id, holder, cmd.to, !!cmd.fix, !task.cleanup?.done)
       // A failed step action handed over with a fix: the worker reports it done, then the engine tries it again.
@@ -499,27 +501,52 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       const fixed = (x: Task) => (cmd.fix && wake ? { ...x, fixes: countFix(task) } : x)
       const fixNote = cmd.fix ? ` (fix ${cmd.fix}: ${cmd.reason})` : ''
       // A failed step action handed over with a fix: off Your turn while the agent fixes it, then tried again.
+      const fixHandoff = (x: Task, at: number) => {
+        if (!cmd.fix || !t) return
+        const plan = planOf(t, x, p), step = handFix(plan, x.step, cmd.fix, at)
+        if (step) return { step, text: `${currentStep(plan, step)?.id ?? 'step'}: the agent is fixing it, then it is tried again` }
+      }
       const handed = async (x: Task) => {
-        const step = cmd.fix && t ? handFix(planOf(t, x, p), x.step, cmd.fix, Date.now()) : undefined
-        return step ? store.logTask({ ...x, step }, by, `${currentStep(planOf(t!, x, p), step)?.id ?? 'step'}: the agent is fixing it, then it is tried again`) : x
+        const fix = fixHandoff(x, Date.now())
+        return fix ? store.logTask({ ...x, step: fix.step }, by, fix.text) : x
       }
       if (released) {
         const why = tellRefusal(task, wake, fix)
         if (why) throw new HerdrError('refused', why)
         const started = await reviveWorker(deps, task.id, cmd.fix ? `a fix of the coordinator: ${cmd.reason}` : 'a message of the coordinator', said)
         if (started?.state === 'todo' && started.startWait?.kind === 'revive' && started.held) {
-          const held = await noted(await handed(await store.logTask(fixed(started), by, `queued for the worker${fixNote}: ${cmd.text.slice(0, 300)}`)))
-          return { task: held, held: queuedByThrottle(started.held) }
+          // Another request may have joined or started the revive since it was queued.
+          const saved = await store.updateTask(task.id, (current) => {
+            const at = Date.now()
+            const sameStep = current.step?.at === task.step?.at && current.step?.since === task.step?.since
+              && !current.step?.done && current.stopped?.at === task.stopped?.at
+            const handoff = sameStep ? fixHandoff(current, at) : undefined
+            const log = [...(current.log ?? [])]
+            const addLog = (text: string) => log.push({ at, by, text: showIds(projects, text) })
+            addLog(`queued for the worker${fixNote}: ${preview}`)
+            if (handoff) addLog(handoff.text)
+            if (cmd.spec) addLog(`spec change: ${preview}`)
+            return {
+              ...current,
+              ...(cmd.fix && wake && sameStep ? { fixes: countFix(current) } : {}),
+              ...(handoff ? { step: handoff.step } : {}),
+              ...(cmd.spec ? { specNotes: specNotes(current, at) } : {}),
+              log: log.length > 200 ? log.slice(-200) : log,
+            }
+          })
+          if (!saved) throw new HerdrError('not_found', 'Unknown task')
+          const held = saved.state === 'todo' && saved.startWait?.kind === 'revive' ? saved.held : undefined
+          return { task: saved, ...(held ? { held: isThrottleHold(held) ? queuedByThrottle(held) : held } : {}) }
         }
         if (started?.state !== 'working') throw new HerdrError('refused', 'The task\'s worker could not start again now (short on memory?): try again later')
-        const told = await noted(await handed(await store.logTask(fixed(started), by, `told the worker, started again${fixNote}: ${cmd.text.slice(0, 300)}`)))
+        const told = await noted(await handed(await store.logTask(fixed(started), by, `told the worker, started again${fixNote}: ${preview}`)))
         return { task: t ? await noteBack(store, told, planOf(t, told, p), by, `the ${by} told the worker`) : told, sentTo: 'worker (started again with your message)' }
       }
       // A reviewer not running at its step, with a fix: the review starts again (the message logged; the new reviewer reads its review file).
       if (review) {
         const why = tellRefusal(task, wake, fix)
         if (why) throw new HerdrError('refused', why)
-        const restarted = await restartReview(deps, task.id, by, `the reviewer was not running: the review starts again${fixNote}: ${cmd.text.slice(0, 300)}`)
+        const restarted = await restartReview(deps, task.id, by, `the reviewer was not running: the review starts again${fixNote}: ${preview}`)
         const told = await noted(cmd.fix && wake ? await store.saveTask(fixed(restarted)) : restarted)
         return { task: t ? await noteBack(store, told, planOf(t, told, p), by, `the ${by} restarted the review`) : told, sentTo: 'reviewer (the review starts again; your message is in the task\'s log, not sent to it)' }
       }
@@ -531,7 +558,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       await deps.call('terminal.send', { terminal: run.terminal, text: said }, 30000)
       // Its question answered: its label goes, the task leaves Your turn at once (pmAnswer.ts).
       if (live === 'question' || task.waitKind === 'question') await clearQuestion(deps, run.terminal)
-      const saved = await noted(await handed(await store.logTask(fixed(answeredTask(task)), by, `told the ${role}${fixNote}: ${cmd.text.slice(0, 300)}`)))
+      const saved = await noted(await handed(await store.logTask(fixed(answeredTask(task)), by, `told the ${role}${fixNote}: ${preview}`)))
       return { task: t ? await noteBack(store, saved, planOf(t, saved, p), by, `the ${by} told the ${role}`) : saved, sentTo: role }
     }
     case 'read': {
@@ -554,21 +581,23 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       const named = cmd.on === undefined ? undefined : machineNamed(p, deps.machines(), cmd.on)
       const placed = named && ('refused' in named ? named : taskMachine(task, p, named.machine))
       if (placed && 'refused' in placed) throw new HerdrError('refused', placed.refused)
-      const mine = await mineOf()
       const wake = turn !== 'user', who = { who: 'coordinator' as const, wake }, now = Date.now()
-      const pace = pacedStart(task, wake ? 'wake' : 'user') ? await paceOf(store, p, task, now) : undefined
-      const runs = await store.runs(), holds = await slotsOf(store, held)
-      const why = (task.stopped ? resumeRefusal(task, 'continue', who, undefined) : undefined)
-        ?? coordinatorStartRefusal(pilot, task, mine, runs, now, wake, { pace: pace?.verdict, holds })
-      if (why) throw new HerdrError('refused', why)
+      const resumeWhy = task.stopped && resumeRefusal(task, 'continue', who, undefined)
+      if (resumeWhy) throw new HerdrError('refused', resumeWhy)
+      const limits = async () => ({ mine: await mineOf(), runs: await store.runs(), holds: await slotsOf(store, held) })
       // The user's start goes past the autopilot's limits, and says so.
-      const past = wake ? undefined : pastLimit(pilot, mine, runs, now, holds)
-      // Its released worker's restart is queued: this start is that restart, with the request queued for it.
+      const userLimits = wake ? undefined : await limits()
+      const past = userLimits && pastLimit(pilot, userLimits.mine, userLimits.runs, now, userLimits.holds)
+      // A queued revive was already authorized; a retry is not a fresh start.
       const revived = await startQueuedRevive(deps, task)
       if (revived) {
         if (revived.state === 'working') return { task: await store.logTask(revived, by, 'started the task (its worker again, with the request queued for it)'), ...(past ? { note: `started; ${past}` } : {}) }
         return { task: revived, held: revived.held && isThrottleHold(revived.held) ? queuedByThrottle(revived.held) : revived.held ?? revived.waiting ?? 'It starts by itself once there is room' }
       }
+      const pace = pacedStart(task, wake ? 'wake' : 'user') ? await paceOf(store, p, task, now) : undefined
+      const { mine, runs, holds } = userLimits ?? await limits()
+      const why = coordinatorStartRefusal(pilot, task, mine, runs, now, wake, { pace: pace?.verdict, holds })
+      if (why) throw new HerdrError('refused', why)
       const requested = placed?.machine
       const placement = await placeFor(deps, task, { asked: requested, waits: pace?.waits })
       // The user's turn may force ordinary room, but not an offline or throttle hold.
