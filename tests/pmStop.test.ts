@@ -1,10 +1,11 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPmStore } from '../server/utils/pmStore'
 import { startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
 import { resumeTask, stopTask } from '../server/utils/pmStop'
+import { board } from '../server/utils/pmBoard'
 import { archivedStep, doneTurnRepair, handoverText, removeRefusal, resumeRefusal, stepShapeRepair, stopRefusal, stoppedTask } from '../shared/pm/stop'
 import { chainState, dueText } from '../shared/pm/advance'
 import { decisionsOf } from '../shared/pm/decisions'
@@ -163,7 +164,7 @@ describe('stop and resume on the server', () => {
   beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-stop-')) })
   afterEach(() => fs.rm(dir, { recursive: true, force: true }))
 
-  async function setup() {
+  async function setup(started = true) {
     const store = createPmStore(dir)
     await store.setEnabled(true)
     await store.saveTemplate(wherdr)
@@ -185,7 +186,7 @@ describe('stop and resume on the server', () => {
       throw new Error(`unexpected ${method}`)
     }
     const deps = { call, store, machines: () => [{ key: 'm1', label: 'm1', local: false, status: 'online' }], launchWatchMs: 0 } as unknown as PmLaunchDeps
-    await startTask(deps, 'WH-1')
+    if (started) await startTask(deps, 'WH-1')
     return { store, deps, calls, files }
   }
 
@@ -236,5 +237,19 @@ describe('stop and resume on the server', () => {
     const z = await resumeTask(deps, 'WH-1', 'archive', user, 'user')
     expect(z.step).toMatchObject({ done: true, abandoned: true })
     expect(z.log!.at(-1)!.text).toBe('archived; its worktree goes, its branch stays')
+  })
+
+  it('archives a stopped task that has no step, and the board still reads it', async () => {
+    // Never started: it has no step to carry the proofs and rounds a card reads.
+    const { store, deps } = await setup(false)
+    const task = (await store.task('WH-1'))!
+    expect(task.step).toBeUndefined()
+    await store.logTask(stop(task), 'user', 'stopped: loops on the same test')
+    const z = await resumeTask(deps, task.id, 'archive', user, 'user')
+    expect(z.step).toEqual({ ...initialState(), done: true, abandoned: true })
+    const { cards } = await board(store)
+    expect(cards.find(c => c.id === task.id)).toMatchObject({ phase: 'done' })
+    // Archiving starts a cleanup in the background (a task never started has no worktree): it ends before the folder goes.
+    await vi.waitFor(async () => expect((await store.task(task.id))?.cleanup).toEqual({ done: true }))
   })
 })

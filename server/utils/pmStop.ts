@@ -4,7 +4,7 @@
 import { HerdrError } from './herdr'
 import { startTask, type PmLaunchDeps } from './pmLaunch'
 import { cleanTask } from './pmCleanup'
-import { onEvent } from '../../shared/pm/steps'
+import { initialState, onEvent } from '../../shared/pm/steps'
 import { archivedStep, doneTurnRepair, stepShapeRepair, handoverText, removeRefusal, resumeRefusal, stopRefusal, stoppedTask, type Resume, type Stopper } from '../../shared/pm/stop'
 import { taskPlan, type Run, type Task } from '../../shared/pm/run'
 import { killTerminal } from './pmProcs'
@@ -89,7 +89,7 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
   const room = task.parked?.room ? task.parked : undefined
   const going = { ...task, stopped: undefined, waiting: undefined, waitKind: undefined, ...(room ? { parked: undefined } : {}) }
   if (how === 'archive') {
-    const archived = await store.logTask({ ...going, state: 'working', step: archivedStep(s) }, logBy, 'archived; its worktree goes, its branch stays')
+    const archived = await store.logTask({ ...going, state: 'working', step: archivedStep(task.step ?? initialState()) }, logBy, 'archived; its worktree goes, its branch stays')
     void cleanTask(deps, task.id).catch(() => {})
     return archived
   }
