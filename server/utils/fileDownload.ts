@@ -16,7 +16,7 @@ import { chatFilesPolicy } from './chatFiles'
 import { answer, cutOnError, openVideo, openVideoUnder, openWrittenVideo } from './videoStream'
 import { PAGE_CSP } from './csp'
 import { taskFileElsewhere } from './taskFiles'
-import { taskFileAt } from './pmTaskFiles'
+import { taskFileOf } from './pmTaskFiles'
 
 import type { Pane } from '../../shared/types'
 
@@ -28,9 +28,9 @@ async function source(p: Pane, q: Record<string, unknown>) {
   return { m: t?.machine ?? own, path: t?.path ?? q.path }
 }
 
-// `task`: a file of that task's folder (pmTaskFiles.ts), no pane.
+// `task`: a file of that task (pmTaskFiles.ts), no pane.
 async function serveVideo(event: H3Event, p: Pane | null, q: Record<string, unknown>, type: string) {
-  const task = p ? null : await taskFileAt(q.task, q.path)
+  const task = p ? null : await taskFileOf(q)
   const { m, path } = task ? { m: task.m, path: task.rel } : await source(p!, q)
   const res = event.node.res
   // The browser drops a request (seek, closed player): the read stops with
@@ -79,7 +79,7 @@ async function serveVideo(event: H3Event, p: Pane | null, q: Record<string, unkn
 
 async function bytesOf(p: Pane | null, q: Record<string, unknown>) {
   if (!p) {
-    const t = await taskFileAt(q.task, q.path)
+    const t = await taskFileOf(q)
     return readBytesUnder(t.m, t.root, t.rel)
   }
   const { m, path } = await source(p, q)

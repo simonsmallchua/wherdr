@@ -16,3 +16,12 @@ export function taskFile(rel: string): string | null {
 }
 
 export const taskFilesUrl = (task: string) => `/api/pm/task-files?task=${encodeURIComponent(task)}`
+
+// The files a step or a report names (a bare `catalogue.md`) are not listed: each is looked for
+// on the task's machine, in its worktree, then in its own folder (server/utils/pmTaskFiles.ts).
+export const TASK_ROOTS = ['worktree', 'task'] as const
+export type TaskRoot = (typeof TASK_ROOTS)[number]
+// Where one was found: its root and its path under it.
+export interface FoundFile { root: TaskRoot, rel: string }
+// Its download, `in=` naming the root (server/utils/fileDownload.ts).
+export const foundFileUrl = (task: string, at: FoundFile) => `/api/files/download?task=${encodeURIComponent(task)}&in=${at.root}&path=${encodeURIComponent(at.rel)}`

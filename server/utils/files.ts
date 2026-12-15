@@ -318,6 +318,29 @@ ${OPEN_FILE}
   shift 2
 done`
 
+// Whether each (root, rel) pair opens as a preview would (symlinks resolved, under its root,
+// protected files refused), in one run.
+export async function existsIn(m: Machine, pairs: { root: string, rel: string }[]): Promise<boolean[]> {
+  if (!pairs.length) return []
+  const out = (await run(m, EXISTS_SCRIPT, ['', ...pairs.flatMap(x => [x.root, x.rel])], { timeoutMs: 20000 })).toString('utf8').split('\n')
+  return pairs.map((_, i) => out[i] === '1')
+}
+
+// For each bare file name, the first file of that name under `root` (at most 5 folders deep,
+// never inside .git or node_modules), as a path under it; '' where there is none. The caller
+// checks each path again with existsIn.
+export const FIND_SCRIPT = `root=$1; shift
+for n in "$@"; do
+  f=$(find "$root" -maxdepth 5 \\( -name node_modules -o -name .git \\) -prune -o -type f -name "$n" -print 2>/dev/null | head -n 1)
+  case "$f" in "$root"/*) echo "\${f#"$root"/}";; *) echo;; esac
+done`
+
+export async function findByName(m: Machine, root: string, names: string[]): Promise<string[]> {
+  if (!names.length) return []
+  const out = (await run(m, FIND_SCRIPT, [root, ...names], { timeoutMs: 20000 })).toString('utf8').split('\n')
+  return names.map((_, i) => out[i] ?? '')
+}
+
 // The same pairs as folders: 1 when the folder, symlinks resolved, lies under
 // its root (`${r%/}`: a root of `/` is no `//` prefix).
 export const DIR_EXISTS_SCRIPT = `while [ "$#" -ge 2 ]; do

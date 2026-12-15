@@ -58,6 +58,18 @@
   `~/…`), clicked in a conversation on another machine (its coordinator's) or shown with
   `ui show file`, is read and downloaded from the task's machine, under the same setting and
   protections. While that machine is offline, the file does not open.
+- <a id="task-files-to-review"></a>**A task's files in To review**: a file a task's step or report
+  names (`catalogue.md`, a plan, a screenshot) is a plain link in
+  [To review](project-management.md#to-review), on the task sheet and in Tasks to review, handled
+  by the operating system, not by a viewer of wherdr. From a browser on the task's computer a tap
+  opens it in that computer's default application (`xdg-open`, `open` on macOS), like a
+  double-click; from a phone or another machine, or where no application opens it, the link
+  downloads it. Neither the task's agent nor its session has to be open. The name is looked for
+  on the task's machine, in the task's worktree and then in the task's own folder (where wherdr
+  keeps `instructions.md` and the reports); a bare name (`catalogue.md`) the top of a folder does
+  not have is looked for below it, up to five folders deep and never in `.git` or `node_modules`.
+  Only a regular file is offered, never a protected one, and never through `..` or `~`. The other
+  files of the task's folder, which no text names, open in wherdr's own viewer instead.
 - **Remote agents**: on this machine the files are read from disk; on a core machine they are
   read with `machine.exec` on that machine, with the same scripts, and only while it is online.
   macOS may need "Allow full disk access for remote users" (System Settings › General › Sharing ›

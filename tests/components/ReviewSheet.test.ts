@@ -6,7 +6,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createError, readBody } from 'h3'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import ReviewCard from '~/components/ReviewCard.vue'
 import ReviewSheet from '~/components/ReviewSheet.vue'
 import { coordinators } from '~/composables/useCoordinators'
@@ -133,6 +133,23 @@ it('shows what to review below the TL;DR of a task to approve, once: one PR link
   // Another step of the user's: TaskTodo's, under its line.
   expect(labels()).toEqual(['Notes'])
   expect(q('task-badge')!.compareDocumentPosition(blocks()[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  w.unmount()
+})
+
+it('leaves the keys to a window open over it: no next task and no approval behind a file', async () => {
+  cards = [card('HO-1', 'home'), card('HO-2', 'home')]
+  reviewOpen.value = true
+  const w = await mountSuspended(Home)
+  await expect.poll(shown).toBe('HO-1')
+  const over = document.createElement('div')
+  over.setAttribute('role', 'dialog')
+  document.body.append(over)
+  for (const key of ['ArrowRight', 'a']) over.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+  await nextTick() // a key that acted would have moved the sheet by now
+  expect([shown(), accepted.length]).toEqual(['HO-1', 0])
+  over.remove()
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+  await expect.poll(shown).toBe('HO-2')
   w.unmount()
 })
 

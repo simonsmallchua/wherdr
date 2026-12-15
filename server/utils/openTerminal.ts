@@ -72,6 +72,10 @@ async function launch(cands: [string, string[]][], env: Env, platform: string): 
   return false
 }
 
+// A file or a folder in the default application of this computer (xdg-open, `open` on macOS),
+// as a double-click does.
+export const openWithDefaultApp = (target: string) => launch(process.platform === 'darwin' ? [['open', [target]]] : [['xdg-open', [target]]], desktopEnv(process.env, process.getuid?.() ?? 0), process.platform)
+
 export interface OpenTerminalDeps {
   findPane: (id: string) => { cwd: string | null } | undefined
   // The folder a written path means for this pane, when it is a folder.
@@ -96,7 +100,7 @@ const defaultDeps: OpenTerminalDeps = {
     return file
   },
   launch: script => launch(terminalLaunchers(process.platform, process.env, script), desktopEnv(process.env, process.getuid?.() ?? 0), process.platform),
-  openFolder: dir => launch(process.platform === 'darwin' ? [['open', [dir]]] : [['xdg-open', [dir]]], desktopEnv(process.env, process.getuid?.() ?? 0), process.platform),
+  openFolder: openWithDefaultApp,
   shell: process.env.SHELL || '/bin/sh',
 }
 

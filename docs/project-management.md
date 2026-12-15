@@ -1354,15 +1354,26 @@ needs from you and the buttons for it, before its Description, Plan, Comments an
 [TL;DR](#tldr) and above the screenshots, a step that waits for you lists what the
 task has to open as square chips, one tap each: the addresses its badge, its
 instructions, the worker's last report and the task's links name (a new tab; the
-page's host in grey), then **Screenshots (3)**, which opens the sheet's viewer on
-the step's set. The step's own addresses come first, then the screenshots, then the
-report's and the task's links, each once, and last the files of the task's folder
-(its report, mockups and other documents, with their subfolder in grey; never its
-screenshots, nor the engine's own files such as its instructions). A file opens in
-wherdr's own file viewer, over the sheet (Markdown formatted, a page in its sandbox,
-an image, a PDF), read from the machine the task ran on: never opened by the
-computer's own apps nor downloaded, so it works the same from a phone or a remote
-computer. Only that folder can be read. Nothing the page already shows: never
+page's host in grey), the files its step and its report name (`catalogue.md`, a plan,
+a screenshot; *Step* or *Report* in grey), then **Screenshots (3)**, which opens the
+sheet's viewer on the step's set. The step's own addresses and files come first, then
+the screenshots, then the report's and the task's links, each once, and last the files
+of the task's folder (its report, mockups and other documents, with their subfolder in
+grey; never its screenshots, nor the engine's own files such as its instructions). A
+file of the task's folder opens in wherdr's own file viewer, over the sheet (Markdown
+formatted, a page in its sandbox, an image, a PDF), read from the machine the task ran
+on, so it works the same from a phone or a remote computer; only that folder can be
+read there. A file the step or the report names is a plain link the operating system
+handles instead, with no viewer of wherdr's: from a browser on the task's computer a
+tap opens it in that computer's default application, like a double-click; from a phone
+or another machine it downloads it ([Files](files.md#task-files-to-review)). wherdr
+looks for each on the task's machine, in the task's worktree and then in its own
+folder, and lists the ones it finds, so neither the agent nor its session has to be
+open: a bare name (`catalogue.md`) the top of a folder does not have is looked for
+below it (up to five folders deep, never in `.git` or `node_modules`), and a name
+found nowhere is not listed. A named file that is in the task's folder shows once, as
+the named one. While a file is being looked for it shows as a grey bar; a look that
+fails says so, with **Try again**. Nothing the page already shows: never
 the task's PR (in the sheet's header, and in Tasks to review's PR line or *Open the
 PR* on a task to approve or merge, another step of yours or a refused action), and no *Screenshots* chip where the gallery is right below (a visual merge, a
 task to approve). More than six chips show five, the rest behind *Show more*; with

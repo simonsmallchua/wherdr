@@ -13,7 +13,7 @@
 // The button pressed alone shows it sends (loading) until the server answered, the others
 // disabled meanwhile; once through, a check on it for a moment (DONE_MS), Send back's says Sent back.
 // Under the step's line, below the TL;DR (its `review` slot), every step that is not a stop or a decision
-// shows TaskReview: the task's links and screenshots to look at, one tap each (no screenshots chip above a gallery).
+// shows TaskReview: the task's links, files and screenshots to look at, one tap each (no screenshots chip above a gallery).
 import { adviceChoices } from '#shared/pm/decisions'
 import { canStart, coordinatorWait, mayAccept, mergeGoesNow, mergeStuck, mergeWaits, prLink, prUpdating, type Card } from '#shared/pm/board'
 import { sendBackTo, stepLabels } from '#shared/pm/steps'

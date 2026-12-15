@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Tasks to review: an agent's question. Its summary by Claude Haiku on top
-// (pmSummary.ts, none while the pace holds it), then what to review (TaskReview: its links
-// and its screenshots chip, no gallery here), the agent's whole last message
+// (pmSummary.ts, none while the pace holds it), then what to review (TaskReview: its links,
+// its files and its screenshots chip, no gallery here), the agent's whole last message
 // folded under it (open alone when there is no summary), drawn as in the chat
 // (Markdown, `wherdr` blocks, a `questions` card answered there), last; first the options of its `choices` line
 // as buttons and a field for another answer (its `choices` buttons are not drawn again in the message). Each sends `send` with the text,
