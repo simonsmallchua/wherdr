@@ -1,5 +1,9 @@
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { readyOf, readyRefusal, sameRepo } from '../shared/pm/ready'
+import { READY_SCRIPT, readyOf, readyRefusal, sameRepo } from '../shared/pm/ready'
 import { ensureReady, readiness } from '../server/utils/pmReady'
 import type { PmLaunchDeps } from '../server/utils/pmLaunch'
 import type { Project } from '../shared/pm/project'
@@ -54,6 +58,29 @@ disk ok 1048576`
   it('refuses when the script printed nothing, or the disk could not be read', () => {
     expect(readyRefusal(readyOf('', ORIGIN))).toBe('the check could not run')
     expect(readyRefusal(readyOf('disk ok ', ORIGIN))).toBe('disk space: free space unknown')
+  })
+})
+
+describe('READY_SCRIPT', () => {
+  it('reads node and npm inside the clone, where a per-directory version manager picks the pinned version', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ready-'))
+    try {
+      const clone = join(root, 'clone'), bin = join(root, 'bin')
+      mkdirSync(clone); mkdirSync(bin)
+      writeFileSync(join(clone, 'package.json'), '{}')
+      writeFileSync(join(clone, '.nvmrc'), '22')
+      // Stand-ins for mise/nvm/asdf shims: the pinned version inside the clone, the global default elsewhere.
+      for (const [name, inside, outside] of [['node', 'v22.23.0', 'v26.1.0'], ['npm', '10.9.0', '11.6.0']]) {
+        writeFileSync(join(bin, name), `#!/bin/sh\ncase $PWD in "$CLONE"*) echo ${inside};; *) echo ${outside};; esac\n`)
+        chmodSync(join(bin, name), 0o755)
+      }
+      const out = execFileSync('sh', ['-c', READY_SCRIPT, 'sh', clone, '', '', '0', '0', '0'], {
+        cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: root, CLONE: clone, GIT_CEILING_DIRECTORIES: root },
+      })
+      expect(out).toContain('node ok v22.23.0 want=22\n')
+      expect(out).toContain('npm ok 10.9.0\n')
+      expect(readyRefusal(readyOf(out, ''))).not.toContain('node:')
+    } finally { rmSync(root, { recursive: true, force: true }) }
   })
 })
 

@@ -20,8 +20,8 @@ fi
 [ "$gh" = 1 ] && check gh gh auth status
 if [ -f "$clone/package.json" ]; then
   want=$(cat "$clone/.nvmrc" 2>/dev/null || sed -n 's/.*"node" *: *"\\([^"]*\\)".*/\\1/p' "$clone/package.json" | head -n 1)
-  if v=$(node --version 2>&1); then say node ok "$v want=$want"; else say node fail "$v"; fi
-  check npm npm --version
+  if v=$(cd "$clone" && node --version 2>&1); then say node ok "$v want=$want"; else say node fail "$v"; fi
+  check npm sh -c 'cd "$1" && npm --version' sh "$clone"
   if [ -f "$clone/package-lock.json" ]; then
     if [ -f "$clone/node_modules/.package-lock.json" ] && [ ! "$clone/package-lock.json" -nt "$clone/node_modules/.package-lock.json" ]; then say deps ok installed
     else say deps warn "not installed in the clone: each task runs npm ci"; fi
