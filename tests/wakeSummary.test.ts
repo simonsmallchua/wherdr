@@ -15,6 +15,7 @@ describe('wakeSum', () => {
     expect(wakeSum(`Health check: wake h1\n\nAll tasks moving.\n\n${ACK}`)).toMatchObject({ tone: 'health', label: 'Health check', quiet: true })
     expect(wakeSum(`Step check: WHR-3 (deploy), wake s1\n\nThe deploy runs.\n\n${ACK}`)).toMatchObject({ tone: 'step', tasks: ['WHR-3'], label: 'Step check', quiet: false })
     expect(wakeSum(`Autopilot: wake n1\n\nThe user asked you to run now.\n\n${ACK}`)).toMatchObject({ tone: 'run', label: 'Run now' })
+    expect(wakeSum(`Reply: WHR-3 (reply), wake r1\n\nYou replied to WHR-3's worker at 14:32 UTC: use B\n\n${ACK}`)).toMatchObject({ tone: 'reply', tasks: ['WHR-3'], label: 'Reply', quiet: false })
     // Several tasks: the most pressing one leads.
     expect(wakeSum(`Autopilot: wake a1\n\nWHR-1 (a): done\n\nWHR-2 (b): question: which db?\n\n${ACK}`)).toMatchObject({ tone: 'question', tasks: ['WHR-1', 'WHR-2'] })
   })
@@ -32,6 +33,10 @@ describe('runSum', () => {
     const batch = wakeSum(`Autopilot: wake a1\n\nWHR-1 (a): done\n\nWHR-2 (b): done\n\nWHR-3 (c): ready\n\n${ACK}`)
     expect(runSum([batch, wakeSum(SCHEDULED)]).parts.map(p => [p.text, p.chips.map(c => c.id)])).toEqual([['1 waits for you', ['WHR-3']], ['2 merged', ['WHR-1', 'WHR-2']], ['1 quiet', []]])
     expect(runSum([SCHEDULED, SCHEDULED].map(wakeSum))).toMatchObject({ forUser: false, parts: [{ text: '2 quiet', chips: [] }] })
+    // A Reply wake counts as its own kind, in the plural too.
+    const reply = (id: string) => `Reply: ${id} (reply), wake r1\n\nYou replied to ${id}'s worker at 14:32 UTC: use B\n\n${ACK}`
+    expect(runSum([reply('WHR-3'), reply('WHR-4')].map(wakeSum)).parts.map(p => [p.text, p.chips.map(c => c.id)])).toEqual([['2 replies', ['WHR-3', 'WHR-4']]])
+    expect(runSum([wakeSum(reply('WHR-3'))]).parts.map(p => p.text)).toEqual(['1 reply'])
   })
 })
 

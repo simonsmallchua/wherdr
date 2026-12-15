@@ -931,12 +931,19 @@ stays a full reply, with its answer buttons:
   engine (`pipeline.watch`, above), which costs no model turn;
 - **Engine**: wherdr gave up on a block after failed fixes
   ([What wherdr fixes on its own](#what-wherdr-fixes-on-its-own));
-- **Incident**: [the incident wake](#the-incident-wake).
+- **Incident**: [the incident wake](#the-incident-wake);
+- **Reply** (`Reply: CO-1 (reply)`): you answered a task's worker or reviewer in its
+  own session ([Answering the agent directly](#answering-the-agent-directly)). It wakes
+  that task's coordinator, not Alfred, once you have paused 15 seconds (a minute after
+  the first reply at the latest), and once more with the agent's answer when it next
+  reports, asks or gives a verdict. It comes even with the autopilot off, and only to a
+  coordinator that is running.
 
 Waking the coordinator costs a turn with its whole context, so with the
 autopilot on and its events left off, it wakes only for these: an agent's
 question, a choice after review rounds, a block the engine gave up on, a step
-it holds, and its scheduled wake. A task done, ready or started, or
+it holds, your reply to a task's agent (and the agent's answer to it), and its
+scheduled wake. A task done, ready or started, or
 a block the engine fixed itself, wakes nobody. A permission request is yours,
 in *Tasks to review*.
 
@@ -1424,15 +1431,28 @@ What needs a person stays waiting even while its agent works: a *Needs you now* 
 question and a red CI. The task's sheet always shows the whole card, with its actions and *Report a
 problem*. Live, from the same events as the board, without a reload.
 
-**Answering the agent directly.** When you send a message from a task's worker or reviewer conversation,
-the task's step, guards, state and the agent's labels stay as they are, but it is told: the task log gets
-`you replied to the worker: <first words>` (by you), and the task's sheet and its *Tasks to review* entry
-show a muted *You replied to the agent at 14:32: <first words>* until the agent reports again (a new
-report, verdict or question). The task's coordinator and Alfred hear it once, in their next ordinary wake
-(`User replied directly to ACME-12's worker at 14:32 UTC: <first words>`); a reply never wakes them by itself.
-They hear at most the last 50 replies from the last 7 days; older ones stay in the task's log.
-Only a message actually typed counts: one held while the agent installs, a retry of one already sent and a
-slash command (`/compact`) are not logged, nor what you type in the terminal.
+<a id="answering-the-agent-directly"></a>**Answering the agent directly.** You often answer a task's worker or
+reviewer in its own session: the conversation, its raw input or its terminal. The task's step, guards, state
+and the agent's labels stay as they are, but it is told: the task log gets `you replied to the worker: <first
+words>` (by you), and the task's sheet and its *Tasks to review* entry show a muted *You replied to the agent
+at 14:32: <first words>* until the agent reports again (a new report, verdict or question). The task's
+coordinator is woken at once, in a wake of its own (kind *Reply*, about the task): `You replied to ACME-12's
+worker at 14:32 UTC: <first ~120 characters>`, so it shows in its chat. Replies to the same task are one wake:
+it goes once you have paused 15 seconds, a minute after the first at the latest. When the agent next reports,
+asks or gives a verdict, the coordinator gets a second *Reply* wake, once: `ACME-12's worker answered: <first
+lines>` (not for a reply older than six hours). A coordinator that is not running is not woken, and your
+message to the agent through the coordinator (`wherdr pm tell`) never makes one. Alfred is never woken by a
+reply: it hears it once, in its next ordinary wake (`User replied directly to ACME-12's worker at 14:32 UTC:
+<first words>`). It hears at most the last 50 entries from the last 7 days; older ones stay in the task's log.
+Only a message actually typed counts, from the conversation, the raw input or a line submitted in the
+terminal: one held while the agent installs, a retry of one already sent and a slash command (`/compact`) are
+not logged. A reply never closes the open `choices` or `questions` cards of the coordinator or Alfred: only
+your own pick or message in that chat answers them. A step button you press (the task's sheet, its session's
+task pill, or a card in a conversation) and *Mark done* are told to the coordinator and Alfred in their next
+ordinary wake, with no wake of their own (`User acted on ACME-12's step themselves at 14:32 UTC`, `User marked
+ACME-12 done at 14:32 UTC`), and their open card about that task then reads *Answered elsewhere*, its buttons
+greyed, no answer pressed. A coordinator's or Alfred's pending workflow proposal that was applied or cancelled
+through another coordinator, or whose change is already applied, shows as *Answered elsewhere* too.
 
 While the window is open, its list keeps its order and the task on screen never
 changes by itself: a task that becomes ready goes at the end (*2 of 6*), one

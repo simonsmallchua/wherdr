@@ -7,11 +7,12 @@
 // needs one answer or the comment. Keys while the focus is in the card (not in
 // a field, the comment's included): a digit goes to that question, a letter picks that option
 // and moves to the next question. `live`: it can still be answered (the
-// agent's last message, not answered yet); `given`: the reply sent, shown.
+// agent's last message, not answered yet); `given`: the reply sent, shown;
+// `elsewhere`: why it is closed with no reply, the user answered it elsewhere (utils/elsewhereNote.ts).
 import type { WherdrQuestion } from '~/utils/markdown'
 import { optionLetter, questionsReply, readQuestionsReply, SKIP, splitNote, type QuestionPick } from '~/utils/questionsCard'
 
-const props = defineProps<{ items: WherdrQuestion[], live: boolean, given: string | null }>()
+const props = defineProps<{ items: WherdrQuestion[], live: boolean, given: string | null, elsewhere?: string | null }>()
 const emit = defineEmits<{ send: [text: string] }>()
 // Sent from here: no second Send while the reply reaches the conversation.
 const sent = ref(false)
@@ -83,6 +84,7 @@ function onKey(e: KeyboardEvent) {
     <input v-if="live" v-model="note" class="qs-input qs-note" maxlength="1000" :placeholder="tl('Add a comment')" :aria-label="tl('Add a comment')"
       data-testid="questions-note" @keydown.enter="!imeComposing($event) && ($event.preventDefault(), send())">
     <p v-else-if="givenNote" class="qs-given qs-note-given" data-testid="questions-note-given">{{ givenNote }}</p>
+    <p v-if="elsewhere && !live" class="qs-elsewhere" data-testid="questions-elsewhere">{{ elsewhere }}</p>
     <div v-if="live" class="qs-foot">
       <span class="qs-left">{{ left ? tl(`${left} unanswered, sent as skip`) : '' }}</span>
       <button type="button" class="qs-send mono-btn" :disabled="!canSend" data-testid="questions-send" @click="send">
@@ -118,6 +120,7 @@ function onKey(e: KeyboardEvent) {
 .qs-note { width: 100%; }
 .qs-note-given { padding-top: 8px; border-top: 1px solid var(--line); }
 .qs-given { margin: 0; color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+.qs-elsewhere { margin: 0; color: var(--muted); font: 12px/1.4 var(--mono); }
 .qs-foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-width: 0; }
 .qs-left { color: var(--muted); font-size: 12px; }
 .qs-send {

@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A direct reply to a task's agent wakes the task's coordinator, and a step button or Mark done is told too.** 3.2.4 logged a reply on the task and told its coordinator and Alfred in their next ordinary wake, never waking either. Now a reply you send to a task's worker or reviewer from the conversation, the raw input or the terminal also wakes the task's coordinator once you pause 15 seconds (*Reply*: `You replied to ACME-12's worker at 14:32 UTC: …`; replies within a minute are one wake, and its later wakes do not repeat it), and again with `… answered: …` when the agent next reports, asks or gives a verdict. A coordinator that is not running is not woken, and Alfred still hears it only in its next wake. A step button you press or *Mark done* is told to the coordinator and Alfred the same way, with no wake; their open *choices*, *questions* and workflow proposal cards about that task then read *Answered elsewhere* (a reply never closes one), as a proposal applied or cancelled through another coordinator does. Nothing about the task itself changes. See [Answering the agent directly](docs/project-management.md#answering-the-agent-directly).
+
 ## [3.2.4] — 2026-12-15
 
 wherdr 3.2.4 makes sending and recovery dependable: a message is never typed twice, merged or lost, and one a Stop took back can be sent again; agents and coordinators come back after a reboot or a herdr-core restart, and stuck tasks go on. The board opens much faster and paints active work first. *To review* opens a task's own files, links and screenshots, *Mark done* finishes a task where it stands, background jobs can be opened, read and stopped, a direct reply to a task's agent is told, and a questions card takes a comment. Release notes: [docs/release-notes-3.2.4.md](docs/release-notes-3.2.4.md).

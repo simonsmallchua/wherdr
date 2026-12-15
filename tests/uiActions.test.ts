@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { parseCommand } from '../shared/pm/coordinator'
+import { MAIN, parseCommand } from '../shared/pm/coordinator'
+import type { Elsewhere } from '../shared/pm/elsewhere'
 import { actionStamp, cardNow, keepCards, parseActionLine, UI_CARD_MS, type UiCard } from '../shared/uiActions'
 import type { PlannedStep } from '../shared/pm/steps'
 import type { Task } from '../shared/pm/run'
@@ -55,12 +56,16 @@ describe('ui action: the command and the block', () => {
 describe('ui action: the click', () => {
   function store(task: Task) {
     const rec = { project: 'WEB', tokenHash: '' } as { project: string, tokenHash: string, cards?: UiCard[] }
+    // What the task's coordinators are told the user did on it themselves (pmReply.ts userActedOn).
+    const told: { key: string, what: string, task: string }[] = []
     const s = {
       task: async () => task, projects: async () => [{ key: 'WEB' }], project: async () => ({ key: 'WEB' }),
       workflow: async () => ({ taskTypes: {} }), coordinator: async () => rec, coordinators: async () => [rec],
       saveCoordinator: async (r: typeof rec) => { Object.assign(rec, r) },
+      updateReplies: async (key: string, change: (list: Elsewhere[]) => Elsewhere[]) => { told.push(...change([]).map(e => ({ key, what: e.what, task: e.task }))) },
+      updateCoordinator: async () => null,
     }
-    return { s: s as never, rec }
+    return { s: s as never, rec, told }
   }
 
   it('is refused in a wake and on a step that does not wait for the user', async () => {
@@ -69,8 +74,8 @@ describe('ui action: the click', () => {
     await expect(addAction(s, { scope: 'WEB', turn: 'user', by: 'WEB coordinator', kind: 'resume', task: atMerge })).rejects.toThrow(/not stopped/)
   })
 
-  it('runs the step\'s own handler once, from the session only', async () => {
-    const { s, rec } = store(atMerge)
+  it('runs the step\'s own handler once, from the session only, and tells the coordinators the user pressed it', async () => {
+    const { s, rec, told } = store(atMerge)
     const out = await addAction(s, { scope: 'WEB', turn: 'user', by: 'WEB coordinator', kind: 'step', task: atMerge })
     expect(out.button).toBe('Merge')
     const id = rec.cards![0]!.id
@@ -78,22 +83,27 @@ describe('ui action: the click', () => {
     expect(userStep).not.toHaveBeenCalled()
     // A CLI token never clicks.
     await expect(actOnCard({ store: s } as never, id, 'Bearer abc')).rejects.toThrow(/never a token/)
+    expect(told).toEqual([])
     const done = await actOnCard({ store: s } as never, id, undefined)
     expect(done).toMatchObject({ state: 'done', outcome: { text: 'Merge: done by you' } })
     expect(userStep).toHaveBeenCalledTimes(1)
-    // Clicked again: nothing runs.
+    expect(told).toEqual([{ key: 'WEB', what: 'step', task: 'WEB-3' }, { key: MAIN, what: 'step', task: 'WEB-3' }])
+    // Clicked again: nothing runs, nobody is told twice.
     await actOnCard({ store: s } as never, id, undefined)
     expect(userStep).toHaveBeenCalledTimes(1)
+    expect(told).toHaveLength(2)
   })
 
   it('keeps the card open on a refused merge, and says a queued one has not merged', async () => {
-    const { s, rec } = store(atMerge)
+    const { s, rec, told } = store(atMerge)
     await addAction(s, { scope: 'WEB', turn: 'user', by: 'WEB coordinator', kind: 'step', task: atMerge })
     const id = rec.cards![0]!.id
     const refused = { ...atMerge, step: { ...atMerge.step!, yourTurn: { reason: 'action', badge: 'Merge: the PR has conflicts' } } }
     userStep.mockResolvedValueOnce(refused as never)
     expect(await actOnCard({ store: s } as never, id, undefined)).toMatchObject({ state: 'open', refused: 'Merge: the PR has conflicts' })
     expect(rec.cards![0]!.state).toBe('open')
+    // Nothing was answered: nobody is told.
+    expect(told).toEqual([])
     // The click approves the merge; the PR is not ready yet, so no queue place either.
     userStep.mockResolvedValueOnce({ ...atMerge, step: { ...atMerge.step!, approved: { by: 'user', at: 1 } } } as never)
     expect(await actOnCard({ store: s } as never, id, undefined)).toMatchObject({ state: 'done', outcome: { text: 'Merge: approved by you, merges once ready' } })

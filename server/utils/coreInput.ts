@@ -572,11 +572,11 @@ async function submitLeftInput(deps: CoreInputDeps, p: Pane, field: (p: Pane) =>
 }
 
 // Raw route: text + Enter is a message, named keys go through terminal.keys.
-export async function coreInput(deps: CoreInputDeps, b: { pane_id?: unknown, text?: unknown, keys?: unknown, client_id?: unknown }) {
+export async function coreInput(deps: CoreInputDeps, b: { pane_id?: unknown, text?: unknown, keys?: unknown, client_id?: unknown }, options: SendOptions = {}) {
   const keys = Array.isArray(b.keys) ? b.keys : []
   if (typeof b.text === 'string' && b.text) {
     if (keys.length !== 1 || keys[0] !== 'enter') throw new HerdrError('unsupported', 'Type this text in the terminal')
-    return coreSend(deps, b)
+    return coreSend(deps, b, options)
   }
   const p = target(deps, b.pane_id)
   if (!keys.length || keys.length > 32 || !keys.every(k => typeof k === 'string' && KEY_RE.test(k))) throw new HerdrError('bad_keys', 'Invalid keys')

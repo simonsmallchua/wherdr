@@ -72,6 +72,7 @@ export interface CoordinatorRecord {
   version?: string, told?: string
   cards?: UiCard[] // the action buttons it put in its replies (shared/uiActions.ts), newest first
   cardNotes?: string[] // what the user did with its cards while it did not run, said at its next start (cardOutcome.ts)
+  elsewhere?: Elsewhere[] // the step buttons and Mark done the user used on its tasks themselves, for ELSEWHERE_MAX_AGE: the cards that ask about those tasks read as answered (answeredElsewhere)
   visits?: { at: number, by: string, what: string }[] // what other coordinators did on its project since its last wake (reach.ts)
   undelivered?: { texts: string[], why: string, at: number, queued?: true } // first messages its session never got; queued: still being typed (coordinatorFirst.ts)
   openTab?: string // Alfred's: the home tab the user had open at their last message (a note scope: all, *group:…, machine:…)
@@ -487,10 +488,11 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       if (next) await writeJson(file, next)
       return next || null
     }),
-    // The user's direct replies to a coordinator's tasks' agents not said yet (pmReply.ts), in their own
+    // What the user did on a coordinator's tasks elsewhere than through it (a direct reply to their agent, a step
+    // button, Mark done) not said yet (pmReply.ts), in their own
     // file: a whole-record save of the coordinator from an older copy (saveCoordinator) cannot drop them.
     replies: async (key: string) => (await readJson<Elsewhere[]>(path.join(files.replies, `${key}.json`))) ?? [],
-    // A change of that list as it is on disk, in the store's queue: replies added and said at once all stay.
+    // A change of that list as it is on disk, in the store's queue: entries added and said at once all stay.
     updateReplies: (key: string, change: (list: Elsewhere[]) => Elsewhere[]) => (key === MAIN ? serial : write)(async () => {
       const file = path.join(files.replies, `${key}.json`), next = change((await readJson<Elsewhere[]>(file)) ?? [])
       await writeJson(file, next)

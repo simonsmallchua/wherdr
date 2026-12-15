@@ -12,6 +12,7 @@ import { recovering } from './incident'
 import type { PlannedStep, StepEvent, StepState } from './steps'
 import { blockedOnLine } from './park'
 import { needsHumanLine } from './needsHuman'
+import { repliedAnswered } from './elsewhere'
 
 // The agent's own end signal, typed in its terminal (hc sets HC_TERMINAL_ID).
 export const DONE_CMD = `hc label "$HC_TERMINAL_ID" ${LABEL.report}=done`
@@ -84,11 +85,11 @@ export function parseRead(out: string, sep: string): SignalRead {
 // What the task keeps of an accepted report or verdict: its commits and files
 // (with those a verdict read), and a worker's report as it arrived (Comments):
 // every accepted one, an empty one too, so each keeps its own "done" line.
-// Either ends the mark of the user's direct reply (Task.replied, pmReply.ts).
+// Either closes the mark of the user's direct reply (Task.replied, pmReply.ts), which says what answered it.
 export function signalKept(task: Task, step: string, ev: { kind: string }, read: SignalRead): Partial<Task> {
   const reviewed = ev.kind === 'verdict' ? read.work?.commits : task.work?.reviewed
   const report = ev.kind === 'report' ? [...(task.workReports ?? []), { step, text: read.note.slice(0, 8000) }].slice(-20) : undefined
-  return { ...(read.work ? { work: { ...read.work, ...(reviewed ? { reviewed } : {}) } } : {}), ...(report ? { workReports: report } : {}), replied: undefined }
+  return { ...(read.work ? { work: { ...read.work, ...(reviewed ? { reviewed } : {}) } } : {}), ...(report ? { workReports: report } : {}), replied: repliedAnswered(task, ev.kind === 'verdict' ? 'verdict' : 'report') }
 }
 
 // The note gives the proofs a report needs: itself (the whole report file), and its first link

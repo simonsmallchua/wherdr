@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { WAKE, ackWakes, addSkip, enqueue, inWake, readQueue, sinceYesterday, splitWakes, tickWakes, wakeKindOf, wakeText, type Wake } from '../shared/pm/wakes'
+import { REPLY_BATCH_MS, REPLY_QUIET_MS, WAKE, ackWakes, addSkip, enqueue, inWake, readQueue, replyAfter, sinceYesterday, splitWakes, tickWakes, wakeKindOf, wakeText, type Wake } from '../shared/pm/wakes'
 import { HEALTH_REPEAT_MS, healthRepeats } from '../shared/pm/health'
 import { createPmStore } from '../server/utils/pmStore'
 
@@ -110,6 +110,30 @@ describe('wake queue', () => {
     expect(wakeText(q[1]!)).toMatch(/run: wherdr pm ack w2$/)
     // Delivered one after the other.
     expect(tick(q, 'idle', 2 * MIN).deliver).toMatchObject({ id: 'w1' })
+  })
+
+  it('a Reply wake names its task, joins its pending one, and waits for its `after` while another wake goes first', () => {
+    const reply = (reason: string, q: Wake[], now: number, id: string) => enqueue(q, 'CO', [reason], now, id, false, { kind: 'reply', about: 'CO-1 (reply)' })
+    const first = { ...reply('You replied to CO-1\'s worker at 09:30 UTC: go', [], 0, 'r1'), after: replyAfter(0, 0) }
+    expect(wakeText(first).split('\n')[0]).toBe('Reply: CO-1 (reply), wake r1')
+    expect(wakeKindOf(wakeText(first))).toBe('reply')
+    // A second reply of the task joins it; another task's reply is a wake of its own.
+    const joined = reply('You replied to CO-1\'s worker at 09:30 UTC: and more', [first], 10_000, 'r2')
+    expect(joined).toMatchObject({ id: 'r1', reasons: [expect.stringContaining(': go'), expect.stringContaining(': and more')] })
+    expect(enqueue([first], 'CO', ['x'], 0, 'r3', false, { kind: 'reply', about: 'CO-2 (reply)' }).id).toBe('r3')
+    // Not before its time; the autopilot's wake, pending behind it, goes first.
+    const waiting = [first, enqueue([first], 'CO', ['CO-2: stuck'], 0, 'w2')]
+    expect(tick([first], 'idle', REPLY_QUIET_MS - 1).deliver).toBeUndefined()
+    expect(tick(waiting, 'idle', 1000).deliver).toMatchObject({ id: 'w2' })
+    expect(tick([first], 'idle', REPLY_QUIET_MS).deliver).toMatchObject({ id: 'r1', tries: 1 })
+  })
+
+  it('a Reply wake goes once the user paused, a minute after the first reply at the latest', () => {
+    expect(replyAfter(1000, 1000)).toBe(1000 + REPLY_QUIET_MS)
+    // Kept replying: each reply pushes it back, never past a minute after the first.
+    expect(replyAfter(1000, 1000 + 20_000)).toBe(1000 + 20_000 + REPLY_QUIET_MS)
+    expect(replyAfter(1000, 1000 + 50_000)).toBe(1000 + REPLY_BATCH_MS)
+    expect(replyAfter(1000, 1000 + 59_000)).toBe(1000 + REPLY_BATCH_MS)
   })
 
   it('is never delivered in the middle of a turn', () => {

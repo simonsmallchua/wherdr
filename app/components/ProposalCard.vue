@@ -7,6 +7,8 @@
 // user's request behind it (ProposalOrigin), Accept / Refuse and See all
 // changes (ProposalReview). answer: an answered one instead (accepted, refused,
 // replaced): what it changed, the outcome, by whom, when.
+// moot: it was dealt with elsewhere (c.proposalElsewhere: applied or cancelled through another coordinator, already applied):
+// shown as answered, with no buttons.
 // canGoto, goto: in the conversation, the link back to that request.
 import type { CoordinatorView, ProposalAnswer } from '#shared/pm/coordinator'
 import { changeHeadline, changeTitle } from '#shared/pm/workflowChanges'
@@ -15,15 +17,18 @@ const props = defineProps<{ c: CoordinatorView, answer?: ProposalAnswer, canGoto
 const emit = defineEmits<{ goto: [] }>()
 const review = ref(false)
 const { busy, error, answer: send } = useProposalAnswer(() => props.c.project)
-const pending = computed(() => (props.answer ? undefined : props.c.proposal))
+const moot = computed(() => (props.answer ? undefined : props.c.proposalElsewhere))
+const pending = computed(() => (props.answer || moot.value ? undefined : props.c.proposal))
+// What the card describes: the proposal waiting, or the moot one.
+const shown = computed(() => pending.value ?? (moot.value ? props.c.proposal : undefined))
 // An answer made before titles were kept: 'Workflow change'.
-const title = computed(() => (pending.value ? changeTitle(pending.value.changes) : props.answer?.title ?? 'Workflow change'))
-const summary = computed(() => (pending.value ? [changeHeadline(pending.value.changes ?? { all: [], types: [] })].filter(Boolean) : props.answer?.summary ?? []))
+const title = computed(() => (shown.value ? changeTitle(shown.value.changes) : props.answer?.title ?? 'Workflow change'))
+const summary = computed(() => (shown.value ? [changeHeadline(shown.value.changes ?? { all: [], types: [] })].filter(Boolean) : props.answer?.summary ?? []))
 // The task type drawn: the first one changed.
 const drawn = computed(() => pending.value?.changes?.types[0]?.type ?? Object.keys(pending.value?.template?.taskTypes ?? {})[0])
 const outcome = computed(() => {
   const a = props.answer
-  if (!a) return ''
+  if (!a) return moot.value ? tl(`Answered elsewhere: ${moot.value}`) : ''
   const what = ({ accepted: tl('Accepted'), refused: tl('Refused'), replaced: tl('Replaced') } as Record<string, string>)[a.outcome] ?? tl('Refused: the workflow changed since')
   return `${what} ${a.by === 'user' || !a.by ? tl('by you') : `${tl('by')} ${a.by}`} · ${fmtDateTime(a.at)}`
 })
