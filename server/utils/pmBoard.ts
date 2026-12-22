@@ -6,7 +6,7 @@ import { endsMerged, taskGuards, type ActionResult } from '../../shared/pm/actio
 import type { MergeBy, Template } from '../../shared/pm/workflow'
 import { addShot, isImage, needsShots, POINTED_SHOTS, SHOT_FILE_RE, SHOT_TOKEN_HEADER, SHOT_TYPES, shotUrl, type Shot } from '../../shared/pm/shots'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
-import { taskPlan, type Run, type Task } from '../../shared/pm/run'
+import { linkedMerge, taskPlan, type Run, type Task } from '../../shared/pm/run'
 import { boardOrder } from '../../shared/pm/boardOrder'
 import { weightOf, weightText } from '../../shared/pm/weight'
 import { allowedMachines, type Project } from '../../shared/pm/project'
@@ -291,7 +291,7 @@ async function stepActionOf(deps: CoreAdminDeps & { store: PmStore }, task: Task
     let result: ActionResult = run
       ? await runAction({ store, sh: actionShell(deps, runOn(deps, run)) }, {
           task, shown: shownTaskId([p], task.id), ...messageOf(p, task), step: act.step, attempt: act.attempt, action: act.action, by: approved || heldClick ? 'user' : by, guards, worktree: run.worktree, branch: run.branch,
-          reviewed: reviewedCommit(plan, state), ...(approved && state.approved!.commit ? { approved: state.approved!.commit } : {}),
+          pr: linkedMerge(plan, cur), reviewed: reviewedCommit(plan, state), ...(approved && state.approved!.commit ? { approved: state.approved!.commit } : {}),
           halted: async () => !!(await store.task(task.id))?.stopped,
         }).catch((e: Error) => ({ ok: false, error: thrownReason(e) }))
       : { ok: false, error: 'No worktree: the task never started' }

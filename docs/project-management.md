@@ -1612,7 +1612,9 @@ filter row, its title and the buttons stay. The filter row is *All* then one chi
   and its button, with *Open the PR* when the task has one.
 - **The PR** is any link a step gave as its proof (`evidence: ["link"]`, such as
   a PR the worker opened with its own Bitbucket or GitLab tool) or the one the
-  engine's `github.pr` opened. A pull request address from GitHub, Bitbucket,
+  engine's `github.pr` opened. At a `github.merge` step the engine follows it
+  either way: merged on GitHub, whoever merged it (you, a merge queue), the step
+  ends as merged. A pull request address from GitHub, Bitbucket,
   GitLab or Azure DevOps is added to the card's links as *PR #12*, and opens
   from *Open the PR* at the merge step, or after a refused merge.
 - **A PR to merge on your Git host** (a step you end that checks the merge,

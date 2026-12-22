@@ -167,11 +167,23 @@ printf '%s\\n' "\${cur#* }"`,
   // \n of a commit message into a line break, cutting the JSON. Commits are
   // kept to their oids. Only gh's JSON line is read, its stderr apart; none:
   // gh's output as it was, unreadable, tried again.
+  // $2: the PR its worker linked, when no step of the engine opened it: that one
+  // only, never another PR of the branch; merged, it is found from any branch.
   prInfo: `${IN} h=$(git rev-parse HEAD) || exit 1
 o=$(gh pr list --head "$1" --state open --json url,baseRefName,headRefOid,mergeStateStatus,statusCheckRollup,files,additions,deletions,commits -q 'map(.commits |= map({oid}))' 2>"$_e") || { cat "$_e"; exit 1; }
 j=$(printf '%s\\n' "$o" | grep '^\\[' | tail -1)
 [ -n "$j" ] || { printf '%s\\n' "$h" "$o"; exit 0; }
-if [ "$j" = "[]" ]; then
+if [ -n "$2" ]; then
+  case "$j" in *"\\"url\\":\\"$2\\""*) ;; *)
+    v=$(gh pr view "$2" --json state,url,baseRefName,headRefOid -q '.state+" "+.headRefOid+" "+.url+" "+({url,baseRefName,headRefOid,merged:true} | tojson)' 2>"$_e") || { cat "$_e"; exit 1; }
+    v=$(printf '%s\\n' "$v" | grep -E '^[A-Z]+ [0-9a-f]{40} ' | tail -1)
+    read -r s p u pj <<EOF
+$v
+EOF
+    if [ "$s" = MERGED ]; then ${HOLDS} || pj=$(printf '%s\\n' "$pj" | sed 's/}$/,"stray":true}/'); j="[$pj]"
+    else case "$j" in *"\\"url\\":\\"$u\\""*) ;; *) j="[]";; esac; fi;;
+  esac
+elif [ "$j" = "[]" ]; then
   m=$(gh pr list --head "$1" --state merged --json url,baseRefName,headRefOid -q '.[] | .headRefOid+" "+(. + {merged: true} | tojson)' 2>"$_e") || { cat "$_e"; exit 1; }
   m=$(printf '%s\\n' "$m" | grep -E '^[0-9a-f]{40} ')
   while read -r p pj; do [ -n "$p" ] && ${HOLDS} && { j="[$pj]"; break; }; done <<EOF

@@ -10,7 +10,7 @@ import { isTransient, prReady, type PrInfo } from './actions'
 import { isProtected, type ResolvedGuards } from './guards'
 import { NOT_PUSHED, mergeGoesOn } from './mergeQueue'
 import { DEFAULT_ROUNDS, waitsToMerge, type PlannedStep } from './steps'
-import type { Task } from './run'
+import { linkedMerge, type Task } from './run'
 import { blockOf } from './selfFix'
 
 export interface PrState extends PrInfo { mergeStateStatus?: string }
@@ -99,9 +99,10 @@ export function nextMove(f: MechFacts): { move: Move, key: string } | undefined 
   if (step.ends === 'action' && !s.acting && s.yourTurn?.reason === 'action' && RETRIED.includes(step.action!.kind) && !step.guarded
     && isTransient(1, s.yourTurn.badge) && (s.tries?.[step.id] ?? 0) < 3)
     return pick(`retry:${step.id}:${s.tries?.[step.id] ?? 0}`, { kind: 'retry-action', step: step.id })
-  // The rest needs the task's open PR, at its commit, opened by an earlier step.
+  // The rest needs the task's open PR, at its commit, opened by an earlier step
+  // (its base is the step's), or by its worker and linked (its base is its own).
   const prStep = plan.slice(0, s.at).findLast(p => p.action?.kind === 'github.pr')
-  const base = prStep?.action?.base
+  const base = prStep?.action?.base ?? (linkedMerge(plan, s) ? pr?.baseRefName : undefined)
   if (!pr || !head || !base) return
   // The guards decide, a protected branch too (merge.protected: engine).
   // A merge step waiting for the user: watched while it waits; once the user
@@ -116,9 +117,10 @@ export function nextMove(f: MechFacts): { move: Move, key: string } | undefined 
     ? pick(mergeKey, { kind: 'merge', url: pr.url, base: pr.baseRefName })
     : undefined)
   // Merged on GitHub already, whatever its head: nothing to fix on it, the merge
-  // step records it, even after an attempt of its own that was refused, and
-  // even when the guard keeps that branch for the user (they merged it, or approved it).
-  const mergeStep = step.action?.kind === 'github.merge' && (step.ends === 'action' || (waits && !!s.approved))
+  // step records it, even after an attempt of its own that was refused, even
+  // when the guard keeps that branch for the user, and even before they approved
+  // it: whoever merged it, nothing is left to approve.
+  const mergeStep = step.action?.kind === 'github.merge' && (step.ends === 'action' || waits)
   if (pr.merged) return mergeStep ? pick(`merged:${pr.url}`, { kind: 'merge', url: pr.url, base: pr.baseRefName }) : undefined
   // One catch-up at a time: run again once the agent committed its conflict resolution (a new head).
   if (waits && s.catchUp) {

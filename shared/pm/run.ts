@@ -5,7 +5,7 @@ import type { Project } from './project'
 import { checkPrefs, modelMisfit, modelProgram, programName, reviewerCheck, validModel, type ContextSpec, type Program, type TextPref, type WorkflowError, type Prefs, type Step, type Template, type Weight } from './workflow'
 import { commandWords, resolveAgent, type AgentRef, type NamedAgent } from './namedAgents'
 import type { ContextFolder } from './context'
-import { fillBase, planSteps, type StepState } from './steps'
+import { fillBase, planSteps, type PlannedStep, type StepState } from './steps'
 import { needsShots, shotMode } from './shots'
 import type { Stopped } from './stop'
 import type { Report } from './report'
@@ -143,6 +143,18 @@ export const linkedPr = <P extends { url: string }>(prs: P[], link: string | und
 // A task's PR, when a step or its worker linked one (a worker's report, the PR step's proof): the last linked.
 export const prLink = (t: Pick<Task, 'links' | 'step'>) =>
   [...(t.links ?? []).map(l => l.url), ...Object.values(t.step?.proofs ?? {}).map(p => p?.link ?? '')].map(prUrl).filter(Boolean).at(-1)
+
+// The task's PR as its steps recorded it: the one its github.pr step opened,
+// else the last PR a step gave as its proof (its worker opened it).
+const opensPr = (p: PlannedStep) => p.action?.kind === 'github.pr'
+export const taskPr = (plan: PlannedStep[], s: Pick<StepState, 'proofs'> | undefined) =>
+  plan.filter(opensPr).map(p => s?.proofs[p.id]?.link).findLast(l => !!l)
+  ?? plan.map(p => prUrl(s?.proofs[p.id]?.link ?? '')).findLast(l => !!l)
+// At a github.merge step no github.pr step comes before: the PR a step linked, which that step merges.
+export const linkedMerge = (plan: PlannedStep[], s: Pick<StepState, 'at' | 'proofs'>) =>
+  plan[s.at]?.action?.kind === 'github.merge' && !plan.slice(0, s.at).some(opensPr) ? taskPr(plan.slice(0, s.at), s) : undefined
+// The engine follows its PR: an earlier step opened it, or it is at the merge of a linked one.
+export const followsPr = (plan: PlannedStep[], s: Pick<StepState, 'at' | 'proofs'>) => plan.slice(0, s.at).some(opensPr) || !!linkedMerge(plan, s)
 
 export interface TaskLogEntry { at: number, by: string, text: string }
 export type SpecNote = TaskLogEntry

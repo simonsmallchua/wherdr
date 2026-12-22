@@ -12,7 +12,7 @@ import { MAIN } from '../../shared/pm/coordinator'
 import { inMergeQueue, mergeAfterWake, mergeOrder, ordinal, queueOut } from '../../shared/pm/mergeQueue'
 import { awaitsHolder } from '../../shared/pm/blocked'
 import { caughtUpSettled, onEvent, reviewedCommit, waitsToMerge, type PlannedStep, type StepEvent } from '../../shared/pm/steps'
-import { LABEL, isLoginPrompt, refusedModelOf, linkedPr, prLink, taskPlan, trustKeys, waitOf, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
+import { LABEL, followsPr, isLoginPrompt, refusedModelOf, linkedMerge, linkedPr, prLink, taskPlan, trustKeys, waitOf, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { agyTrustKeys } from './agyLaunch'
 import { PATH_SETUP } from './coreCreate'
 import { HerdrError } from './herdr'
@@ -572,8 +572,9 @@ async function followTask(deps: PmLaunchDeps, id: string, runs: Run[], now: numb
   const facts: MechFacts = { task, plan, guards, branch: run.branch, agentBusy: false, now }
   if (task.state === 'waiting' && task.waitKind === 'auth') {
     facts.loggedIn = (await exec(deps, on, `${PATH_SETUP}\n${LOGIN_SCRIPT}`, [run.program]).catch(() => null))?.code === 0
-  } else if (task.step && plan.slice(0, task.step.at).some(s => s.action?.kind === 'github.pr')) {
-    const r = await sh(SCRIPT.prInfo, [run.worktree, run.branch])
+  } else if (task.step && followsPr(plan, task.step)) {
+    const link = linkedMerge(plan, task.step)
+    const r = await sh(SCRIPT.prInfo, [run.worktree, run.branch, ...(link ? [link] : [])])
     const info = r.code === 0 ? readPrInfo(r.out) : undefined
     // Its action ran or started while the PR was read: this copy is old, the next tick follows it.
     if (await changed(deps, task)) return
@@ -609,8 +610,8 @@ async function followTask(deps: PmLaunchDeps, id: string, runs: Run[], now: numb
     if (ci?.red && !facts.agentBusy && !task.mech?.[`rerun:${ci.head}`] && !task.mech?.[`red:${ci.head}`])
       facts.infra = infraLog((await sh(SCRIPT.failedLog, [run.worktree, ci.head]).catch(() => null))?.out ?? '')
   } else if (prLink(task)) {
-    // A PR its worker opened (no PR step): read for its base only, the branch
-    // line's; the one linked, not another PR of the branch. Not found: left as it was.
+    // A PR its worker opened, before its merge step (or with none): read for its base only,
+    // the branch line's; the one linked, not another PR of the branch. Not found: left as it was.
     const link = prLink(task), r = await sh(SCRIPT.prInfo, [run.worktree, run.branch]).catch(() => null)
     // Unreadable: read again next tick.
     const pr = linkedPr(r?.code === 0 ? readPrInfo(r.out)?.prs ?? [] : [], link)

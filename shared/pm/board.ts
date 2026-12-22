@@ -4,7 +4,7 @@
 // puts it in Your turn, whatever its step, with a badge saying what to do.
 import { actionField, type Holder } from './workflow'
 import { caughtUpSettled, stepLabels, waitsToMerge, type PlannedStep, type StepState } from './steps'
-import type { Run, SpecNote, Task, WaitKind } from './run'
+import { followsPr, type Run, type SpecNote, type Task, type WaitKind } from './run'
 import { notStarted, type Stopped } from './stop'
 import { HANDLE_AFTER_MS, stallOf, stallTurn, type Stall } from './blocked'
 import { afterIds, mergeAfterIds } from './advance'
@@ -405,7 +405,7 @@ export function cardStatus(c: Pick<Card, 'plan' | 'state' | 'stopped' | 'prNow' 
   const failed = s.yourTurn?.reason === 'action' ? s.yourTurn.error ?? '' : undefined
   if (kind === 'pipeline.watch' && s.acting) return { text: s.watch?.warning ?? 'watching the pipeline', tone: 'wait' }
   if (kind === 'github.pr') return s.acting ? { text: 'opening the PR', tone: 'wait' } : failed !== undefined ? refused(failed) : undefined
-  const opened = c.plan.slice(0, s.at).some(p => p.action?.kind === 'github.pr') ? c.prNow : undefined
+  const opened = followsPr(c.plan, s) ? c.prNow : undefined
   // Mergeable on GitHub, but a review is still ahead (or under way): not ready to merge yet.
   const pr = opened === 'ready to merge' && c.plan.slice(s.at).some(p => p.ends === 'verdict') ? 'review pending' : opened
   const approval = s.approved && !s.acting ? { approved: s.approved.at } : {}

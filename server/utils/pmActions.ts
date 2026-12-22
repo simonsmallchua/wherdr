@@ -30,6 +30,7 @@ export interface ActionJob {
   guards: ResolvedGuards
   worktree: string
   branch: string
+  pr?: string // github.merge: the PR its worker linked, when no github.pr step opened it (run.ts linkedMerge)
   allowed?: string[] // protected branches the task already reached through you
   reviewed?: string // a PR merge: the commit the last review passed
   approved?: string // github.merge: the commit the user approved; the interface changed since → asked again
@@ -214,7 +215,7 @@ async function perform(deps: ActionDeps, job: ActionJob, resumed = false): Promi
       let pushed = false, synced = false, unread = 0, cut = 0
       const kept = new Set<string>()
       for (;;) {
-        const r = await run(deps, SCRIPT.prInfo, [wt, branch])
+        const r = await run(deps, SCRIPT.prInfo, [wt, branch, ...(job.pr ? [job.pr] : [])])
         if (r.code !== 0) return fail(r)
         const info = readPrInfo(r.out)
         if (!info) {

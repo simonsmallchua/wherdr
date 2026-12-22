@@ -4,11 +4,11 @@
 // path (pmMechanic.ts); an archived task ends as merged. Open: why it waits,
 // and a merge the engine may do is tried again on its next pass. Closed: said,
 // with Archive offered.
-import { checkable, mergedArchive, openWhy, PR_VIEW_FIELDS, taskPr, type GhCheck, type PrView } from '../../shared/pm/ghCheck'
+import { checkable, mergedArchive, openWhy, PR_VIEW_FIELDS, type GhCheck, type PrView } from '../../shared/pm/ghCheck'
 import { errorText, prReady, taskGuards } from '../../shared/pm/actions'
 import { requiredChecks } from '../../shared/pm/board'
 import { mayMerge } from '../../shared/pm/guards'
-import { prLink, taskPlan, type Task } from '../../shared/pm/run'
+import { prLink, taskPlan, taskPr, type Task } from '../../shared/pm/run'
 import { waitsToMerge } from '../../shared/pm/steps'
 import { actionShell } from './pmActions'
 import { stepAction, userClose } from './pmBoard'
