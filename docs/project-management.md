@@ -1463,7 +1463,7 @@ few minutes, tap Home's **Tasks to review** card or the board's **To review**
 what waits for you open it too, over the page you are on): it shows what waits for you
 one at a time, under a **filter row**: *All* with its count, then one chip per project that has something waiting
 (its key badge, name and count; the selected chip is filled, and the row wraps on a phone). It opens on *All*, or on
-that project's chip when you came from it (a coordinator's *n waiting for you*, the board with a project picked); *All* is one tap
+that project's chip when you came from it (a coordinator's *n need you*, the board with a project picked); *All* is one tap
 away. The pick is never kept: the next opening starts on *All* again. A task to approve shows its key (a tap copies it, as on the task
 sheet), title and project, its
 [TL;DR](#tldr), its [To review](#to-review) chips, its newest screenshots (the sheet's viewer, before and after
@@ -1504,14 +1504,14 @@ snoozed item comes back when its time ends, if it still waits for you, or sooner
 something new happens on the task. A dismissed one stays away until something new
 happens on the task: a new step, a new block or question, a new timeout. A pause that
 only moves the step's deadline is nothing new. They are kept on the server, so every device and every count
-(Home's card, the board's *To review*, the coordinators' *n waiting for you*) follows. *N hidden* under the filter
+(Home's card, the board's *To review*, the coordinators' *n need you*) follows. *N hidden* under the filter
 has **Show**, which brings them all back.
 
 A task you see handled elsewhere (done, stopped, moved on, answered) keeps only its *Handled elsewhere* line, with no action
 and no earlier error, until you move on.
 
 One rule counts what waits for you, everywhere: *Tasks to review*, Home's card, the board's *To review*
-and the coordinators' *n waiting for you* list the same tasks. A task whose step waits
+and the coordinators' *n need you* list the same tasks. A task whose step waits
 for you while its agent is seen working (you replied to it, or it redoes something) shows as *working*
 with its agent, not *waiting for you*, and leaves those counts and *Tasks to review* until the agent is
 idle again; then it comes back as waiting, read again with the agent's new words. Only the reading

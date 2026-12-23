@@ -3,6 +3,7 @@
 // that question has left the screen (see coreNav).
 // Keys from the key bar: the agent's screen is read again at the next polls, so a
 // "Not sent" draft follows the key at once (and its Clear matches Claude's field).
+import { userAnswered } from '../utils/pmCoordinator'
 import { userWrote } from '../utils/pmTalk'
 import { pmStore } from '../utils/pmStore'
 import { replyTarget, sendThenLog, userRepliedTo, type ReplyTarget } from '../utils/pmReply'
@@ -21,9 +22,11 @@ export default defineApi(async (_event, b) => {
   // Typed by this request (not a retry) to a task's agent: its task and coordinators learn it (pmReply.ts),
   // as for a message from the conversation (prompt.post.ts); its run and the agent's response noted before the send.
   let target: ReplyTarget | undefined
-  return sendThenLog(
+  const sent = await sendThenLog(
     beforeSend => coreInput({ ...base, refresh: () => { if (id) coreScreens().keyed(id); base.refresh() } }, b, { beforeSend }),
     async () => { target = await replyTarget(pmStore(), terminal, text).catch(() => undefined) },
     () => userRepliedTo(pmStore(), terminal, text, Date.now(), target ?? null),
   )
+  await userAnswered(pmStore(), text.trim() ? terminal : undefined).catch(() => {})
+  return sent
 })

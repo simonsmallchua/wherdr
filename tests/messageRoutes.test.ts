@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const wrote = vi.fn()
 const noted = vi.fn(async () => {})
+const answered = vi.fn(async () => {})
 vi.mock('../server/utils/pmTalk', () => ({ userWrote: wrote }))
-vi.mock('../server/utils/pmCoordinator', () => ({ userMessageTo: noted }))
+vi.mock('../server/utils/pmCoordinator', () => ({ userMessageTo: noted, userAnswered: answered }))
 vi.mock('../server/utils/pmStore', () => ({ pmStore: () => ({}) }))
 
 const calls: string[] = []
@@ -30,7 +31,7 @@ async function routes() {
   return { prompt: await handler('../server/api/prompt.post'), input: await handler('../server/api/input.post') }
 }
 
-beforeEach(() => { calls.length = 0; wrote.mockClear(); noted.mockClear(); vi.resetModules() })
+beforeEach(() => { calls.length = 0; wrote.mockClear(); noted.mockClear(); answered.mockClear(); vi.resetModules() })
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('POST /api/prompt', () => {
@@ -75,5 +76,14 @@ describe('POST /api/input', () => {
     const { input } = await routes()
     await expect(input({}, { pane_id: 't1', keys: ['enter'], client_id: 'bad' })).resolves.toEqual({ ok: true })
     expect(calls).toEqual(['terminal.keys'])
+  })
+
+  it('notes a typed answer once it is sent, never a refused one or a key alone', async () => {
+    const { input } = await routes()
+    await expect(input({}, { pane_id: 't1', text: 'hi', keys: ['tab'] })).rejects.toMatchObject({ code: 'unsupported' })
+    await input({}, { pane_id: 't1', keys: ['enter'] })
+    expect(answered.mock.calls.filter(([, t]: unknown[]) => t)).toEqual([])
+    await input({}, { pane_id: 't1', text: 'hi', keys: ['enter'] })
+    expect(answered).toHaveBeenLastCalledWith(expect.anything(), 'm/t1')
   })
 })
