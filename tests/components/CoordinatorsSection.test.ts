@@ -459,6 +459,29 @@ it("'n waiting for you' opens the one waiting task, or several: a member's Tasks
   } finally { reviewOpen.value = false; reviewContext.value = null; await router.replace('/') }
 })
 
+it("a project's row counts its tasks whatever its coordinator's state, 'n waiting for you' leading to them (#1174)", async () => {
+  herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1')] }
+  views = [
+    view('RUN', { terminal: 'host/t1', work: { working: 1, waiting: [] } }),
+    view('STOP', { terminal: 'host/t2', ran: { program: 'claude' }, work: { working: 2, waiting: ['STOP-1', 'STOP-2'] } }),
+    view('NEW', { work: { working: 0, waiting: ['NEW-1'] } }),
+    view('IDLE', { terminal: 'host/t3', work: { working: 0, waiting: [], changedAt: 5 } }),
+  ]
+  const router = useRouter()
+  try {
+    w = await mountSuspended(CoordinatorsSection)
+    const row = (key: string) => w!.find(`[data-order-id="${key}"]`)
+    await vi.waitFor(() => expect(row('STOP').find('[data-testid="workspace-counts"]').text()).toBe('2 working · 2 waiting for you'))
+    expect(row('RUN').find('[data-testid="workspace-counts"]').text()).toBe('1 working')
+    expect(row('NEW').find('[data-testid="workspace-counts"]').text()).toBe('1 waiting for you')
+    expect(row('IDLE').find('[data-testid="workspace-counts"]').exists()).toBe(false)
+    await row('STOP').find('[data-testid="workspace-waiting"]').trigger('click')
+    expect([reviewContext.value, reviewOpen.value]).toEqual(['STOP', true])
+    await row('NEW').find('[data-testid="workspace-waiting"]').trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.query.task).toBe('NEW-1'))
+  } finally { reviewOpen.value = false; reviewContext.value = null; await router.replace('/') }
+})
+
 it("a workspace with no members still shows its own waiting feature, one tap from its sheet (WHR-480)", async () => {
   herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1')] }
   views = [view('WS', { terminal: 'host/t1', workspace: { members: [], working: 0, waiting: ['WS-1'] } })]

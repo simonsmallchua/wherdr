@@ -59,9 +59,6 @@ it('a stopped or not started one is not active, whatever its last message or tas
   expect(active({ work: { working: 1, waiting: [] } }, off)).toBe(true)
   expect(active({ work: { working: 0, waiting: ['CO-1'] } }, off)).toBe(true)
   expect(active({}, { ...off, atWork: new Set(['CO']) })).toBe(true)
-  // A parked task runs no agent.
-  expect(active({ work: { working: 1, waiting: [], parked: 1 } }, off)).toBe(false)
-  expect(active({ work: { working: 2, waiting: [], parked: 1 } }, off)).toBe(true)
   // A workspace: its members' tasks now, not their last change.
   const ws = (wa: Partial<CoordinatorView['work']>) => ({ working: 0, waiting: [], ...wa, members: [{ key: 'PA', name: 'PA', ...none, changedAt: NOW }, { key: 'WA', name: 'WA', ...none, ...wa }] })
   expect(active({ workspace: ws({ changedAt: NOW }) }, off)).toBe(false)
@@ -73,5 +70,6 @@ it('a stopped or not started one is not active, whatever its last message or tas
 it("a project's counts give its tasks' last change, none before one started", () => {
   expect(workCounts([{ id: 'CO-1', state: 'todo' } as Task], [])).toEqual(none)
   expect(workCounts([{ id: 'CO-1', state: 'todo', marks: [{ at: 5, step: 0 }] }, { id: 'CO-2', state: 'todo', marks: [{ at: 3, step: 0 }] }] as Task[], [])).toEqual({ ...none, changedAt: 5 })
-  expect(workCounts([{ id: 'CO-1', state: 'working', parked: { on: 'CO-2' } }, { id: 'CO-2', state: 'working' }] as unknown as Task[], [])).toEqual({ working: 2, waiting: [], parked: 1 })
+  // A parked task runs no agent.
+  expect(workCounts([{ id: 'CO-1', state: 'working', parked: { on: 'CO-2' } }, { id: 'CO-2', state: 'working' }] as unknown as Task[], [])).toEqual({ working: 1, waiting: [] })
 })

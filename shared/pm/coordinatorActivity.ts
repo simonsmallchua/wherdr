@@ -4,8 +4,7 @@ import type { CoordinatorView, WorkCounts } from './coordinator'
 
 export const ACTIVE_MS = 24 * 3_600_000
 const recent = (at: number | undefined, now: number) => !!at && now - at < ACTIVE_MS
-// A parked task runs no agent: it is not at work.
-const atWorkNow = (w?: WorkCounts) => !!w && (w.working > (w.parked ?? 0) || !!w.waiting.length)
+const atWorkNow = (w?: WorkCounts) => !!w && (!!w.working || !!w.waiting.length)
 
 // What the client sees live. running: the coordinator has its terminal (not stopped, not "not started");
 // status: its pane's state, none while its machine is offline; atWork: the projects whose task agents

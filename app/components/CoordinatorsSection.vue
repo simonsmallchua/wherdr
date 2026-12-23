@@ -10,6 +10,7 @@
 // its members' tasks working and waiting for the user, and their
 // key badges (a small square on one with a task waiting), which a tap expands into
 // the list (one tap opens a member's board), each member with its own counts.
+// Any other row has the same counts under it, stopped or not started too.
 // "n waiting for you" leads to the waiting task (openWaiting).
 // Their order is the user's (drag a row by its handle, or long press it on a
 // phone), and Move to hidden (or a drop on the group) puts one in the Hidden
@@ -116,7 +117,7 @@ const sub = (c: CoordinatorView) => {
   return `${program} · ${tl('Not started')}`
 }
 const startError = (c: CoordinatorView) => coordinatorStartErrors.value[c.project]
-// "n waiting for you" tapped: one task opens its sheet; several, a member's open
+// "n waiting for you" tapped: one task opens its sheet; several, a project's (a member's too) open
 // Tasks to review on that project, a workspace's its board (Tasks to review has no workspace filter).
 function openWaiting(ids: string[], project: string, member: boolean) {
   if (dnd.swallowClick()) return
@@ -124,8 +125,10 @@ function openWaiting(ids: string[], project: string, member: boolean) {
   if (!member) return navigateTo(coordinatorBoardPath(project))
   showReview(true, project)
 }
-// Under a workspace's row: its members' badges, and its counts (its own features' too, members or not).
-const hasStrip = (c: CoordinatorView) => !!c.workspace && (!!membersShown(c).length || !!c.workspace.working || !!c.workspace.waiting.length)
+// Under a row, whatever its coordinator's state: its project's counts; a workspace's: its members'
+// badges, and its counts (its own features' too, members or not).
+const countsOf = (c: CoordinatorView) => c.workspace ?? c.work
+const hasStrip = (c: CoordinatorView) => !!membersShown(c).length || !!countsOf(c)?.working || !!countsOf(c)?.waiting.length
 // The workspace whose members are listed (one at a time).
 const membersOpen = ref('')
 function toggleMembers(c: CoordinatorView) {
@@ -272,7 +275,7 @@ onUnmounted(() => clearInterval(timer))
               <UIcon v-else :name="coordinatorPane(c) ? 'i-lucide-chevron-right' : 'i-lucide-play'" class="coord-go" />
             </button>
             </UContextMenu>
-            <template v-if="c.workspace && hasStrip(c)">
+            <template v-if="hasStrip(c)">
               <div class="ws-strip" :class="{ aside: g.key === 'hidden' }">
               <button
                 v-if="membersShown(c).length" type="button" class="ws-members" :aria-expanded="membersOpen === c.project"
@@ -281,7 +284,7 @@ onUnmounted(() => clearInterval(timer))
                 <span v-for="m in membersShown(c)" :key="m.key" class="ws-badge" :class="{ waits: liveCounts(m, taskAgentWorking).waiting.length }"><ProjectBadge :text="m.label ?? m.key" :color="m.color" /></span>
                 <UIcon name="i-lucide-chevron-down" class="ws-chevron" :class="{ open: membersOpen === c.project }" />
               </button>
-              <WorkspaceCounts :counts="c.workspace" class="ws-counts" @open="ids => openWaiting(ids, c.project, false)" />
+              <WorkspaceCounts v-if="countsOf(c)" :counts="countsOf(c)!" class="ws-counts" @open="ids => openWaiting(ids, c.project, !c.workspace)" />
               </div>
               <ul v-if="membersOpen === c.project" class="ws-member-list" data-testid="workspace-member-list">
                 <li v-for="m in membersShown(c)" :key="m.key" class="ws-member-row" data-testid="workspace-member">

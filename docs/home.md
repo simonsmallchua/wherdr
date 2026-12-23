@@ -139,6 +139,10 @@ from `agy models` on the project's home machine, where the native `agy` CLI must
 installed and signed in. It starts a fresh conversation on every restart with Antigravity,
 keeping the coordinator's folder and memory. See [Restarting with Antigravity](project-management.md#restarting-with-antigravity).
 
+Under a row whose project has tasks at work or waiting for you, a line counts them (*2 working · 1
+waiting for you*), whatever the coordinator's state, stopped or not started too. *n waiting for you*
+is a link: one task opens its sheet; several open *Tasks to review* on the project's chip.
+
 A [workspace](workspaces.md)'s coordinator is its **workspace row**, in the same list (its
 members have none of their own): its key badge and name, its coordinator's state, then its
 members' key badges with how many tasks are *working* and *waiting for you* (*2 working · 1
