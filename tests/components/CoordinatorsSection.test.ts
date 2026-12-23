@@ -485,6 +485,22 @@ it("a project's row counts its tasks whatever its coordinator's state, 'n need y
   } finally { reviewOpen.value = false; reviewContext.value = null; await router.replace('/') }
 })
 
+it('opening a running coordinator changes no row while its page loads', async () => {
+  herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1')] }
+  views = [view('RUN', { terminal: 'host/t1', work: { working: 0, waiting: ['RUN-1'] } }), view('NEW')]
+  let loaded = () => {}
+  navigate.mockImplementationOnce(() => new Promise<void>((r) => { loaded = r }))
+  w = await mountSuspended(CoordinatorsSection)
+  const section = () => w!.find('[data-testid="coordinators"]').html()
+  await vi.waitFor(() => expect(w!.findAll('[data-testid="coordinator-row"]')).toHaveLength(2))
+  const before = section()
+  await w.find('[data-order-id="RUN"] [data-testid="coordinator-row"]').trigger('click')
+  await vi.waitFor(() => expect(navigate).toHaveBeenCalled())
+  await nextTick()
+  expect(section()).toBe(before)
+  loaded()
+})
+
 it("a workspace with no members still shows its own waiting feature, one tap from its sheet (WHR-480)", async () => {
   herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1')] }
   views = [view('WS', { terminal: 'host/t1', workspace: { members: [], working: 0, waiting: ['WS-1'] } })]

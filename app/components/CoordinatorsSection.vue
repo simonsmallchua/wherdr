@@ -87,6 +87,8 @@ const showError = (c: CoordinatorView, e: unknown) => {
 function open(c: CoordinatorView) {
   if (busy.value || rowMenu.swallowClick() || dnd.swallowClick()) return
   if (coordinatorStopped(c)) { stopped.value = c; return }
+  // Running, it only opens: nothing starts, so no row changes under the click.
+  if (coordinatorPane(c)) { error.value = ''; void openCoordinator(c).catch(e => showError(c, e)); return }
   void run(c, () => openCoordinator(c))
 }
 
