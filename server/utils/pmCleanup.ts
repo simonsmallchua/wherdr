@@ -14,6 +14,10 @@ import { KILL_UNDER } from '../../shared/pm/procs'
 import { countKilled } from './pmProcs'
 import { pmDir, shortTmp } from './pmHome'
 
+// git records a worktree by its real path: $dir, reached through a link (a
+// linked home, a linked TMPDIR), is compared as that one.
+const REAL_DIR = `dir=$(cd "$dir" && pwd -P) || exit 1`
+
 // $admin: the worktree's folder in the repository's git dir, found from the
 // repository (its own .git file may be gone when a removal stopped halfway).
 const ADMIN_OF = `admin=
@@ -31,6 +35,7 @@ export const WORKTREE_PROBE_SCRIPT = `repo=$1 dir=$2 branch=$3 merged=
 [ -n "$4" ] && git -C "$repo" cat-file -e "$4^{commit}" 2>/dev/null && merged=$4
 e=0 l=0 d=0 refs=
 if [ -d "$dir" ]; then e=1
+  ${REAL_DIR}
   git -C "$repo" worktree list --porcelain | grep -qxF "worktree $dir" && l=1
   if [ $l = 1 ]; then
     ${ADMIN_OF}
@@ -66,6 +71,7 @@ export const REMOVING = 'wherdr: removing it'
 export const WORKTREE_REMOVE_SCRIPT = `repo=$1 dir=$2 branch=$3
 ${KILL_UNDER}
 if [ -d "$dir" ]; then
+  ${REAL_DIR}
   ${ADMIN_OF}
   force=
   if [ -n "$admin" ]; then

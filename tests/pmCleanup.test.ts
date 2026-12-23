@@ -99,6 +99,32 @@ describe('removing a squash-merged worktree, in a temporary folder', () => {
   })
 })
 
+describe('a worktree reached through a link (a linked home)', () => {
+  it('is known to git: its changes keep it, then it is removed with its branch, one left halfway too', () => {
+    const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pm-linked-')))
+    const sh = (script: string, ...args: string[]) => execFileSync('sh', ['-c', script, 'sh', ...args], { encoding: 'utf8' })
+    try {
+      const home = path.join(real, 'home'), repo = path.join(home, 'repo')
+      fs.mkdirSync(path.join(real, 'disk'))
+      fs.symlinkSync(path.join(real, 'disk'), home)
+      sh('git init -q "$1" && echo a > "$1/a.txt" && git -C "$1" add . && git -C "$1" -c user.name=t -c user.email=t@example.com commit -q -m init', repo)
+      for (const id of ['WH-1', 'WH-2']) sh('git -C "$1" worktree add -q -b task/$3 "$2/$3"', repo, home, id)
+      const wt = path.join(home, 'WH-1'), half = path.join(home, 'WH-2')
+      fs.writeFileSync(path.join(wt, 'notes.txt'), 'wip')
+      expect(parseFacts(sh(WORKTREE_PROBE_SCRIPT, repo, wt, 'task/WH-1'))).toMatchObject({ exists: true, listed: true, dirty: 1 })
+      expect(() => sh(WORKTREE_REMOVE_SCRIPT, repo, wt, 'task/WH-1', '1')).toThrow()
+      fs.rmSync(path.join(wt, 'notes.txt'))
+      sh('git -C "$1" worktree lock --reason "$3" "$2" && rm "$2/a.txt" "$2/.git"', repo, half, REMOVING)
+      for (const [dir, branch] of [[wt, 'task/WH-1'], [half, 'task/WH-2']] as const) {
+        expect(parseFacts(sh(WORKTREE_PROBE_SCRIPT, repo, dir, branch))).toMatchObject({ exists: true, listed: true, dirty: 0 })
+        sh(WORKTREE_REMOVE_SCRIPT, repo, dir, branch, '1')
+        expect(fs.existsSync(dir)).toBe(false)
+        expect(sh('git -C "$1" branch --list "$2"', repo, branch)).toBe('')
+      }
+    } finally { fs.rmSync(real, { recursive: true, force: true }) }
+  }, 30_000)
+})
+
 describe('a worktree an earlier removal left halfway, in a temporary folder', () => {
   it('only tracked files deleted (its .git file too): finished; a file changed besides: kept', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-half-'))
