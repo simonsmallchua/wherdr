@@ -131,15 +131,13 @@ export interface CoordinatorView {
   skips?: WakeSkip[], started?: { task: string, title: string, at: number }[], pace?: PaceGauge
   // A workspace's coordinator (workspace.ts): its tab group, its members and their tasks at work or waiting for the user.
   workspace?: WorkspaceView
-  // Any other project's coordinator: its tasks at work, waiting for the user or changed, when any.
+  // Any other project's coordinator: its tasks at work or waiting for the user, when any.
   work?: WorkCounts
-  // Its last message: the user's, a relay's or a wake's.
-  messageAt?: number
 }
 // Tasks at work (stalled ones too), and the ids of those waiting for the user; needsPerson: those of them
-// that keep waiting while their agent works (needsPerson in board.ts), when any; changedAt: when a step or turn
-// of one of them last changed (Task.marks). A parked task (park.ts) runs no agent: it is not working.
-export interface WorkCounts { working: number, waiting: string[], needsPerson?: string[], changedAt?: number }
+// that keep waiting while their agent works (needsPerson in board.ts), when any.
+// A parked task (park.ts) runs no agent: it is not working.
+export interface WorkCounts { working: number, waiting: string[], needsPerson?: string[] }
 export interface WorkspaceView extends WorkCounts { group?: string, members: ({ key: string, name: string, label?: string, color?: ProjectColor } & WorkCounts)[] }
 
 // Waiting: the cards the board's Tasks to review lists (waitsOnYou: snoozed and dismissed ones are not counted).
@@ -148,8 +146,7 @@ export const workCounts = (tasks: Task[], cards: Card[]): WorkCounts => {
   const waits = new Set(cards.filter(c => waitsOnYou(c)).map(c => c.id))
   const waiting = tasks.filter(t => waits.has(t.id)).map(t => t.id)
   const person = new Set(cards.filter(c => waits.has(c.id) && needsPerson(c)).map(c => c.id)), urgent = waiting.filter(id => person.has(id))
-  const changedAt = tasks.reduce((at, t) => Math.max(at, t.marks?.at(-1)?.at ?? 0), 0)
-  return { working: tasks.filter(t => !t.parked && !waits.has(t.id) && ['working', 'stalled'].includes(taskStatus(t))).length, waiting, ...(urgent.length ? { needsPerson: urgent } : {}), ...(changedAt ? { changedAt } : {}) }
+  return { working: tasks.filter(t => !t.parked && !waits.has(t.id) && ['working', 'stalled'].includes(taskStatus(t))).length, waiting, ...(urgent.length ? { needsPerson: urgent } : {}) }
 }
 
 // The counts as the client sees them: a waiting task whose agent works (`working`, from the live panes)

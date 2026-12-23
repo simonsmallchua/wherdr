@@ -7,7 +7,7 @@ import { readBody, setResponseStatus } from 'h3'
 import CoordinatorsSection from '~/components/CoordinatorsSection.vue'
 import { nextTick } from 'vue'
 import { appConfig, coarse, curPane, desk, herdrState, hiddenAgents } from '~/composables/useHerdr'
-import { alfred, coordinatorOrder, coordinators, coordinatorsActiveOnly, coordinatorsHidden, loadCoordinators, paneCoordinatorName } from '~/composables/useCoordinators'
+import { alfred, coordinatorOrder, coordinators, coordinatorsHidden, coordinatorsShow, loadCoordinators, paneCoordinatorName, readCoordinatorsShow } from '~/composables/useCoordinators'
 import { answerConfirm, confirmState, menuState } from '~/composables/useUi'
 import { reviewContext, reviewOpen } from '~/composables/useReview'
 import { paneNotificationsMuted } from '~/composables/useNotificationRules'
@@ -466,7 +466,7 @@ it("a project's row counts its tasks whatever its coordinator's state, 'n need y
     view('RUN', { terminal: 'host/t1', work: { working: 1, waiting: [] } }),
     view('STOP', { terminal: 'host/t2', ran: { program: 'claude' }, work: { working: 2, waiting: ['STOP-1', 'STOP-2'] } }),
     view('NEW', { work: { working: 0, waiting: ['NEW-1'] } }),
-    view('IDLE', { terminal: 'host/t3', work: { working: 0, waiting: [], changedAt: 5 } }),
+    view('IDLE', { terminal: 'host/t3', work: { working: 0, waiting: [] } }),
   ]
   const router = useRouter()
   try {
@@ -514,51 +514,59 @@ it("a workspace with no members still shows its own waiting feature, one tap fro
   } finally { await router.replace('/') }
 })
 
-it('Show active: off shows all; on, the active coordinators and members only, counted, kept on this device (#1174)', async () => {
-  herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1'), pane('w:p2', 'host/t2'), pane('w:p3', 'host/t3')] }
+it('Show: All, On (running ones) or Working, coordinators and members, counted, kept on this device (#1174)', async () => {
+  herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1')] }
   const members = [{ key: 'PA', name: 'payroll-api', working: 0, waiting: [] }, { key: 'WA', name: 'web-app', working: 1, waiting: [] }]
-  const all = [view('CO', { terminal: 'host/t1', messageAt: Date.now() }), view('ST', { terminal: 'host/t2', messageAt: 1 }), view('WS', { terminal: 'host/t3', workspace: { members, working: 1, waiting: [] } })]
-  views = all
+  // CO runs, idle; ST is stopped, NEW not started; the workspace is stopped with a member's task at work.
+  views = [view('CO', { terminal: 'host/t1' }), view('ST', { terminal: 'host/t2', ran: { program: 'claude' } }), view('NEW'), view('WS', { terminal: 'host/t3', ran: { program: 'claude' }, workspace: { members, working: 1, waiting: [] } })]
   const names = () => w!.findAll('[data-testid="coordinator-name"]').map(x => x.text())
   const count = () => w!.find('[data-testid="coordinators-count"]').text()
   try {
     w = await mountSuspended(CoordinatorsSection)
-    await vi.waitFor(() => expect(names()).toEqual(['co app', 'st app', 'ws app']))
-    expect(count()).toBe('3')
-    expect(w.find('.coord-title').text()).toContain('Show active')
-    const toggle = w.find('[data-testid="coordinators-active"]')
-    expect(toggle.attributes('aria-checked')).toBe('false')
+    await vi.waitFor(() => expect(names()).toEqual(['co app', 'st app', 'new app', 'ws app']))
+    expect(count()).toBe('4')
+    const options = () => w!.findAll('[data-testid="coordinators-show"] button')
+    expect(options().map(o => [o.text(), o.attributes('data-state')])).toEqual([['All', 'on'], ['On', 'off'], ['Working', 'off']])
     await w.find('[data-testid="workspace-members"]').trigger('click')
     expect(w.findAll('[data-testid="workspace-member"]')).toHaveLength(2)
 
-    await toggle.trigger('click')
+    await options()[1]!.trigger('click')
     expect(names()).toEqual(['co app', 'ws app'])
-    expect(count()).toBe('2 of 3')
+    expect(count()).toBe('2 of 4')
+    expect(readCoordinatorsShow()).toBe('on')
+
+    await options()[2]!.trigger('click')
+    expect(names()).toEqual(['ws app'])
+    expect(count()).toBe('1 of 4')
     expect(w.findAll('[data-testid="workspace-members"] [data-testid="project-badge"]').map(b => b.text())).toEqual(['WA'])
     expect(w.findAll('[data-testid="workspace-member"]').map(m => m.find('a').text())).toEqual(['WAweb-app'])
-    expect(localStorage.getItem('coordinatorsActiveOnly')).toBe('1')
+    expect(readCoordinatorsShow()).toBe('working')
 
-    // A task agent of an idle project starts: its row is back at once.
+    // A task agent of a stopped project starts: its row is back at once.
     herdrState.value = { ...herdrState.value, panes: [...herdrState.value.panes, { ...pane('w:p4', 'host/t4'), task: 'ST-5', status: 'working' }] }
     await nextTick()
-    expect(names()).toEqual(['co app', 'st app', 'ws app'])
-    herdrState.value = { ...herdrState.value, panes: herdrState.value.panes.slice(0, 3) }
+    expect(names()).toEqual(['st app', 'ws app'])
 
-    // Stopped: it leaves at once, its last message a moment ago (the server's data unchanged).
-    const panes = herdrState.value.panes
-    herdrState.value = { ...herdrState.value, panes: panes.slice(1) }
+    // The last one running stops, no task at work: one line, the choice still there.
+    herdrState.value = { ...herdrState.value, panes: [] }
+    coordinators.value = [views[0] as typeof coordinators.value[number]]
     await nextTick()
-    expect(names()).toEqual(['ws app'])
-    herdrState.value = { ...herdrState.value, panes }
-
-    // Nothing active: one line, the switch still there.
-    coordinators.value = [all[1]!]
-    await nextTick()
-    expect(w.find('[data-testid="coordinators-none"]').text()).toBe('No active coordinators')
-    expect(names()).toEqual([])
+    expect(w.find('[data-testid="coordinators-none"]').text()).toBe('No coordinators working')
+    await options()[1]!.trigger('click')
+    expect(w.find('[data-testid="coordinators-none"]').text()).toBe('No coordinators on')
     expect(count()).toBe('0 of 1')
-    await w.find('[data-testid="coordinators-active"]').trigger('click')
-    expect(names()).toEqual(['st app'])
+    await options()[0]!.trigger('click')
+    expect(names()).toEqual(['co app'])
+    expect(readCoordinatorsShow()).toBe('all')
+  } finally { coordinatorsShow.value = 'all' }
+})
+
+it('a Show active switch left on becomes On, once', () => {
+  try {
+    localStorage.setItem('coordinatorsActiveOnly', '1')
+    expect(readCoordinatorsShow()).toBe('on')
     expect(localStorage.getItem('coordinatorsActiveOnly')).toBeNull()
-  } finally { coordinatorsActiveOnly.value = false }
+    localStorage.setItem('coordinatorsShow', 'working')
+    expect(readCoordinatorsShow()).toBe('working')
+  } finally { localStorage.removeItem('coordinatorsShow') }
 })

@@ -4,6 +4,7 @@
 import { MAIN, sameAgent, type CoordinatorAgent, type CoordinatorView } from '#shared/pm/coordinator'
 import type { AlfredProgram } from '#shared/pm/alfred'
 import { projectCoordinatorName } from '#shared/pm/project'
+import type { CoordinatorShow } from '#shared/pm/coordinatorActivity'
 import type { Pane } from '#shared/types'
 import { readKeys } from '#shared/pm/coordinatorOrder'
 import { syncedRef } from './useSyncedSettings'
@@ -14,11 +15,18 @@ export const projectCoordinators = computed(() => coordinators.value.filter(c =>
 // The Coordinators section's order and Hidden group, on every device.
 export const coordinatorOrder = syncedRef<string[]>('coordinatorOrder', readKeys, v => (v.length ? JSON.stringify(v) : null), { deep: true })
 export const coordinatorsHidden = syncedRef<string[]>('coordinatorsHidden', readKeys, v => (v.length ? JSON.stringify(v) : null), { deep: true })
-// The section's Show active switch, on this device.
-const ACTIVE_ONLY_KEY = 'coordinatorsActiveOnly'
-const readActiveOnly = () => { try { return localStorage.getItem(ACTIVE_ONLY_KEY) === '1' } catch { return false } }
-export const coordinatorsActiveOnly = ref(import.meta.client && readActiveOnly())
-watch(coordinatorsActiveOnly, (on) => { try { if (on) localStorage.setItem(ACTIVE_ONLY_KEY, '1'); else localStorage.removeItem(ACTIVE_ONLY_KEY) } catch { /* storage unavailable */ } })
+// The section's Show choice, on this device. The Show active switch it replaced, left on, becomes On.
+const SHOW_KEY = 'coordinatorsShow', ACTIVE_ONLY_KEY = 'coordinatorsActiveOnly'
+export function readCoordinatorsShow(): CoordinatorShow {
+  try {
+    if (localStorage.getItem(ACTIVE_ONLY_KEY) === '1') localStorage.setItem(SHOW_KEY, 'on')
+    localStorage.removeItem(ACTIVE_ONLY_KEY)
+    const v = localStorage.getItem(SHOW_KEY)
+    return v === 'on' || v === 'working' ? v : 'all'
+  } catch { return 'all' }
+}
+export const coordinatorsShow = ref<CoordinatorShow>(import.meta.client ? readCoordinatorsShow() : 'all')
+watch(coordinatorsShow, (v) => { try { if (v === 'all') localStorage.removeItem(SHOW_KEY); else localStorage.setItem(SHOW_KEY, v) } catch { /* storage unavailable */ } })
 let loading: Promise<void> | null = null
 // Kept conversations of another agent the user chose to resume: no warning
 // any more, also after a reload (this browser only).

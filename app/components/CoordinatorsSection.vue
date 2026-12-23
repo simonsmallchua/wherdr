@@ -16,11 +16,12 @@
 // Their order is the user's (drag a row by its handle, or long press it on a
 // phone), and Move to hidden (or a drop on the group) puts one in the Hidden
 // group at the end, collapsed; one there that needs the user shows above.
-// Show active, on the header (this device): only the coordinators with recent
-// activity (coordinatorActivity.ts), and in a workspace only such members.
+// Show, on the header (this device): all of them, those on, or those working
+// (coordinatorActivity.ts), and in a workspace such members.
 import { canResume, liveCounts, type CoordinatorAgent, type CoordinatorView } from '#shared/pm/coordinator'
 import type { Pane } from '#shared/types'
-import { coordinatorRecent, memberActive } from '#shared/pm/coordinatorActivity'
+import type { SettingsChoiceItem } from './SettingsChoice.vue'
+import { coordinatorShown, memberShown, type CoordinatorShow } from '#shared/pm/coordinatorActivity'
 import { HIDDEN_MARK, dropSlots, orderKeys } from '#shared/pm/coordinatorOrder'
 import { AGY_MODELS, validModel } from '#shared/pm/workflow'
 import { paneGroup } from '#shared/spaces'
@@ -41,18 +42,16 @@ const sorted = computed(() => {
   const by = new Map(rows.value.map(c => [c.project, c]))
   return orderKeys([...by.keys()], coordinatorOrder.value).map(k => by.get(k)!)
 })
-// Show active: the projects whose task agents work or wait now, then the rows and members it keeps.
+// Show: the projects whose task agents work or wait now, then the rows and members it keeps.
+const SHOW: SettingsChoiceItem<CoordinatorShow>[] = [{ label: tl('All'), value: 'all' }, { label: tl('On'), value: 'on' }, { label: tl('Working'), value: 'working' }]
+const show = computed({ get: () => coordinatorsShow.value, set: (v) => { coordinatorsShow.value = v } })
 const atWork = computed(() => new Set((herdrState.value?.panes ?? []).filter(p => p.task && !paneStale(p) && ['working', 'blocked'].includes(paneGroup(p))).map(p => p.task!.replace(/-\d+$/, ''))))
-const isRecent = (c: CoordinatorView) => {
+const visible = computed(() => sorted.value.filter((c) => {
   const p = coordinatorPane(c)
-  return coordinatorRecent(c, { running: !!p, status: p && !paneOfflineLabel(p) ? statusKey(p) : undefined, atWork: atWork.value }, Date.now())
-}
-const visible = computed(() => (coordinatorsActiveOnly.value ? sorted.value.filter(isRecent) : sorted.value))
-const setActiveOnly = (on: boolean) => { coordinatorsActiveOnly.value = on }
-const membersShown = (c: CoordinatorView) => {
-  const all = c.workspace?.members ?? []
-  return coordinatorsActiveOnly.value ? all.filter(m => memberActive(m, { running: !!coordinatorPane(c), atWork: atWork.value }, Date.now())) : all
-}
+  return coordinatorShown(coordinatorsShow.value, c, { running: !!p, status: p && !paneOfflineLabel(p) ? statusKey(p) : undefined, atWork: atWork.value })
+}))
+const membersShown = (c: CoordinatorView) =>
+  (c.workspace?.members ?? []).filter(m => memberShown(coordinatorsShow.value, m, { running: !!coordinatorPane(c), atWork: atWork.value }))
 const isHidden = (c: CoordinatorView) => coordinatorsHidden.value.includes(c.project)
 const needsYou = (c: CoordinatorView) => { const p = coordinatorPane(c); return !!p && paneGroup(p) === 'blocked' }
 const hiddenRows = computed(() => visible.value.filter(c => isHidden(c) && !needsYou(c)))
@@ -251,10 +250,10 @@ onUnmounted(() => clearInterval(timer))
   <section v-if="rows.length" class="agent-group coord-list" data-testid="coordinators">
     <h2 class="group-title coord-title">
       <span>{{ tl('Coordinators', 'Coordinateurs') }}</span>
-      <span class="count" data-testid="coordinators-count">{{ coordinatorsActiveOnly ? tl(`${visible.length} of ${rows.length}`) : rows.length }}</span>
-      <label class="coord-active"><USwitch :model-value="coordinatorsActiveOnly" size="sm" data-testid="coordinators-active" @update:model-value="setActiveOnly" />{{ tl('Show active') }}</label>
+      <span class="count" :style="{ '--count-chars': `${rows.length} of ${rows.length}`.length }" data-testid="coordinators-count">{{ coordinatorsShow === 'all' ? rows.length : tl(`${visible.length} of ${rows.length}`) }}</span>
+      <span class="coord-show" data-testid="coordinators-show"><span aria-hidden="true">{{ tl('Show') }}</span><SettingsChoice v-model="show" :items="SHOW" :label="tl('Show')" /></span>
     </h2>
-    <p v-if="!visible.length" class="muted coord-none" data-testid="coordinators-none">{{ tl('No active coordinators') }}</p>
+    <p v-if="!visible.length" class="muted coord-none" data-testid="coordinators-none">{{ coordinatorsShow === 'on' ? tl('No coordinators on') : tl('No coordinators working') }}</p>
     <div v-else ref="list" :class="{ dragging: !!dnd.drag.value }">
       <UCollapsible v-for="g in groups" :key="g.key" :open="g.key === 'main' || hiddenOpen" :ui="{ content: 'coord-fold' }" @update:open="v => (hiddenOpen = v)">
         <template v-if="g.key === 'hidden'" #default>
@@ -354,17 +353,21 @@ onUnmounted(() => clearInterval(timer))
 
 <style scoped>
 .coord-list { display: grid; }
-/* One line down to a 320 px screen: the count and switch set tighter than the title, its rule gives way first. */
-.coord-title { gap: 8px; white-space: nowrap; }
-.coord-title::before { flex: 0 1 18px; }
-.coord-title .count, .coord-active { letter-spacing: .04em; }
-.coord-active { display: flex; flex-direction: row-reverse; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); cursor: pointer; }
-.coord-active:hover { color: var(--text); }
+/* The count and Show set tighter than the title, its rule gives way first; too narrow still, Show goes under it. */
+.coord-title { flex-wrap: wrap; gap: 6px 8px; white-space: nowrap; }
+.coord-title::before { flex: 1 1 0; max-width: 18px; }
+.coord-title .count, .coord-show { letter-spacing: .04em; }
+/* As wide as its longest text ("12 of 12"): Show never moves under the pointer when picked. */
+.coord-title .count { min-width: calc(var(--count-chars) * (1ch + .04em)); }
+.coord-show { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); }
+.coord-show :deep(.hw-seg [data-slot="item"]) { min-height: 24px; padding: 2px 8px; font-size: 10px; letter-spacing: .06em; }
 .coord-none { margin: 0; font-size: 13px; }
-/* By touch the switch and its label are 44 px tall, in a header as tall: over no row. */
+/* By touch each option is 44 × 44 px, in a header as tall: over no row. */
 @media (pointer: coarse) {
   .coord-title { margin-bottom: 0; }
-  .coord-active { min-height: 44px; }
+  .coord-show { min-height: 44px; }
+  .coord-show :deep(.hw-seg [data-slot="item"]) { min-width: 44px; min-height: 30px; }
+  .coord-show :deep(.hw-seg [data-slot="item"])::after { top: -7px; bottom: -7px; }
 }
 .coord-row { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border: 1px solid var(--line); border-top-width: 0; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
 .coord-row::before { content: ''; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 2px; background: transparent; }

@@ -4,9 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const wrote = vi.fn()
 const noted = vi.fn(async () => {})
-const answered = vi.fn(async () => {})
 vi.mock('../server/utils/pmTalk', () => ({ userWrote: wrote }))
-vi.mock('../server/utils/pmCoordinator', () => ({ userMessageTo: noted, userAnswered: answered }))
+vi.mock('../server/utils/pmCoordinator', () => ({ userMessageTo: noted }))
 vi.mock('../server/utils/pmStore', () => ({ pmStore: () => ({}) }))
 
 const calls: string[] = []
@@ -26,13 +25,12 @@ async function routes() {
     defineApi: (h: unknown) => h, HerdrError, coreSend, coreInput, suppliedClientId,
     coreInputDeps: () => deps, heldMessages: {}, findPane: () => stoppedPane, coreScreens: () => ({ keyed: () => {} }),
     coreNav: () => { calls.push('nav'); return { ok: true } }, coreChooseDeps: () => ({}),
-    coreChoose: async (_deps: unknown, b: { label?: string }) => { if (b.label === 'stale') throw new HerdrError('stale', 'gone'); return { ok: true } },
   })) vi.stubGlobal(k, v)
   const handler = async (file: string) => (await import(file)).default as (e: unknown, b: Record<string, unknown>) => Promise<unknown>
-  return { prompt: await handler('../server/api/prompt.post'), input: await handler('../server/api/input.post'), choose: await handler('../server/api/choose.post') }
+  return { prompt: await handler('../server/api/prompt.post'), input: await handler('../server/api/input.post') }
 }
 
-beforeEach(() => { calls.length = 0; wrote.mockClear(); noted.mockClear(); answered.mockClear(); vi.resetModules() })
+beforeEach(() => { calls.length = 0; wrote.mockClear(); noted.mockClear(); vi.resetModules() })
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('POST /api/prompt', () => {
@@ -52,16 +50,6 @@ describe('POST /api/prompt', () => {
       await expect(prompt({}, { pane_id: 't1', text: 'hi', ...id })).rejects.toMatchObject({ code: 'agent_stopped' })
     }
     expect(calls).toEqual([])
-  })
-})
-
-describe('POST /api/choose', () => {
-  it("notes an answer given on the question's card, never a refused one", async () => {
-    const { choose } = await routes()
-    await expect(choose({}, { pane_id: 't1', index: 0, label: 'stale' })).rejects.toMatchObject({ code: 'stale' })
-    expect(answered).not.toHaveBeenCalled()
-    await expect(choose({}, { pane_id: 't1', index: 2, label: 'Other', text: 'hi' })).resolves.toEqual({ ok: true })
-    expect(answered).toHaveBeenLastCalledWith(expect.anything(), 'm/t1')
   })
 })
 
@@ -87,14 +75,5 @@ describe('POST /api/input', () => {
     const { input } = await routes()
     await expect(input({}, { pane_id: 't1', keys: ['enter'], client_id: 'bad' })).resolves.toEqual({ ok: true })
     expect(calls).toEqual(['terminal.keys'])
-  })
-
-  it('notes a typed answer once it is sent, never a refused one or a key alone', async () => {
-    const { input } = await routes()
-    await expect(input({}, { pane_id: 't1', text: 'hi', keys: ['tab'] })).rejects.toMatchObject({ code: 'unsupported' })
-    await input({}, { pane_id: 't1', keys: ['enter'] })
-    expect(answered.mock.calls.filter(([, t]: unknown[]) => t)).toEqual([])
-    await input({}, { pane_id: 't1', text: 'hi', keys: ['enter'] })
-    expect(answered).toHaveBeenLastCalledWith(expect.anything(), 'm/t1')
   })
 })
