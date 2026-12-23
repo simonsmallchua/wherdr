@@ -14,6 +14,11 @@ export const projectCoordinators = computed(() => coordinators.value.filter(c =>
 // The Coordinators section's order and Hidden group, on every device.
 export const coordinatorOrder = syncedRef<string[]>('coordinatorOrder', readKeys, v => (v.length ? JSON.stringify(v) : null), { deep: true })
 export const coordinatorsHidden = syncedRef<string[]>('coordinatorsHidden', readKeys, v => (v.length ? JSON.stringify(v) : null), { deep: true })
+// The section's Show active switch, on this device.
+const ACTIVE_ONLY_KEY = 'coordinatorsActiveOnly'
+const readActiveOnly = () => { try { return localStorage.getItem(ACTIVE_ONLY_KEY) === '1' } catch { return false } }
+export const coordinatorsActiveOnly = ref(import.meta.client && readActiveOnly())
+watch(coordinatorsActiveOnly, (on) => { try { if (on) localStorage.setItem(ACTIVE_ONLY_KEY, '1'); else localStorage.removeItem(ACTIVE_ONLY_KEY) } catch { /* storage unavailable */ } })
 let loading: Promise<void> | null = null
 // Kept conversations of another agent the user chose to resume: no warning
 // any more, also after a reload (this browser only).

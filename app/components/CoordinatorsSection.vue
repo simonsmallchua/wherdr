@@ -14,8 +14,11 @@
 // Their order is the user's (drag a row by its handle, or long press it on a
 // phone), and Move to hidden (or a drop on the group) puts one in the Hidden
 // group at the end, collapsed; one there that needs the user shows above.
+// Show active, on the header (this device): only the coordinators with recent
+// activity (coordinatorActivity.ts), and in a workspace only such members.
 import { canResume, liveCounts, type CoordinatorAgent, type CoordinatorView } from '#shared/pm/coordinator'
 import type { Pane } from '#shared/types'
+import { coordinatorRecent, memberActive } from '#shared/pm/coordinatorActivity'
 import { HIDDEN_MARK, dropSlots, orderKeys } from '#shared/pm/coordinatorOrder'
 import { AGY_MODELS, validModel } from '#shared/pm/workflow'
 import { paneGroup } from '#shared/spaces'
@@ -36,11 +39,23 @@ const sorted = computed(() => {
   const by = new Map(rows.value.map(c => [c.project, c]))
   return orderKeys([...by.keys()], coordinatorOrder.value).map(k => by.get(k)!)
 })
+// Show active: the projects whose task agents work or wait now, then the rows and members it keeps.
+const atWork = computed(() => new Set((herdrState.value?.panes ?? []).filter(p => p.task && !paneStale(p) && ['working', 'blocked'].includes(paneGroup(p))).map(p => p.task!.replace(/-\d+$/, ''))))
+const isRecent = (c: CoordinatorView) => {
+  const p = coordinatorPane(c)
+  return coordinatorRecent(c, { status: p && !paneOfflineLabel(p) ? statusKey(p) : undefined, startFailed: !!coordinatorStartErrors.value[c.project], atWork: atWork.value }, Date.now())
+}
+const visible = computed(() => (coordinatorsActiveOnly.value ? sorted.value.filter(isRecent) : sorted.value))
+const setActiveOnly = (on: boolean) => { coordinatorsActiveOnly.value = on }
+const membersShown = (c: CoordinatorView) => {
+  const all = c.workspace?.members ?? []
+  return coordinatorsActiveOnly.value ? all.filter(m => memberActive(m, { atWork: atWork.value }, Date.now())) : all
+}
 const isHidden = (c: CoordinatorView) => coordinatorsHidden.value.includes(c.project)
 const needsYou = (c: CoordinatorView) => { const p = coordinatorPane(c); return !!p && paneGroup(p) === 'blocked' }
-const hiddenRows = computed(() => sorted.value.filter(c => isHidden(c) && !needsYou(c)))
+const hiddenRows = computed(() => visible.value.filter(c => isHidden(c) && !needsYou(c)))
 const groups = computed(() => [
-  { key: 'main', list: sorted.value.filter(c => !hiddenRows.value.includes(c)) },
+  { key: 'main', list: visible.value.filter(c => !hiddenRows.value.includes(c)) },
   { key: 'hidden', list: hiddenRows.value },
 ])
 const hiddenOpen = ref(false)
@@ -110,7 +125,7 @@ function openWaiting(ids: string[], project: string, member: boolean) {
   showReview(true, project)
 }
 // Under a workspace's row: its members' badges, and its counts (its own features' too, members or not).
-const hasStrip = (c: CoordinatorView) => !!c.workspace && (!!c.workspace.members.length || !!c.workspace.working || !!c.workspace.waiting.length)
+const hasStrip = (c: CoordinatorView) => !!c.workspace && (!!membersShown(c).length || !!c.workspace.working || !!c.workspace.waiting.length)
 // The workspace whose members are listed (one at a time).
 const membersOpen = ref('')
 function toggleMembers(c: CoordinatorView) {
@@ -221,8 +236,13 @@ onUnmounted(() => clearInterval(timer))
 
 <template>
   <section v-if="rows.length" class="agent-group coord-list" data-testid="coordinators">
-    <h2 class="group-title"><span>{{ tl('Coordinators', 'Coordinateurs') }}</span><span class="count">{{ rows.length }}</span></h2>
-    <div ref="list" :class="{ dragging: !!dnd.drag.value }">
+    <h2 class="group-title coord-title">
+      <span>{{ tl('Coordinators', 'Coordinateurs') }}</span>
+      <span class="count" data-testid="coordinators-count">{{ coordinatorsActiveOnly ? tl(`${visible.length} of ${rows.length}`) : rows.length }}</span>
+      <label class="coord-active"><USwitch :model-value="coordinatorsActiveOnly" size="sm" data-testid="coordinators-active" @update:model-value="setActiveOnly" />{{ tl('Show active') }}</label>
+    </h2>
+    <p v-if="!visible.length" class="muted coord-none" data-testid="coordinators-none">{{ tl('No active coordinators') }}</p>
+    <div v-else ref="list" :class="{ dragging: !!dnd.drag.value }">
       <UCollapsible v-for="g in groups" :key="g.key" :open="g.key === 'main' || hiddenOpen" :ui="{ content: 'coord-fold' }" @update:open="v => (hiddenOpen = v)">
         <template v-if="g.key === 'hidden'" #default>
           <button
@@ -255,16 +275,16 @@ onUnmounted(() => clearInterval(timer))
             <template v-if="c.workspace && hasStrip(c)">
               <div class="ws-strip" :class="{ aside: g.key === 'hidden' }">
               <button
-                v-if="c.workspace.members.length" type="button" class="ws-members" :aria-expanded="membersOpen === c.project"
+                v-if="membersShown(c).length" type="button" class="ws-members" :aria-expanded="membersOpen === c.project"
                 :aria-label="tl(`Members of ${coordinatorName(c)}`)" data-testid="workspace-members" @click="toggleMembers(c)"
               >
-                <span v-for="m in c.workspace.members" :key="m.key" class="ws-badge" :class="{ waits: liveCounts(m, taskAgentWorking).waiting.length }"><ProjectBadge :text="m.label ?? m.key" :color="m.color" /></span>
+                <span v-for="m in membersShown(c)" :key="m.key" class="ws-badge" :class="{ waits: liveCounts(m, taskAgentWorking).waiting.length }"><ProjectBadge :text="m.label ?? m.key" :color="m.color" /></span>
                 <UIcon name="i-lucide-chevron-down" class="ws-chevron" :class="{ open: membersOpen === c.project }" />
               </button>
               <WorkspaceCounts :counts="c.workspace" class="ws-counts" @open="ids => openWaiting(ids, c.project, false)" />
               </div>
               <ul v-if="membersOpen === c.project" class="ws-member-list" data-testid="workspace-member-list">
-                <li v-for="m in c.workspace.members" :key="m.key" class="ws-member-row" data-testid="workspace-member">
+                <li v-for="m in membersShown(c)" :key="m.key" class="ws-member-row" data-testid="workspace-member">
                   <NuxtLink :to="coordinatorBoardPath(m.key)" class="ws-member"><ProjectBadge :text="m.label ?? m.key" :color="m.color" /><span>{{ m.name }}</span></NuxtLink>
                   <WorkspaceCounts :counts="m" class="ws-member-counts" @open="ids => openWaiting(ids, m.key, true)" />
                 </li>
@@ -314,6 +334,17 @@ onUnmounted(() => clearInterval(timer))
 
 <style scoped>
 .coord-list { display: grid; }
+/* One line down to a 300 px list: the switch's side is set tighter than the title. */
+.coord-title { white-space: nowrap; }
+.coord-title .count, .coord-active { letter-spacing: .04em; }
+.coord-active { display: flex; flex-direction: row-reverse; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); cursor: pointer; }
+.coord-active:hover { color: var(--text); }
+.coord-none { margin: 0; font-size: 13px; }
+/* By touch the switch and its label are 44 px tall, in a header as tall: over no row. */
+@media (pointer: coarse) {
+  .coord-title { margin-bottom: 0; }
+  .coord-active { min-height: 44px; }
+}
 .coord-row { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border: 1px solid var(--line); border-top-width: 0; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
 .coord-row::before { content: ''; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 2px; background: transparent; }
 .coord-row.sel { background: var(--surface-2); }

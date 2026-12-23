@@ -7,7 +7,7 @@ import { readBody, setResponseStatus } from 'h3'
 import CoordinatorsSection from '~/components/CoordinatorsSection.vue'
 import { nextTick } from 'vue'
 import { appConfig, coarse, curPane, desk, herdrState, hiddenAgents } from '~/composables/useHerdr'
-import { alfred, coordinatorOrder, coordinators, coordinatorsHidden, loadCoordinators, paneCoordinatorName } from '~/composables/useCoordinators'
+import { alfred, coordinatorOrder, coordinators, coordinatorsActiveOnly, coordinatorsHidden, loadCoordinators, paneCoordinatorName } from '~/composables/useCoordinators'
 import { answerConfirm, confirmState, menuState } from '~/composables/useUi'
 import { reviewContext, reviewOpen } from '~/composables/useReview'
 import { paneNotificationsMuted } from '~/composables/useNotificationRules'
@@ -470,4 +470,46 @@ it("a workspace with no members still shows its own waiting feature, one tap fro
     await w.find('[data-testid="workspace-waiting"]').trigger('click')
     await vi.waitFor(() => expect(router.currentRoute.value.query.task).toBe('WS-1'))
   } finally { await router.replace('/') }
+})
+
+it('Show active: off shows all; on, the active coordinators and members only, counted, kept on this device (#1174)', async () => {
+  herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1'), pane('w:p2', 'host/t2'), pane('w:p3', 'host/t3')] }
+  const members = [{ key: 'PA', name: 'payroll-api', working: 0, waiting: [] }, { key: 'WA', name: 'web-app', working: 1, waiting: [] }]
+  const all = [view('CO', { terminal: 'host/t1', messageAt: Date.now() }), view('ST', { terminal: 'host/t2', messageAt: 1 }), view('WS', { terminal: 'host/t3', workspace: { members, working: 1, waiting: [] } })]
+  views = all
+  const names = () => w!.findAll('[data-testid="coordinator-name"]').map(x => x.text())
+  const count = () => w!.find('[data-testid="coordinators-count"]').text()
+  try {
+    w = await mountSuspended(CoordinatorsSection)
+    await vi.waitFor(() => expect(names()).toEqual(['co app', 'st app', 'ws app']))
+    expect(count()).toBe('3')
+    expect(w.find('.coord-title').text()).toContain('Show active')
+    const toggle = w.find('[data-testid="coordinators-active"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await w.find('[data-testid="workspace-members"]').trigger('click')
+    expect(w.findAll('[data-testid="workspace-member"]')).toHaveLength(2)
+
+    await toggle.trigger('click')
+    expect(names()).toEqual(['co app', 'ws app'])
+    expect(count()).toBe('2 of 3')
+    expect(w.findAll('[data-testid="workspace-members"] [data-testid="project-badge"]').map(b => b.text())).toEqual(['WA'])
+    expect(w.findAll('[data-testid="workspace-member"]').map(m => m.find('a').text())).toEqual(['WAweb-app'])
+    expect(localStorage.getItem('coordinatorsActiveOnly')).toBe('1')
+
+    // A task agent of an idle project starts: its row is back at once.
+    herdrState.value = { ...herdrState.value, panes: [...herdrState.value.panes, { ...pane('w:p4', 'host/t4'), task: 'ST-5', status: 'working' }] }
+    await nextTick()
+    expect(names()).toEqual(['co app', 'st app', 'ws app'])
+    herdrState.value = { ...herdrState.value, panes: herdrState.value.panes.slice(0, 3) }
+
+    // Nothing active: one line, the switch still there.
+    coordinators.value = [all[1]!]
+    await nextTick()
+    expect(w.find('[data-testid="coordinators-none"]').text()).toBe('No active coordinators')
+    expect(names()).toEqual([])
+    expect(count()).toBe('0 of 1')
+    await w.find('[data-testid="coordinators-active"]').trigger('click')
+    expect(names()).toEqual(['st app'])
+    expect(localStorage.getItem('coordinatorsActiveOnly')).toBeNull()
+  } finally { coordinatorsActiveOnly.value = false }
 })

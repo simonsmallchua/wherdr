@@ -149,6 +149,13 @@ the workspace's board, or, on a member's line, *Tasks to review* opened on that 
 *Open the board* shows the workspace's features and every member's tasks. It reorders and hides
 like any coordinator.
 
+**Show active**, a switch on the *COORDINATORS* line (off by default, kept on each device), keeps only
+the coordinators with recent activity, and the count reads *5 of 12*: the coordinator is working or
+waiting for you (a proposal to answer, a failed start or an undelivered first message too), had a
+message in the last 24 h, or a task of its project is working, waiting for you or changed step in the
+last 24 h. An open but idle conversation is not enough. A workspace stays while one of its members is
+active, and lists only those. *No active coordinators* shows when none is.
+
 Their order is yours and follows you to every device: drag a row by the ⠿ handle that shows on
 hover (or with the up and down arrows on it), or long press it on a phone, then drag. The menu's
 *Move to hidden* puts a coordinator in the **Hidden** group at the end of the section, as does
