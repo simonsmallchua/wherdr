@@ -14,9 +14,11 @@ import { KILL_UNDER } from '../../shared/pm/procs'
 import { countKilled } from './pmProcs'
 import { pmDir, shortTmp } from './pmHome'
 
-// git records a worktree by its real path: $dir, reached through a link (a
-// linked home, a linked TMPDIR), is compared as that one.
-const REAL_DIR = `dir=$(cd "$dir" && pwd -P) || exit 1`
+// git records a worktree by its real path: $dir, in a folder reached through a
+// link (a linked home, a linked TMPDIR), is compared as that one. Only its parent
+// is resolved: a task's folder that is itself a link leads to a checkout that is
+// not the task's, and both scripts refuse it before anything else.
+const REAL_DIR = `up=$(cd "$(dirname "$dir")" && pwd -P) && dir=$up/$(basename "$dir") || exit 1`
 
 // $admin: the worktree's folder in the repository's git dir, found from the
 // repository (its own .git file may be gone when a removal stopped halfway).
@@ -32,6 +34,7 @@ const CHANGES = `grep -v '^ D ' | grep -c .`
 // Prints `exists listed dirty unique` (see Facts). $4: the commit its merge step
 // proved merged, whose history counts as merged (ignored when unknown here).
 export const WORKTREE_PROBE_SCRIPT = `repo=$1 dir=$2 branch=$3 merged=
+[ -L "$dir" ] && { echo '1 0 0 0'; exit 0; }
 [ -n "$4" ] && git -C "$repo" cat-file -e "$4^{commit}" 2>/dev/null && merged=$4
 e=0 l=0 d=0 refs=
 if [ -d "$dir" ]; then e=1
@@ -69,6 +72,7 @@ export const REMOVING = 'wherdr: removing it'
 // (ignored files go either way); one locked by someone else stays. Kept, it
 // stays locked: still usable, never pruned.
 export const WORKTREE_REMOVE_SCRIPT = `repo=$1 dir=$2 branch=$3
+[ -L "$dir" ] && { echo "its folder is a link"; exit 3; }
 ${KILL_UNDER}
 if [ -d "$dir" ]; then
   ${REAL_DIR}

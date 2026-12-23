@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -122,6 +122,35 @@ describe('a worktree reached through a link (a linked home)', () => {
         expect(sh('git -C "$1" branch --list "$2"', repo, branch)).toBe('')
       }
     } finally { fs.rmSync(real, { recursive: true, force: true }) }
+  }, 30_000)
+})
+
+describe('a task\'s folder replaced by a link', () => {
+  it('to another worktree of the project: kept, that checkout, its processes and the branch untouched; a dead link too', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-redirected-'))
+    const sh = (script: string, ...args: string[]) => execFileSync('sh', ['-c', script, 'sh', ...args], { encoding: 'utf8', stdio: 'pipe' })
+    let loop = 0
+    try {
+      const repo = path.join(root, 'repo'), managed = path.join(root, 'managed'), other = path.join(root, 'other')
+      sh('git init -q "$1" && echo local.txt > "$1/.gitignore" && git -C "$1" add . && git -C "$1" -c user.name=t -c user.email=t@example.com commit -q -m init && git -C "$1" branch task/WH-1 && git -C "$1" worktree add -q -b other "$2"', repo, other)
+      fs.writeFileSync(path.join(other, 'local.txt'), 'only here')
+      fs.mkdirSync(managed)
+      const wt = path.join(managed, 'WH-1')
+      loop = Number(sh('cd "$1" || exit 1; sleep 60 >/dev/null 2>&1 & echo $!', other))
+      for (const target of [other, path.join(root, 'gone')]) {
+        fs.symlinkSync(target, wt)
+        expect(factsRefusal(parseFacts(sh(WORKTREE_PROBE_SCRIPT, repo, wt, 'task/WH-1'))!)).toMatch(/not a worktree/)
+        expect(spawnSync('sh', ['-c', WORKTREE_REMOVE_SCRIPT, 'sh', repo, wt, 'task/WH-1', '1']).status).toBe(3)
+        expect(fs.readlinkSync(wt)).toBe(target)
+        fs.unlinkSync(wt)
+      }
+      expect(fs.readFileSync(path.join(other, 'local.txt'), 'utf8')).toBe('only here')
+      expect(() => process.kill(loop, 0)).not.toThrow()
+      expect(sh('git -C "$1" branch --list task/WH-1', repo)).toMatch(/task\/WH-1/)
+    } finally {
+      if (loop) try { process.kill(loop) } catch { /* already gone */ }
+      fs.rmSync(root, { recursive: true, force: true })
+    }
   }, 30_000)
 })
 
