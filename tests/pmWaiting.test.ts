@@ -1,4 +1,4 @@
-// Waiting for you, one rule everywhere: Tasks to review, Home's card, the board's To review and the coordinators' "n waiting for you" count the same tasks; a task whose agent
+// Waiting for you, one rule everywhere: Tasks to review, Home's card, the board's To review and the coordinators' "n need you" count the same tasks; a task whose agent
 // works is working, not waiting, and its step is never touched.
 import fs from 'node:fs/promises'
 import path from 'node:path'

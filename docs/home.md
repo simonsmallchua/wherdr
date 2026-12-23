@@ -139,16 +139,16 @@ from `agy models` on the project's home machine, where the native `agy` CLI must
 installed and signed in. It starts a fresh conversation on every restart with Antigravity,
 keeping the coordinator's folder and memory. See [Restarting with Antigravity](project-management.md#restarting-with-antigravity).
 
-Under a row whose project has tasks at work or waiting for you, a line counts them (*2 working · 1
-waiting for you*), whatever the coordinator's state, stopped or not started too. *n waiting for you*
-is a link: one task opens its sheet; several open *Tasks to review* on the project's chip.
+A row says after its state how many of its project's tasks need you (*OMP · Stopped · 2 need you*), whatever
+that state, then, where there is room, how many are *working*. *n need you* is a link: one task opens its sheet;
+several open *Tasks to review* on the project's chip.
 
 A [workspace](workspaces.md)'s coordinator is its **workspace row**, in the same list (its
 members have none of their own): its key badge and name, its coordinator's state, then its
-members' key badges with how many tasks are *working* and *waiting for you* (*2 working · 1
-waiting for you*: its members' and its own features'). A member with a task waiting has a small
+members' key badges with how many tasks are *working*; *n need you* stands on the row itself (both count
+its members' and its own features'). A member with a task waiting has a small
 orange square on its badge. A tap on the badges lists the members, each opening its board and
-showing its own counts. *n waiting for you* counts what *Tasks to review* lists (not what you snoozed or dismissed; a task whose agent works counts as *working*). It is a link: one task opens its sheet; several open
+showing its own counts. *n need you* counts what *Tasks to review* lists (not what you snoozed or dismissed; a task whose agent works counts as *working*). It is a link: one task opens its sheet; several open
 the workspace's board, or, on a member's line, *Tasks to review* opened on that member's chip. Its menu is a coordinator's, with *Workspace settings* for *Project settings*;
 *Open the board* shows the workspace's features and every member's tasks. It reorders and hides
 like any coordinator.

@@ -229,7 +229,7 @@ export function shownTexts(projects: Parameters<typeof showIds>[0], c: Card): Ca
 
 export interface ToHandle { id: string, shown: string, project: string, color?: string, title: string, action: string, label: string, terminal?: string, needsHuman?: Card['needsHuman'], needsPerson?: true }
 // The one rule for every count of what waits for the user (Tasks to review, Home's card, the board's
-// To review, the coordinators' "n waiting for you"): the task's step or a block hands it
+// To review, the coordinators' "n need you"): the task's step or a block hands it
 // to them, it is not done, they did not snooze or dismiss it (Card.hidden), and none of its agents is
 // working (`working`: the client's live read of the panes; the server cannot see them and passes none),
 // unless it needs a person (needsPerson). A task whose agent works again keeps its step and guards: it

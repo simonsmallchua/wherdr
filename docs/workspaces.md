@@ -78,7 +78,7 @@ its own features'), and its members' key badges, a small orange square on one
 with a task waiting. A member's key and task ids show everywhere (Home cards,
 the sidebar, the board, the task sheet, the agent header, notes) as a badge
 with a **dashed border**; a workspace's or a project's own is solid ([Coordinators](home.md#coordinators)). A tap on the badges
-lists the members, each with its own counts. **n waiting for you** is a link:
+lists the members, each with its own counts. **n need you** is a link:
 one task opens its sheet; several open the workspace's board, or on a member's
 line *Tasks to review* filtered to that member. Every wake about a member's task goes to the workspace's coordinator,
 its first line naming the task (`PAY-3: stuck: …`), and *Ask the coordinator*
