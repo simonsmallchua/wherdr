@@ -427,9 +427,10 @@ export function cardStatus(c: Pick<Card, 'plan' | 'state' | 'stopped' | 'prNow' 
 // card: its PR's base as the engine last read it, else the branch the next
 // step names (the PR's base, the branch it lands on), else the last one the
 // plan names, else the project's working branch. pending: its PR is still to open.
+// None once its worker found nothing to change: the branch goes nowhere.
 export interface BranchLine { head: string, base: string, commits?: number, pending?: true }
 export function branchLine(c: Pick<Card, 'branch' | 'pr' | 'plan' | 'state'>, projectBase?: string): BranchLine | undefined {
-  if (!c.branch) return
+  if (!c.branch || c.state?.noChange) return
   if (c.pr) return { head: c.branch, base: c.pr.base, ...(c.pr.commits ? { commits: c.pr.commits } : {}) }
   const target = (s: PlannedStep) => { const f = s.action && actionField(s.action.kind); return f ? s.action![f] : undefined }
   const at = c.state?.started && !c.state.done ? c.state.at : c.plan.length

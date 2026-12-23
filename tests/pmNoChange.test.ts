@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { AHEAD_SCRIPT, SIGNAL_READ_SCRIPT, advanceTick } from '../server/utils/pmAdvance'
 import { createPmStore } from '../server/utils/pmStore'
 import { doneSection, dueText } from '../shared/pm/advance'
-import { cardOf, cardStatus } from '../shared/pm/board'
+import { branchLine, cardOf, cardStatus } from '../shared/pm/board'
 import { taskHistory } from '../shared/pm/history'
 import { isNoChange, parseNoChange, type NoChangeClaim } from '../shared/pm/noChange'
 import type { Task } from '../shared/pm/run'
@@ -78,6 +78,13 @@ describe('a no-change report', () => {
     expect(card.yourTurn).toBeUndefined()
     expect(card.phase).toBe('done')
     expect(cardStatus(card)).toEqual({ text: 'nothing to change: Fixed in 1a2b3c4', tone: 'ok' })
+  })
+
+  it('no line promises a PR or a merge, from the claim on', () => {
+    const line = (state: StepState) => branchLine({ branch: 'task/X-1', plan, state })
+    const said = onEvent(plan, start(plan), nothing(), 2).state
+    expect(line(start(plan))).toEqual({ head: 'task/X-1', base: 'dev', pending: true })
+    expect([line(said), line(onEvent(plan, said, verdict(), 3).state)]).toEqual([undefined, undefined])
   })
 
   it('with no review, the task is done at once', () => {
