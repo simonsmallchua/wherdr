@@ -675,11 +675,8 @@ body.short-bottom { --safe-bottom: 0px; }
 /* The inline rename field stays editable. */
 :is(.card, .press-row) :where(input, textarea) { -webkit-user-select: text; user-select: text; }
 .card + .card { border-top: 1px solid var(--line-soft); }
-.card::before { content: ''; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 2px; background: transparent; }
 .card:active { background: var(--surface-2); }
-.card.blocked::before { background: var(--rose); }
-/* Unread (finished, not looked at yet): line and title marked, like an email. */
-.card.done::before { background: var(--done); }
+/* Unread (finished, not looked at yet): bold title, like an email. */
 .card.done .card-title { font-weight: 700; }
 .card:focus-visible { outline: 1px solid var(--mauve); outline-offset: -1px; }
 
@@ -3037,8 +3034,6 @@ body.kb .interactive-terminal { top: var(--vv-top, 0px); bottom: auto; height: v
   .card-list { border-color: var(--line-soft); }
   .card:hover { background: var(--surface); }
   .card.sel { background: var(--surface-2); }
-  .card.sel::before { background: var(--mauve); }
-  .card.sel.blocked::before { background: var(--rose); }
   .card-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 14.5px; }
   .card-preview { font-size: 13px; margin-left: 50px; }
   .empty { margin: 0 -12px; } /* overflow-safe: .scroll has the same side padding on the phone */

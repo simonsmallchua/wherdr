@@ -184,6 +184,8 @@ const homeSubgroups = computed(() => homeGroupBy.value === 'status'
         parts: groupsOf(rows).map(g => ({ ...g, lists: [g.lists.flat()] })),
       }
     }))
+// The square of a status heading: Ready is filled, in its heading's color.
+const headingState = (key: string) => (key === 'ready' ? 'done' : key)
 const GROUP_BY: Record<HomeGroupBy, string> = { status: tl('Status'), project: tl('Project & status') }
 const groupByItems = computed(() => (Object.keys(GROUP_BY) as HomeGroupBy[]).map(g => ({
   label: GROUP_BY[g], type: 'checkbox' as const, checked: homeGroupBy.value === g, onUpdateChecked: () => { homeGroupBy.value = g },
@@ -599,13 +601,13 @@ function resetListWidth() {
           </UDropdownMenu>
         </h2>
         <div v-for="g in homeSubgroups" :key="g.key" class="state-group" :class="g.kind" data-testid="agent-subgroup">
-          <h3 class="subgroup-title"><ProjectBadge v-if="g.badge" :text="g.badge.text" :color="g.badge.color" /><span class="group-name">{{ g.title }}</span><span class="count">{{ g.count }}</span>
+          <h3 class="subgroup-title"><span v-if="g.kind !== 'project'" class="card-state" :class="headingState(g.kind)" aria-hidden="true"><i /></span><ProjectBadge v-if="g.badge" :text="g.badge.text" :color="g.badge.color" /><span class="group-name">{{ g.title }}</span><span class="count">{{ g.count }}</span>
             <UDropdownMenu v-if="g.key === 'ready'" :items="readySortItems" :content="{ align: 'end' }" :ui="{ content: 'hw-dropdown' }">
               <UButton :icon="READY_SORT_LABELS[readySort][1]" color="neutral" variant="ghost" size="xs" class="group-sort" :aria-label="`${t('Sort ready')} : ${t(READY_SORT_LABELS[readySort][0])}`" />
             </UDropdownMenu>
           </h3>
           <div v-for="s in g.parts" :key="s.key" class="status-group" :class="s.key">
-            <h4 v-if="g.kind === 'project'" class="group-title" data-testid="agent-status"><span>{{ s.title }}</span><span class="count">{{ s.list.length }}</span></h4>
+            <h4 v-if="g.kind === 'project'" class="group-title" data-testid="agent-status"><span class="card-state" :class="headingState(s.key)" aria-hidden="true"><i /></span><span>{{ s.title }}</span><span class="count">{{ s.list.length }}</span></h4>
             <template v-for="(cards, i) in s.lists" :key="i">
               <p v-if="s.lists.length > 1" class="ready-subgroup-label">{{ t(i === 0 ? 'Unread' : 'Read') }}</p>
               <div class="card-list">

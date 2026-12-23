@@ -244,9 +244,8 @@ onUnmounted(list.unmount)
       role="button" tabindex="0" @pointerenter="hover" @pointerleave="intent.cancel" @pointerdown="down" @pointermove="lp.move" @pointerup="lp.cancel" @pointercancel="lp.cancel(); intent.cancel()"
       @contextmenu="onContext" @selectstart.prevent @click="open" @keydown.enter.self="open"
     >
-      <!-- A task's row: state, key, title and duration, then a line per agent. -->
-      <span v-if="task" class="card-state" :class="cardStatus" :title="stateTitle" role="img" :aria-label="stateTitle"><i /></span>
-      <AgentAvatar v-else :agent="pane.agent" />
+      <!-- A task's row: key, title and duration, then a line per agent; its group's heading has the state. -->
+      <AgentAvatar v-if="!task" :agent="pane.agent" />
       <ProjectBadge v-if="badge" class="card-key" :text="badge.text" :color="badge.color" />
       <span class="card-title">{{ title }}</span>
       <span v-if="machineBadge && !task" class="card-tag card-origin" :title="machineBadge">{{ machineBadge }}</span>
@@ -301,9 +300,9 @@ onUnmounted(list.unmount)
 .card.compact .quota-limit { color: var(--ochre); border-color: currentColor; }
 .card-key { flex: none; }
 .card-age { flex: none; font: 500 10px/1 var(--mono); color: var(--dim); }
-/* Under the title (past the state square): 'ROLE · machine · last message', ellipsed. */
+/* Under the title: 'ROLE · machine · last message', ellipsed. */
 .task-agent-line {
-  order: 9; flex: 0 0 calc(100% - 18px); min-width: 0; margin-left: 18px; display: flex; align-items: center; gap: 6px;
+  order: 9; flex: 0 0 100%; min-width: 0; display: flex; align-items: center; gap: 6px;
   font-size: 12px; line-height: 1.3; color: var(--muted);
 }
 .task-agent-line.link { cursor: pointer; }
@@ -314,7 +313,7 @@ onUnmounted(list.unmount)
 .task-role { font: 500 9.5px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--text-2); }
 .task-role.fix, .task-role.catch-up { color: var(--ochre); }
 /* A reviewer kept between rounds: dimmed, not mistaken for an active agent. */
-.card.task-reserve .card-title, .card.task-reserve .card-state, .task-agent-line.reserve { opacity: .5; }
-.card.task-row .card-more-in { padding-left: 18px; }
+.card.task-reserve .card-title, .task-agent-line.reserve { opacity: .5; }
+.card.task-row .card-more-in { padding-left: 0; }
 .card-state.offline { color: var(--dim); }
 </style>

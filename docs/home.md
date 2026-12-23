@@ -30,7 +30,7 @@
   line, and terminal spaces are filed under Ready. Every agent terminal is its own row, with its
   pane or tab label.
 - **Task agents**: an agent the [project engine](project-management.md) started for a task keeps
-  its own status, but its row is named after its task: the state square, the task id badge, the
+  its own status, but its row is named after its task: the task id badge, the
   task title (cut when long; a pane you renamed keeps your name, in the conversation header and
   search too) and how long it has been in its state (`8 min`, `2 h`). A second line gives its
   role, then its machine (when the list mixes several) and its last message: **DEV** (working on
@@ -50,7 +50,7 @@
   the machines shown, in one *AGENTS* section. *Group by*, on its title line, sorts them under
   *Status* (the default: Your turn, Working, Ready) or *Project & status*: the projects in the
   coordinators' order, each with its statuses inside, agents of no project last under *No project*.
-  Every heading has its count, and a status its color. The choice is kept on each device. When the list mixes several machines,
+  Every heading has its count, and a status its color and square (pulsing for Your turn and Working). The choice is kept on each device. When the list mixes several machines,
   each card carries its machine's name. There is no section per machine. The list never scrolls
   sideways: long titles and badges are cut with an ellipsis, and its scrollbar stays thin, shown
   while the pointer is over the list.
@@ -248,8 +248,7 @@ The tabs hide when they would show a single machine. A machine's actions (New ag
 Reconnect, Machine settings) open on a right click or long press of its tab. With the tabs hidden,
 the list shows no machine chips while every machine is online: the New sheet picks the machine.
 An offline or reconnecting machine gets one compact line at the bottom (state, name, known
-agents) with **Reconnect**. A task's agent on it keeps its card in its group (Working, say), its square grey
-and *Offline · mac-mini* in place of its last message, until the machine is back. Claude quota setup lives in Settings › Agents only.
+agents) with **Reconnect**. A task's agent on it keeps its card in its group (Working, say), with *Offline · mac-mini* in place of its last message, until the machine is back. Claude quota setup lives in Settings › Agents only.
 Settings › Appearance › Home screen › **Machine tabs** orders the tabs, hides some of them, or
 hides them all. In **Groups**, create a named selection of machines; groups follow you across
 devices; deleting a group puts the projects shown in it back to Automatic.

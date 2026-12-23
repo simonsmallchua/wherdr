@@ -21,8 +21,8 @@ it('a task agent\'s row: state, key badge, task title and duration, then role ·
   taskAgents.value = { t1: { task: 'CO-1', shown: 'AC-1', title: 'Fix the login', role: 'review', reserve: true } }
   const w = await mountSuspended(AgentCard, { props: { pane, row, machineBadge: 'laptop' } })
   try {
-    // The state square leads the row; the agent's icon is on its line.
-    expect(w.find('.card').element.firstElementChild?.classList.contains('card-state')).toBe(true)
+    // No state square: its group's heading has it. The agent's icon is on its line.
+    expect(w.find('.card-state').exists()).toBe(false)
     expect(w.find('[data-testid="task-agent-line"] .avatar.claude').exists()).toBe(true)
     expect(w.find('[data-testid="project-badge"]').text()).toBe('AC-1')
     expect(w.find('.card-title').text()).toBe('Fix the login')
@@ -59,6 +59,8 @@ it('several agents of a task: one title line, then a line per agent that opens i
   const w = await mountSuspended(AgentCard, { props: { pane: reviewer, row: lead, agents: [{ pane }, { pane: reviewer }] } })
   try {
     expect(w.findAll('.card-title')).toHaveLength(1)
+    // Only the agents' lines have a square.
+    expect(w.findAll('.card-state')).toHaveLength(2)
     const lines = w.findAll('[data-testid="task-agent-line"]')
     expect(lines.map(l => l.text())).toEqual(['fix · Looks good', 'review · Reading the diff'])
     // Each line has its own state and the small icon of the agent that runs it.
@@ -92,7 +94,7 @@ it('a reviewer\'s verdict JSON previews as a short readable line', async () => {
   } finally { w.unmount() }
 })
 
-it('a task agent on an offline machine: Offline · its machine, a grey square, back to its state once online (WHR-637)', async () => {
+it('a task agent on an offline machine: Offline · its machine, back to its state once online (WHR-637)', async () => {
   const remote: Pane = { ...pane, id: 'mac-mini~w1:p1', machine: 'mac-mini', status: 'working', preview: 'Indexing the guides' }
   const machines = (status: 'online' | 'offline') => [{ key: '', label: 'host', local: true, status: 'online' as const, error: null }, { key: 'mac-mini', label: 'mac-mini', local: false, status, error: null }]
   herdrState.value = { ok: true, panes: [remote], workspaces: [], machines: machines('offline') }
@@ -101,12 +103,11 @@ it('a task agent on an offline machine: Offline · its machine, a grey square, b
   const w = await mountSuspended(AgentCard, { props: { pane: remote, row: { ...row, key: remote.id, pane: remote, lead: remote }, machineBadge: 'mac-mini' } })
   try {
     expect(w.find('[data-testid="task-agent-line"]').text()).toBe('dev · Offline · mac-mini')
-    expect(w.find('.card-state').classes()).toContain('offline')
-    expect(w.find('.card-state').attributes('aria-label')).toBe('Offline · mac-mini')
+    expect(w.find('.card').classes()).toContain('offline')
     expect(w.find('.card-age').exists()).toBe(false)
     herdrState.value = { ...herdrState.value, machines: machines('online') }
     await w.vm.$nextTick()
     expect(w.find('[data-testid="task-agent-line"]').text()).toBe('dev · mac-mini · Indexing the guides')
-    expect(w.find('.card-state').classes()).toContain('working')
+    expect(w.find('.card').classes()).toContain('working')
   } finally { w.unmount() }
 })

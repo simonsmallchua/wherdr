@@ -27,10 +27,13 @@ it('groups by status, or by project and status, kept on this device', async () =
     AgentCard: { props: ['pane'], template: '<i class="row">{{ pane.id }}</i>' },
   } } })
   const sections = () => w!.findAll('[data-testid="agent-subgroup"]').map(s => [s.find('h3 .group-name').text(), s.find('h3 .count').text(), ...s.findAll('[data-testid="agent-status"], .row').map(x => x.text())])
+  const squares = () => w!.findAll('[data-testid="agent-section"] .card-state').map(s => [s.element.parentElement!.tagName, s.classes()[1]])
   const groupBy = () => w!.find('[data-testid="home-group-by"]').text()
   await vi.waitFor(() => expect(sections()).toEqual([['Working', '2', 'w1:p1', 'w1:p3'], ['Ready', '2', 'w1:p2', 'w1:p4']]))
   expect(w.findAll('[data-testid="agent-section"] h2').map(h => h.find('.group-name').text() + h.find('.count').text())).toEqual(['Agents4'])
   expect(groupBy()).toBe('Group by: Status')
+  // One square per status heading, in its color.
+  expect(squares()).toEqual([['H3', 'working'], ['H3', 'done']])
 
   homeGroupBy.value = 'project'
   await nextTick()
@@ -38,5 +41,6 @@ it('groups by status, or by project and status, kept on this device', async () =
     ['web-app', '2', 'Working1', 'w1:p3', 'Ready1', 'w1:p2'], ['co-app', '1', 'Working1', 'w1:p1'], ['No project', '1', 'Ready1', 'w1:p4'],
   ]))
   expect(groupBy()).toBe('Group by: Project & status')
+  expect(squares()).toEqual([['H4', 'working'], ['H4', 'done'], ['H4', 'working'], ['H4', 'done']])
   expect(localStorage.getItem('homeGroupBy')).toBe('project')
 })
