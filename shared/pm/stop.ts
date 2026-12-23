@@ -37,7 +37,7 @@ export const stoppedTask = (task: Task, s: Stopped): Task =>
 
 // The step of an archived task: done, no longer acting nor waiting for the user.
 export const archivedStep = (s: StepState): StepState =>
-  ({ ...s, done: true, abandoned: true, acting: undefined, yourTurn: undefined })
+  ({ ...s, done: true, abandoned: true, noChange: undefined, acting: undefined, yourTurn: undefined })
 
 // A done task still marked as the user's turn (archived before archivedStep):
 // the same task without it, or undefined when there is nothing to repair.

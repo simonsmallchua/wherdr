@@ -28,8 +28,9 @@ const ENGINE_KEPT = /^(?:fix-base|catch-up|rerun-ci|ci-to-agent|fix [\w-]+): |: 
 // A line that logs a start: the user's or coordinator's, the autopilot's, the engine's restart or review.
 const STARTED = /\bstart|reviewed by /i
 const START_WINDOW_MS = 120_000
-const DONE = /^([\w-]+): (?:done$|nothing to change: (.+))/s
-const VERDICT = /^([\w-]+): verdict, (\d+) finding/
+// A step's id is any text.
+const DONE = /^(.+?): (?:done$|nothing to change: (.+))/s
+const VERDICT = /^(.+?): verdict, (\d+) finding/s
 
 function whoOf(by: string): { who: Who, agent?: string } {
   const [role, ...rest] = by.split(' ')

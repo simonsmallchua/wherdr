@@ -327,7 +327,7 @@ export function onEvent(plan: PlannedStep[], state: StepState, ev: StepEvent, no
     if (ev.pr === 'open') return refuse(CLOSE_PR_OPEN)
     const merged = ev.pr === 'merged'
     effects.push({ kind: 'log', text: `${step.id}: ${merged ? 'its PR is merged on GitHub, closed as done' : 'closed as done (not merged)'} by the user` }, { kind: 'done' })
-    return { state: { ...state, done: true, ...(merged ? {} : { markedDone: true as const }), yourTurn: undefined, deadline: undefined, recheckAt: undefined, waitUser: undefined, paused: undefined, watch: undefined, agent: undefined }, effects }
+    return { state: { ...state, done: true, ...(merged ? {} : { markedDone: true as const }), noChange: undefined, yourTurn: undefined, deadline: undefined, recheckAt: undefined, waitUser: undefined, paused: undefined, watch: undefined, agent: undefined }, effects }
   }
   const fromHolder = (from: Holder) => from === step.holder
 
@@ -335,19 +335,29 @@ export function onEvent(plan: PlannedStep[], state: StepState, ev: StepEvent, no
     case 'report': {
       if (step.ends !== 'report') return refuse(`Step "${step.id}" does not end with a report`)
       if (!fromHolder(ev.from)) return refuse(`Step "${step.id}" is held by the ${step.holder}`)
-      const refused = ev.noChange && noChangeRefusal(step, ev.noChange)
-      if (refused) return refuse(refused)
+      const from = state.backFrom, list = from ? state.reviews?.[from] : undefined
+      const reviews = from && list?.length && ev.disputes?.length
+        ? { ...state.reviews, [from]: [...list.slice(0, -1), { ...list.at(-1)!, disputed: ev.disputes }] }
+        : state.reviews
+      if (ev.noChange) {
+        const refused = noChangeRefusal(step, ev.noChange)
+        if (refused) return refuse(refused)
+        // What its note cites is evidence of the claim, kept in the task's reports: never the step's proofs (a PR to merge).
+        const noChange = { reason: ev.noChange.reason, at: now }
+        effects.push({ kind: 'log', text: `${step.id}: ${noChangeText(noChange)}` })
+        return { state: enter(plan, { ...state, reviews, backFrom: undefined, noChange }, state.at + 1, now, effects), effects }
+      }
       const given = { ...state.proofs[step.id], ...ev.evidence }
       const proofs = { ...state.proofs, [step.id]: given }
       // The final commit: a shot of the result taken before it is marked as from an earlier commit.
       if (given.commit && needsShots(step)) state = { ...state, shotsHead: { ...state.shotsHead, [step.id]: given.commit } }
       // Screenshots are not given with the report: they are the images uploaded for this step.
       const shots = shotsMissing(step, state.shots?.[step.id])
-      const missing = ev.noChange ? [] : (step.evidence ?? []).filter(e => (e === 'screenshots' ? shots.length : !given[e]?.trim()))
+      const missing = (step.evidence ?? []).filter(e => (e === 'screenshots' ? shots.length : !given[e]?.trim()))
       // The set does not shrink silently: fewer shots of the result than the last round, only with a reason.
       const shown = state.shots?.[step.id]?.filter(s => s.phase === 'after').length ?? 0, last = state.shotsShown?.[step.id] ?? 0
       const fewer = needsShots(step) && shown < last ? FEWER_RE.exec(given.report ?? '')?.[1]?.trim() : undefined
-      const shrunk = !ev.noChange && needsShots(step) && shown < last && !fewer
+      const shrunk = needsShots(step) && shown < last && !fewer
       if (missing.length || shrunk) {
         const ask = [
           ...(missing.length ? [`Not done yet: step "${step.id}" needs ${missing.map(e => (e === 'screenshots' ? shotsText(shots) : PROOF[e])).join(', ')}.`] : []),
@@ -356,14 +366,8 @@ export function onEvent(plan: PlannedStep[], state: StepState, ev: StepEvent, no
         return { state: { ...state, proofs }, effects: [{ kind: 'instruct', step: step.id, holder: step.holder!, text: ask }], refused: ask }
       }
       if (fewer) effects.push({ kind: 'log', text: `${step.id}: ${shown} screenshots of the result instead of ${last}, because: ${fewer}` })
-      if (needsShots(step) && !ev.noChange) state = { ...state, shotsShown: { ...state.shotsShown, [step.id]: shown } }
-      let reviews = state.reviews
-      const from = state.backFrom, list = from ? reviews?.[from] : undefined
-      if (from && list?.length && ev.disputes?.length)
-        reviews = { ...reviews, [from]: [...list.slice(0, -1), { ...list.at(-1)!, disputed: ev.disputes }] }
-      const noChange = ev.noChange && { reason: ev.noChange.reason, at: now }
-      if (noChange) effects.push({ kind: 'log', text: `${step.id}: ${noChangeText(noChange)}` })
-      return { state: enter(plan, { ...state, proofs, reviews, backFrom: undefined, noChange }, state.at + 1, now, effects), effects }
+      if (needsShots(step)) state = { ...state, shotsShown: { ...state.shotsShown, [step.id]: shown } }
+      return { state: enter(plan, { ...state, proofs, reviews, backFrom: undefined }, state.at + 1, now, effects), effects }
     }
     case 'verdict': {
       if (step.ends !== 'verdict') return refuse(`Step "${step.id}" does not end with a verdict`)
@@ -418,7 +422,7 @@ export function onEvent(plan: PlannedStep[], state: StepState, ev: StepEvent, no
         }
         case 'abandon':
           effects.push({ kind: 'abandon' })
-          return { state: { ...done, done: true, abandoned: true }, effects }
+          return { state: { ...done, done: true, abandoned: true, noChange: undefined }, effects }
       }
       return refuse(`Unknown choice "${ev.choice}"`)
     }

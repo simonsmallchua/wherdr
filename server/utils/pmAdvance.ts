@@ -38,6 +38,7 @@ import { killTerminal } from './pmProcs'
 import { noteTaskError } from './pmSentinel'
 import { loginRestartText } from '../../shared/pm/recovery'
 import { isBlockedOn } from '../../shared/pm/park'
+import { isReadHold } from '../../shared/pm/sentinel'
 import { isNoChange, noChangeCmd, noChangeText, parseNoChange, skippedByNoChange, type NoChangeClaim } from '../../shared/pm/noChange'
 import { isNeedsHuman } from '../../shared/pm/needsHuman'
 import { needsHumanReport } from './pmNeedsHuman'
@@ -64,16 +65,22 @@ git -C "$wt" diff --numstat \${m:+"$m"} HEAD 2>/dev/null; echo "$sep"
 cat "$6" 2>/dev/null; echo; echo "$sep"
 git -C "$wt" status --porcelain --untracked-files=no 2>/dev/null; :`
 // The commits the worker's branch has over its base ($3): its worktree's HEAD, the task's branch ($2) and one its note names ($4),
-// here or on origin, less the base's. No base set: less origin's default branch and the branch's start. Fails when nothing tells.
+// here and on origin as it is now, less one base: origin's $3 (none set: its default branch); the local $3 when origin has none;
+// with no origin and no base, the branch's start. Fails when origin cannot be read or no base is known.
 export const AHEAD_SCRIPT = `cd "$1" || exit 1
+export GIT_TERMINAL_PROMPT=0
 ref() { git rev-parse -q --verify "$1^{commit}"; }
-s=$(git config "branch.$2.wherdrstart")
+tips=$(for b in "$2" "$4"; do [ -z "$b" ] || ref "refs/heads/$b"; done)
 base=
-[ -z "$3" ] || base=$(ref "refs/remotes/origin/$3"; ref "refs/heads/$3")
-[ -n "$3" ] || base=$(ref refs/remotes/origin/HEAD; echo "$s")
-[ -n "$base" ] || base=$s
+if git remote get-url origin >/dev/null 2>&1; then
+  seen=$(git ls-remote origin HEAD "refs/heads/$3" "refs/heads/$2" "refs/heads/$4" 2>/dev/null) || exit 1
+  at() { printf '%s\\n' "$seen" | awk -v r="$1" '$2 == r { print $1; exit }'; }
+  if [ -n "$3" ]; then base=$(at "refs/heads/$3"); else base=$(at HEAD); fi
+  tips="$tips $(at "refs/heads/$2") $(at "refs/heads/$4")"
+  for c in $base $tips; do git cat-file -e "$c^{commit}" 2>/dev/null || git fetch -q origin "$c" 2>/dev/null || exit 1; done
+elif [ -z "$3" ]; then base=$(git config "branch.$2.wherdrstart"); fi
+[ -n "$base" ] || [ -z "$3" ] || base=$(ref "refs/heads/$3")
 [ -n "$base" ] || exit 1
-tips=$(for b in "$2" "$4"; do [ -z "$b" ] || { ref "refs/heads/$b"; ref "refs/remotes/origin/$b"; }; done)
 git rev-list --count HEAD $tips --not $base`
 // The task moves to the branch its worker pushed: its start point (and takeover tip) goes with it.
 const FOLLOW_SCRIPT = `for k in wherdrstart wherdrtaken; do s=$(git -C "$1" config "branch.$2.$k") && git -C "$1" config "branch.$3.$k" "$s"; done; exit 0`
@@ -201,7 +208,9 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number, noChange?: stri
     if (!sameTurn(x, c.task)) return null
     // A review the throttle queued (todo) ends with the verdict of the reviewer still running: back at work.
     const reviewed = run.role === 'reviewer' && x.startWait?.kind === 'reviewer'
-    return { ...x, ...(reviewed ? { state: 'working' as const, held: undefined, startWait: undefined } : {}), step: res.state, needsHuman: undefined, ...signalKept(x, step!.id, ev, read) }
+    // Nothing to change: its PR is no longer read, so what kept the engine from reading it no longer holds.
+    const unread = res.state.noChange && isReadHold(x.held)
+    return { ...x, ...(unread ? { held: undefined } : {}), ...(reviewed ? { state: 'working' as const, held: undefined, startWait: undefined } : {}), step: res.state, needsHuman: undefined, ...signalKept(x, step!.id, ev, read) }
   }, { by: `${run.role} ${run.program} ${run.model}`, text: `${step!.id}: ${what}` }))
 }
 

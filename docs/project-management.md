@@ -557,7 +557,9 @@ its type's), and the worker may end the task there with its reason instead of
   wait for it start.
 - **Refused**, and the worker told why, when the step does not allow it, when it
   gives no reason, when tracked files have uncommitted changes, or when its
-  branch has commits ahead of its base (or cannot be compared with it).
+  branch has commits ahead of its base, here or on origin (or cannot be
+  compared with it, for example when origin does not answer). The base is
+  origin's working branch, or its default branch when none is set.
 
 <a id="promotion-branches"></a>**Promotion branches.** A task type may set
 `start` to a branch (`"start": "develop"`): its tasks start from that branch's

@@ -572,6 +572,9 @@ async function followTask(deps: PmLaunchDeps, id: string, runs: Run[], now: numb
   const facts: MechFacts = { task, plan, guards, branch: run.branch, agentBusy: false, now }
   if (task.state === 'waiting' && task.waitKind === 'auth') {
     facts.loggedIn = (await exec(deps, on, `${PATH_SETUP}\n${LOGIN_SCRIPT}`, [run.program]).catch(() => null))?.code === 0
+  } else if (task.step?.noChange) {
+    // Its worker found nothing to change: no PR is its own, none is read.
+    prSeen.delete(task.id)
   } else if (task.step && followsPr(plan, task.step)) {
     const link = linkedMerge(plan, task.step)
     const r = await sh(SCRIPT.prInfo, [run.worktree, run.branch, ...(link ? [link] : [])])

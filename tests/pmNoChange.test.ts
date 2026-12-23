@@ -4,12 +4,15 @@ import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import { AHEAD_SCRIPT, SIGNAL_READ_SCRIPT, advanceTick } from '../server/utils/pmAdvance'
+import { mechanicTick } from '../server/utils/pmMechanic'
 import { createPmStore } from '../server/utils/pmStore'
 import { doneSection, dueText } from '../shared/pm/advance'
 import { branchLine, cardOf, cardStatus } from '../shared/pm/board'
 import { taskHistory } from '../shared/pm/history'
 import { isNoChange, parseNoChange, type NoChangeClaim } from '../shared/pm/noChange'
-import type { Task } from '../shared/pm/run'
+import { linkedMerge, type Task } from '../shared/pm/run'
+import { READ_HOLD } from '../shared/pm/sentinel'
+import { archivedStep } from '../shared/pm/stop'
 import { initialState, landed, onEvent, planSteps, type PlannedStep, type StepEvent, type StepState } from '../shared/pm/steps'
 import { validateTemplate, type Step, type Template } from '../shared/pm/workflow'
 import { workflowChanges } from '../shared/pm/workflowChanges'
@@ -108,6 +111,30 @@ describe('a no-change report', () => {
     expect(done.effects.some(e => e.kind === 'action')).toBe(true)
   })
 
+  it('a PR its note cites is never the task\'s: after a send-back the worker still owes its own link', () => {
+    const p = planSteps(flow({}, [{ ...work, evidence: ['link'] }, review, merge, { id: 'done' }]), { type: 'issue' })
+    const s0 = onEvent(p, initialState(), { kind: 'start' }, 1).state
+    const cited = { ...nothing(), evidence: { link: 'https://github.com/a/b/pull/42', report: 'Fixed in https://github.com/a/b/pull/42' } } as StepEvent
+    const back = onEvent(p, onEvent(p, s0, cited, 2).state, verdict(true), 3).state
+    expect(onEvent(p, back, { kind: 'report', from: 'worker', evidence: { report: 'Fixed.' } }, 4).refused).toContain('needs a link')
+    const own = onEvent(p, back, { kind: 'report', from: 'worker', evidence: { link: 'https://github.com/a/b/pull/43' } }, 4).state
+    expect(linkedMerge(p, onEvent(p, own, verdict(), 5).state)).toBe('https://github.com/a/b/pull/43')
+  })
+
+  it('a claim the task did not end on is not its outcome: abandoned, marked done or archived', () => {
+    const p = planSteps(flow({}, [{ ...work, evidence: undefined }, { ...review, rounds: 1 }, merge, { id: 'done' }]), { type: 'issue' })
+    const claim = (s: StepState) => onEvent(p, s, nothing(), 2).state
+    const first = claim(onEvent(p, initialState(), { kind: 'start' }, 1).state)
+    const asked = onEvent(p, claim(onEvent(p, first, verdict(true), 3).state), verdict(true), 4).state
+    expect(asked.yourTurn?.reason).toBe('rounds')
+    const abandoned = onEvent(p, asked, { kind: 'decide', by: 'user', choice: 'abandon' }, 5).state
+    expect(abandoned.abandoned).toBe(true)
+    for (const state of [abandoned, onEvent(p, first, { kind: 'close' }, 5).state, archivedStep(first)]) {
+      expect(state.done).toBe(true)
+      expect(cardStatus({ plan: p, state } as Parameters<typeof cardStatus>[0])).toBeUndefined()
+    }
+  })
+
   it('is refused, the step unmoved: not allowed, commits ahead, uncommitted changes, a branch that cannot be compared', () => {
     const off = planSteps(flow({ allowNoChange: undefined }), { type: 'issue' })
     const s = start(plan)
@@ -134,6 +161,12 @@ describe('a no-change report', () => {
     const log = [{ at: 1, by: 'worker claude sonnet', text: 'work: nothing to change: Fixed in 1a2b3c4 (skipped: pr)' }]
     expect(taskHistory(log, plan, undefined, false, [{ step: 'work', text: 'npm test passes.' }]))
       .toMatchObject([{ label: 'Nothing to change', text: 'Fixed in 1a2b3c4 (skipped: pr)\n\nnpm test passes.' }])
+  })
+
+  it.each(['check.issue', 'Check the issue', 'fix: check'])('the history knows the reports and verdicts of a step named "%s"', (id) => {
+    const log = [{ at: 1, by: 'worker claude sonnet', text: `${id}: nothing to change: Fixed: see 1a2b3c4` }, { at: 2, by: 'reviewer claude opus', text: `${id}2: verdict, 0 finding(s)` }]
+    expect(taskHistory(log, [{ id }, { id: `${id}2` }], { proofs: {}, minor: { [`${id}2`]: [] } }, false, [{ step: id, text: 'npm test passes.' }]))
+      .toMatchObject([{ label: 'Nothing to change', text: 'Fixed: see 1a2b3c4\n\nnpm test passes.' }, { label: 'Passed' }])
   })
 })
 
@@ -175,6 +208,42 @@ describe('the commits ahead of the base (the real script)', () => {
   }))
 
   it('fails, never 0, when no base is known', () => inRepo((_git, ahead) => { expect(ahead('gone')).toBe('failed') }))
+
+  it('commits only the local base has, or a continued branch had at its takeover, still count', () => inRepo((git, ahead) => {
+    git('commit', '-q', '--allow-empty', '-m', 'mine')
+    git('branch', '-q', '-f', 'main', 'HEAD')
+    git('config', 'branch.task/X-1.wherdrstart', git('rev-parse', 'HEAD').trim())
+    expect([ahead(), ahead('')]).toEqual(['1', '1'])
+  }))
+
+  it('a base origin does not have is the local one', () => inRepo((git, ahead) => {
+    git('branch', '-q', 'dev')
+    expect(ahead('dev')).toBe('0')
+    git('commit', '-q', '--allow-empty', '-m', 'mine')
+    expect(ahead('dev')).toBe('1')
+  }))
+
+  it('reads origin as it is now: a commit pushed from elsewhere counts, a base moved there does not', () => inRepo((git, ahead, dir) => {
+    const other = `${dir}2`
+    execFileSync('git', ['clone', '-q', path.join(dir, '../o'), other])
+    const there = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-C', other, ...a], { stdio: 'pipe' })
+    there('commit', '-q', '--allow-empty', '-m', 'two'); there('push', '-q', 'origin', 'HEAD:main', 'HEAD:task/X-1')
+    expect([ahead(), ahead('')]).toEqual(['0', '0'])
+    there('commit', '-q', '--allow-empty', '-m', 'three'); there('push', '-q', 'origin', 'HEAD:task/X-1', 'HEAD:fix/other')
+    expect([ahead(), ahead('')]).toEqual(['1', '1'])
+    there('push', '-q', '-f', 'origin', 'HEAD~1:task/X-1')
+    expect([ahead(), ahead('main', 'fix/other')]).toEqual(['0', '1'])
+  }))
+
+  it('fails when origin does not answer; with no origin, the local base or the branch\'s start tells', () => inRepo((git, ahead, dir) => {
+    git('remote', 'set-url', 'origin', path.join(dir, 'gone'))
+    expect([ahead(), ahead('')]).toEqual(['failed', 'failed'])
+    git('remote', 'remove', 'origin')
+    expect([ahead(), ahead('')]).toEqual(['0', 'failed'])
+    git('config', 'branch.task/X-1.wherdrstart', git('rev-parse', 'HEAD').trim())
+    git('commit', '-q', '--allow-empty', '-m', 'mine')
+    expect([ahead(), ahead('')]).toEqual(['1', '1'])
+  }))
 })
 
 describe('advanceTick', () => {
@@ -213,6 +282,38 @@ describe('advanceTick', () => {
     expect(r.scripts.some(s => s.includes('gh pr create'))).toBe(false)
     expect(r.task.workReports).toMatchObject([{ step: 'work', text: 'npm test passes.' }])
     expect(r.label).toBe('')
+  })
+
+  it.each([['still under review', ''], ['passed', 'done']])('a claim %s reads no PR, and an old failure to read one is gone', async (_, label) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-nochange-'))
+    try {
+      const store = createPmStore(dir), template = flow({}, [{ id: 'todo' }, { ...work, evidence: undefined }, { id: 'pr', ends: 'action', action: { kind: 'github.pr', base: 'dev' } }, review, { id: 'done' }])
+      await store.setEnabled(true)
+      await store.saveTemplate(template)
+      await store.addProject({ key: 'CO', machine: '', path: '/src', template: 'x' }, async (_m, p) => p)
+      const t = await store.addTask({ project: 'CO', title: 'Fix', type: 'issue' }), plan = planSteps(template, { type: 'issue' })
+      const run = { task: t.id, program: 'claude', machine: '', worktree: '/w', branch: 'task/CO-1', attempt: 1, state: 'running' as const, startedAt: Date.now() }
+      await store.saveRun({ ...run, id: 'r1', role: 'worker', model: 'sonnet', instructions: '/h/CO-1/instructions.md', terminal: 'h/t1' })
+      await store.saveRun({ ...run, id: 'r2', role: 'reviewer', model: 'opus', instructions: '/h/CO-1/review.md', terminal: 'h/t2' })
+      const said = onEvent(plan, start(plan), nothing(), Date.now()).state
+      await store.saveTask({ ...t, state: 'working', run: 'r2', held: `${READ_HOLD}could not read the PR: HTTP 502`, step: { ...said, told: said.since } })
+      const scripts: string[] = [], labels: Record<string, string> = { 'wherdr.report': label }
+      const call = async (method: string, p: Record<string, unknown>) => {
+        if (method === 'terminal.list') return { terminals: [{ address: 'h/t1', labels: {} }, { address: 'h/t2', labels }] }
+        if (method === 'terminal.get') return { status: 'working' }
+        if (method !== 'machine.exec') return {}
+        const argv = p.argv as string[], script = argv[2]!
+        scripts.push(script)
+        if (script.includes('gh pr list')) return { code: 1, stdout: '' }
+        return { code: 0, stdout: Buffer.from(script === SIGNAL_READ_SCRIPT ? ['abc1234', '0', '', '{"findings":[]}', 'task/CO-1'].join(`\n${argv.at(-1)}\n`) : '').toString('base64') }
+      }
+      await mechanicTick({ store, call, machines: () => [{ key: '', local: true, label: 'host' }], launchWatchMs: 0 } as unknown as Parameters<typeof mechanicTick>[0])
+      const task = (await store.task(t.id))!
+      expect(scripts.some(s => s.includes('gh pr list'))).toBe(false)
+      expect(!!task.step!.done).toBe(label === 'done')
+      expect(cardStatus(cardOf(task, plan, []))).toMatchObject({ text: 'nothing to change: Fixed in 1a2b3c4', tone: label ? 'ok' : 'wait' })
+    }
+    finally { await fs.rm(dir, { recursive: true, force: true }) }
   })
 
   it.each([
