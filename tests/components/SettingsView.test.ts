@@ -100,6 +100,36 @@ it('Conversation Display: offers Tool actions and syncs the selected value', asy
   }
 })
 
+it('Conversation Display: Notices starts on Compacted and syncs Expanded', async () => {
+  desk.value = true
+  const key = 'conversationNotices'
+  const saved = localStorage.getItem(key)
+  settingsSync.receive({ [key]: null })
+  const posts: { settings: SettingsPatch }[] = []
+  const unregister = registerEndpoint('/api/settings', {
+    method: 'POST',
+    handler: async (e) => {
+      posts.push(await readBody(e))
+      return { settings: cleanSettings(Object.fromEntries(SYNCED_SETTINGS.map(k => [k, localStorage.getItem(k)]))) }
+    },
+  })
+  const w = await mountSuspended(SettingsView, { route: '/settings?section=conversation&tab=display', global })
+  try {
+    const group = w.get('#conversation-panel-display').findAll('.settings-group').find(g => g.get('h3').text() === 'Notices')!
+    expect(group.findAll('[data-slot="label"]').map(label => label.text())).toEqual(['Compacted', 'Expanded'])
+    const radios = group.findAll('[role="radio"]')
+    expect(radios[0]!.attributes('aria-checked')).toBe('true')
+    await radios[1]!.trigger('click')
+    expect(radios[1]!.attributes('aria-checked')).toBe('true')
+    expect(await settingsSync.flush()).toBe(true)
+    expect(posts.pop()!.settings).toEqual({ [key]: 'expanded' })
+  } finally {
+    w.unmount()
+    settingsSync.receive({ [key]: saved })
+    unregister()
+  }
+})
+
 it('keeps bound collections intact when the server repeats their stored value', () => {
   const raw = localStorage.getItem('customThemes')
   settingsSync.receive({ customThemes: raw })

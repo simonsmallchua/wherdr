@@ -445,7 +445,7 @@ field, so nothing moves when it comes or goes.
 - **Display** (`#/settings?section=conversation&tab=display`, the default): default pane view,
   **Copy on select** (selecting text with the mouse, in a conversation or the terminal, copies it at
   once and shows *Copied*; never in a text field; on by default on a computer, off on a phone),
-  typewriter, reply style, quoted replies and **Tool actions**. The typewriter's sample reply sits under **Show me**
+  typewriter, reply style, quoted replies, **Tool actions** and **Notices**. The typewriter's sample reply sits under **Show me**
   (closed by default; it plays once on opening, ↻ replays it, **Hide** folds it). The preview card also shows a sample omp tool group in the selected **Tool
   actions** mode: its rows in Full, only the header (tap to expand and collapse) in Compact, and
   nothing in None.
@@ -474,3 +474,12 @@ Each setting says whether it is saved on this device or follows you on every dev
 Changes apply immediately to both earlier and current tool groups, including conversations open
 in another tab. Search still finds tool actions in every mode, even when their details are not
 shown. The setting does not change transcript collection or Terminal behavior.
+
+**Notices** also follows you across devices. It covers what omp shows outside its replies (PR
+monitor reports, agent messages, processes, diagnostics), whatever Tool actions is set to:
+
+- **Compacted** (default): one line per notice: its icon, its label and its first line, with a PR
+  monitor report's link, title and state (*MERGED*). Select the line to read the rest.
+- **Expanded**: shows each notice in full.
+
+Advisor findings, errors and compactions look the same with both.

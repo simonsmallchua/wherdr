@@ -749,6 +749,7 @@ const NOTICE: Record<string, [string, string]> = {
   'launch-completion': ['Process', 'i-lucide-cpu'],
   'lsp-late-diagnostic': ['Diagnostics', 'i-lucide-triangle-alert'],
   'background-tan-dispatch': ['Background task', 'i-lucide-bot'],
+  'pr-monitor': ['PR monitor', 'i-lucide-git-pull-request'],
   // Prompt a scheduled task gave Claude Code (see server/utils/transcripts.ts).
   'scheduled': ['Scheduled task', 'i-lucide-clock'],
 }
@@ -767,7 +768,9 @@ type Block = ({ k: 'day', key: string, label: string }
   | { k: 'system', key: string, text: string, full?: string, cmd?: boolean, ms?: number }
   // Claude Code's recap ("※ recap: …"): a quiet line, never a reply; `latest`: the last one stands out.
   | { k: 'recap', key: string, text: string, html: string, latest?: boolean }
-  | { k: 'notice', key: string, label: string, icon: string, html: string, long: boolean, scheduled?: boolean, ms?: number }
+  // `folds`: one line when Notices is Compacted. Not the advisor's findings, which are meant to be read,
+  // nor a scheduled prompt, which has its own fold.
+  | { k: 'notice', key: string, label: string, icon: string, text: string, html: string, long: boolean, folds: boolean, scheduled?: boolean, ms?: number }
   // The agent's turn failed (omp: usage limit, credit balance, stalled stream…).
   | { k: 'error', key: string, text: string, long: boolean }
   | { k: 'ompRun', key: string, tool: ChatItem & { omp: OmpToolView }, ms?: number }
@@ -861,6 +864,19 @@ function toggleCompactTools(key: string) {
   if (!openCompactTools.delete(key)) openCompactTools.add(key)
 }
 const canOpenJobOutput = (out: string) => Boolean(out) && conversationToolActions.value !== 'none'
+type NoticeBlock = Block & { k: 'notice' }
+// Search reads the page: a folded notice shows its text while searching, as a wake does.
+const noticeShown = (b: NoticeBlock) => isOpen(b.key) || searching.value
+// A folded notice's first line. `state`: what a PR monitor report ends its title
+// with (MERGED, CLOSED…), kept apart so a long title never cuts it off.
+const noticeLine = weakMemo((b: NoticeBlock) => {
+  const first = b.text.split('\n', 1)[0]!.replace(/^(?:\[PR Monitor\]|#+)\s+/, '')
+  const m = first.match(/^(\[[^\]]+\]\([^)]+\) — ".*") — ([^"]+)$/)
+  return { html: md(m?.[1] ?? first, { inline: true }), state: m?.[2] ?? '' }
+})
+function onNoticeLine(e: MouseEvent, key: string) {
+  if (!(e.target as HTMLElement).closest('a')) setOpen(key, !isOpen(key))
+}
 // Small flags read by `blocks` instead of the pane itself: a live state push
 // (new preview, new screen…) changes the pane object, but rebuilds the blocks
 // only when one of these flips.
@@ -1051,7 +1067,7 @@ const blocks = computed<Block[]>(() => {
     } else if (it.role === 'notice') {
       const [label, icon] = NOTICE[it.name || ''] || [it.name || 'Note', 'i-lucide-info']
       // A scheduled prompt starts folded: it is not what the user wrote.
-      out.push(lazyHtml({ k: 'notice' as const, key, label: t(label), icon, scheduled: it.name === 'scheduled', long: it.name === 'scheduled' || it.text.split('\n').length > SHELL_LINES || it.text.length > 1200, ...msOf(it) }, () => md(it.text)))
+      out.push(lazyHtml({ k: 'notice' as const, key, label: t(label), icon, text: it.text, folds: it.name !== 'advisor' && it.name !== 'scheduled', scheduled: it.name === 'scheduled', long: it.name === 'scheduled' || it.text.split('\n').length > SHELL_LINES || it.text.length > 1200, ...msOf(it) }, () => md(it.text)))
     } else if (it.role === 'system' && it.name === 'recap') {
       out.push(lazyHtml({ k: 'recap' as const, key, text: it.text }, () => md(it.text, { inline: true })))
     } else {
@@ -1987,7 +2003,7 @@ function applySearchMarks({ newest = false, target, scroll = true }: { newest?: 
 function refreshSearch() {
   if (!jumping && searching.value) applySearchMarks({ scroll: false })
 }
-watch([conversationToolActions, openTools, openCompactTools], refreshSearch, { flush: 'post' })
+watch([conversationToolActions, conversationNotices, openTools, openCompactTools], refreshSearch, { flush: 'post' })
 
 function searchHitTop(hit: SearchHit): number {
   if (!(hit instanceof HTMLElement) || !hit.hidden) return hit.getBoundingClientRect().top
@@ -2382,6 +2398,21 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                   <UIcon :name="isOpen(b.key) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
                   <span>{{ isOpen(b.key) ? t('Collapse') : t('Show all') }}</span>
                 </button>
+              </div>
+              <div v-else-if="b.k === 'notice' && b.folds && conversationNotices === 'compact'" class="msg-notice folds" :class="{ open: noticeShown(b) }">
+                <div class="msg-notice-line" @click="onNoticeLine($event, b.key)">
+                  <UIcon :name="b.icon" class="msg-notice-icon" />
+                  <span class="msg-notice-label">{{ b.label }}</span>
+                  <template v-if="!noticeShown(b)">
+                    <!-- eslint-disable-next-line vue/no-v-html -- HTML sanitized by DOMPurify (utils/markdown.ts) -->
+                    <span class="msg-notice-first" v-html="noticeLine(b).html" />
+                    <span v-if="noticeLine(b).state" class="msg-notice-state">— {{ noticeLine(b).state }}</span>
+                  </template>
+                  <button type="button" class="msg-notice-toggle" :aria-expanded="isOpen(b.key)" :aria-label="`${b.label}: ${isOpen(b.key) ? t('Collapse') : t('Show all')}`" @click.stop="setOpen(b.key, !isOpen(b.key))">
+                    <UIcon :name="isOpen(b.key) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
+                  </button>
+                </div>
+                <ChatMarkdown v-if="noticeShown(b)" class="msg-notice-body md" :html="b.html" :typing="null" />
               </div>
               <div v-else-if="b.k === 'notice'" class="msg-notice" :class="{ long: b.long, open: isOpen(b.key), scheduled: b.scheduled }">
                 <div class="msg-notice-head"><UIcon :name="b.icon" /><span>{{ b.label }}</span></div>

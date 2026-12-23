@@ -30,6 +30,10 @@ All notable changes to this project are documented here. The format follows
 - **Tailnet access retries automatically after a reboot.** While Tailscale starts, wherdr shows "Tailscale is not up yet" instead of the generic network refusal. The page reloads every three seconds so you can reconnect without refreshing manually.
 - **Reviewing: the keys no longer act behind a window open over the sheet.** With a task's file from *To review* (or a confirmation) open over *Tasks to review*, `A`, `R` and the arrows no longer approve, reject or move to another task behind it.
 
+### Changed
+
+- **omp notices take one line.** PR monitor reports (now labelled *PR monitor*), agent messages and other omp notices show their icon, label and first line, with the PR's link, title and state. Select the line to read the rest, or choose **Expanded** under *Settings › Conversation › Notices* to see them whole as before. Advisor findings stay whole.
+
 ## [3.2.4] — 2026-12-15
 
 wherdr 3.2.4 makes sending and recovery dependable: a message is never typed twice, merged or lost, and one a Stop took back can be sent again; agents and coordinators come back after a reboot or a herdr-core restart, and stuck tasks go on. The board opens much faster and paints active work first. *To review* opens a task's own files, links and screenshots, *Mark done* finishes a task where it stands, background jobs can be opened, read and stopped, a direct reply to a task's agent is told, and a questions card takes a comment. Release notes: [docs/release-notes-3.2.4.md](docs/release-notes-3.2.4.md).

@@ -3,7 +3,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import AgentView from '~/components/AgentView.vue'
 import ChatView from '~/components/ChatView.vue'
 import { lightboxSet, lightboxSrc } from '~/composables/useUi'
-import { conversationToolActions, eventsOpen, herdrState } from '~/composables/useHerdr'
+import { conversationNotices, conversationToolActions, eventsOpen, herdrState } from '~/composables/useHerdr'
 import type { ChatItem, Pane } from '#shared/types'
 import { parseLines } from '../../server/utils/transcripts'
 import ompErrors from '../fixtures/omp-errors.jsonl?raw'
@@ -18,6 +18,7 @@ registerEndpoint('/api/chat', () => ({ available: true, token: 'rendering', file
 describe('conversation rendering', () => {
   afterEach(() => {
     conversationToolActions.value = 'full'
+    conversationNotices.value = 'compact'
     eventsOpen.value = false
     lightboxSrc.value = null
     lightboxSet.value = []
@@ -41,6 +42,58 @@ describe('conversation rendering', () => {
       const order = [...w.find('.chat').element.querySelectorAll('.msg-user, .turn-end')]
         .map(el => el.classList.contains('turn-end') ? 'finished' : 'user')
       expect(order).toEqual(['user', 'finished', 'user'])
+    } finally { w.unmount() }
+  })
+
+  it('folds a PR monitor notice to one line in Compacted, whole in Expanded, whatever Tool actions is', async () => {
+    const idle: Pane = { ...pane, status: 'idle' }
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    const url = 'https://github.com/acme/shop/pull/12'
+    items = parseLines([
+      { customType: 'pr-monitor', content: `[PR Monitor] [acme/shop#12](${url}) — "Save orders — faster" — MERGED\n- CI: passing (3/3)\n- Monitor stopped: PR merged` },
+      { customType: 'irc:incoming', content: '<irc>\nIncoming IRC message from agent `Main`:\n\nPlease rebase.\n</irc>' },
+      { customType: 'advisor', content: '', details: { notes: [{ severity: 'concern', note: 'First finding.' }, { note: 'Second finding.' }] } },
+      // DOMPurify on happy-dom drops the first inline node: the link is checked mid-line.
+      { customType: 'launch-completion', content: `Preview of [acme/shop#12](${url}) exited.` },
+    ].map((d, i) => JSON.stringify({ type: 'custom_message', display: true, timestamp: `2026-01-01T00:00:0${i}Z`, ...d })).join('\n'), 'omp')
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [] } })
+    try {
+      await expect.poll(() => w.findAll('.msg-notice')).toHaveLength(4)
+      const notice = (i: number) => w.findAll('.msg-notice')[i]!
+      for (const mode of ['none', 'compact', 'full'] as const) {
+        conversationToolActions.value = mode
+        conversationNotices.value = 'expanded'
+        await nextTick()
+        expect(notice(0).get('.msg-notice-head').text()).toBe('PR monitor')
+        expect(notice(0).get('.msg-notice-body').text()).toContain('CI: passing (3/3)')
+        expect(w.find('.msg-notice-line').exists()).toBe(false)
+
+        conversationNotices.value = 'compact'
+        await nextTick()
+        expect(notice(0).get('.msg-notice-line').text()).toBe('PR monitoracme/shop#12 — "Save orders — faster"— MERGED')
+        expect(notice(0).get('.msg-notice-state').text()).toBe('— MERGED')
+        expect(notice(3).get('.msg-notice-first a').attributes('href')).toBe(url)
+        expect(notice(0).find('.msg-notice-body').exists()).toBe(false)
+        expect(notice(1).get('.msg-notice-line').text()).toContain('Main:')
+        expect(notice(1).text()).not.toContain('Please rebase.')
+        // Advisor findings are never folded.
+        expect(notice(2).text()).toContain('First finding.')
+        expect(notice(2).text()).toContain('Second finding.')
+      }
+
+      // A link opens its page, it does not unfold the notice.
+      await notice(3).get('a').trigger('click')
+      expect(notice(3).find('.msg-notice-body').exists()).toBe(false)
+      await notice(0).get('.msg-notice-line').trigger('click')
+      expect(notice(0).get('.msg-notice-toggle').attributes('aria-expanded')).toBe('true')
+      expect(notice(0).get('.msg-notice-body').text()).toContain('Monitor stopped: PR merged')
+      await notice(0).get('.msg-notice-toggle').trigger('click')
+      expect(notice(0).find('.msg-notice-body').exists()).toBe(false)
+
+      // Search reaches the text of a folded notice.
+      await w.setProps({ search: true })
+      await w.get('.search-bar input').setValue('please rebase')
+      await expect.poll(() => w.get('.search-count').text()).toBe('1/1')
     } finally { w.unmount() }
   })
 

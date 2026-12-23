@@ -205,6 +205,11 @@ const toolActionItems = [
   { label: t('Compact'), description: t('Show a summary for each group of tool actions. Expand it for details.'), value: 'compact' },
   { label: t('None'), description: t('Hide the agent’s tool actions.'), value: 'none' },
 ]
+const notices = conversationNotices
+const noticeItems = [
+  { label: t('Compacted'), description: t('One line per notice. Select it to read the rest.'), value: 'compact' },
+  { label: t('Expanded'), description: t('Show each notice in full.'), value: 'expanded' },
+]
 const quotaMode = quotaDisplay
 const quotaItems = computed(() => [
   { label: t('Remaining'), description: t('What is left in each window, like Codex.'), value: 'left' },
@@ -531,6 +536,11 @@ onMounted(() => {
               <h3 id="tool-actions-heading">{{ t('Tool actions') }}</h3>
               <URadioGroup v-model="toolActions" :items="toolActionItems" aria-labelledby="tool-actions-heading" variant="table" indicator="end" color="primary" size="lg" class="settings-radio" />
               <p class="muted settings-hint">{{ t('Follows you on every device.') }}</p>
+            </div>
+            <div class="settings-group">
+              <h3 id="notices-heading">{{ t('Notices') }}</h3>
+              <URadioGroup v-model="notices" :items="noticeItems" aria-labelledby="notices-heading" variant="table" indicator="end" color="primary" size="lg" class="settings-radio" />
+              <p class="muted settings-hint">{{ t('Notes the agent shows outside its replies: PR monitor reports, agent messages, processes. Follows you on every device.') }}</p>
             </div>
             <div data-ui-target="conversation.typewriter" class="settings-group settings-typing">
               <h3>{{ t('Typewriter') }}</h3>

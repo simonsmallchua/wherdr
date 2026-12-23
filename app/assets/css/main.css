@@ -1424,6 +1424,16 @@ button.omp-tool-head:hover .omp-tool-chev { color: var(--text-strong); }
   mask-image: linear-gradient(to bottom, #000 70%, transparent);
   -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
 }
+/* Notices setting on Compacted: one line until opened. */
+.msg-notice-line { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; padding-left: 12px; font-size: 13px; line-height: 1.4; color: var(--text-2); cursor: pointer; }
+.msg-notice-line:hover { background: var(--surface); }
+.msg-notice-icon { flex: none; width: 13px; height: 13px; color: var(--muted); }
+.msg-notice-label { flex: none; font: 500 10.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+.msg-notice-first { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-notice-first a { color: var(--accent); }
+.msg-notice-state { flex: none; }
+.msg-notice-toggle { flex: none; align-self: stretch; display: flex; align-items: center; justify-content: center; width: 32px; margin-left: auto; color: var(--dim); }
+@media (pointer: coarse) { .msg-notice-line { min-height: 44px; } .msg-notice-toggle { width: 44px; } }
 /* Scheduled task prompt: one line until opened. */
 .msg-notice.scheduled:not(.open) .msg-notice-body { max-height: 1.6em; mask-image: none; -webkit-mask-image: none; white-space: nowrap; text-overflow: ellipsis; }
 .msg-notice.scheduled:not(.open) .msg-notice-body > * { margin: 0; overflow: hidden; text-overflow: ellipsis; }
