@@ -248,10 +248,15 @@ export const taskPaths = (home: string, id: string, branch = `task/${id}`, pm = 
 // machine's /tmp (often small, in memory, and shared by every agent): ignored
 // by git, removed with the worktree, kept when the agents are released.
 export const TMP_DIR = '.wherdr-tmp'
-export const agentEnv = (worktree: string) => {
+// link: the folder's short name (shortTmp), for sockets made under TMPDIR.
+// CLAUDE_CODE_TMPDIR keeps the real one: it marks the task's processes (procs.ts).
+export const agentEnv = (worktree: string, link: string) => {
   const tmp = `${worktree}/${TMP_DIR}`
-  return { DISABLE_AUTOUPDATER: '1', TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, NODE_COMPILE_CACHE: tmp }
+  return { DISABLE_AUTOUPDATER: '1', TMPDIR: link, CLAUDE_CODE_TMPDIR: tmp, NODE_COMPILE_CACHE: tmp }
 }
+// The programs that ask before writing outside their worktree judge the link by
+// its own path: it is one more folder they may use (dirArgs).
+export const tmpDirs = (program: string, link: string) => (program === 'claude' ? [link] : [])
 // Below this, the machine's /tmp would make the agent's shell commands fail.
 export const MIN_TMP_FREE_KB = 500 * 1024
 // The temp folder script's output: the KB free in /tmp. Unknown: no refusal.

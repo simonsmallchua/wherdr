@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { cleanupOf, cleanupRefusal, factsRefusal, mergedByStep, mergedCommit, parseFacts, underRoot } from '../shared/pm/cleanup'
 import type { PlannedStep } from '../shared/pm/steps'
 import { TMP_DIR, agentEnv, tmpRefusal, type Run, type Task } from '../shared/pm/run'
+import { TMP_MAX, shortTmp } from '../server/utils/pmHome'
 import { TMP_SCRIPT } from '../server/utils/pmLaunch'
 import { REMOVING, WORKTREE_PROBE_SCRIPT, WORKTREE_REMOVE_SCRIPT } from '../server/utils/pmCleanup'
 
@@ -140,27 +141,59 @@ describe('a worktree an earlier removal left halfway, in a temporary folder', ()
 })
 
 describe('the agents\' temp folder', () => {
-  it('points every temp variable into the worktree, and refuses a nearly full /tmp', () => {
+  it('points the temp variables into the worktree, TMPDIR by its short link, and refuses a nearly full /tmp', () => {
     const tmp = `/home/user/.wherdr/pm/worktrees/WH-1/${TMP_DIR}`
-    expect(agentEnv('/home/user/.wherdr/pm/worktrees/WH-1')).toEqual({ DISABLE_AUTOUPDATER: '1', TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, NODE_COMPILE_CACHE: tmp })
+    expect(agentEnv('/home/user/.wherdr/pm/worktrees/WH-1', '/home/user/.wherdr/t/1')).toEqual({ DISABLE_AUTOUPDATER: '1', TMPDIR: '/home/user/.wherdr/t/1', CLAUDE_CODE_TMPDIR: tmp, NODE_COMPILE_CACHE: tmp })
     expect(tmpRefusal(`${300 * 1024}\n`)).toMatch(/only 300 MB free/)
     for (const out of [`${600 * 1024}`, '', 'df: no such file']) expect(tmpRefusal(out)).toBeUndefined()
+  })
+
+  it('a TMPDIR short enough for a Chromium socket, whatever the task, install and home, never shared', () => {
+    const homes = ['/root', '/home/user', '/Users/alice', `/home/${'u'.repeat(32)}`, `/srv/${'é'.repeat(40)}`, `/${'long/'.repeat(40)}home`]
+    const seen = new Set<string>()
+    for (const home of homes) for (const pm of ['.wherdr/pm', `.wherdr/${'pm-second-'.repeat(20)}`]) for (const id of ['A-1', `${'LONGKEY'.repeat(30)}-123456789`]) {
+      const link = shortTmp(`${home}/${pm}/worktrees/${id}`, pm)
+      expect(Buffer.byteLength(link)).toBeLessThanOrEqual(TMP_MAX)
+      expect(Buffer.byteLength(`${link}/org.chromium.Chromium.XXXXXX/SingletonSocket`)).toBeLessThanOrEqual(103)
+      seen.add(link)
+    }
+    expect(seen.size).toBe(homes.length * 4)
+    expect(shortTmp('/home/user/.wherdr/pm/worktrees/WH-1', '.wherdr/pm')).toMatch(/^\/home\/user\/\.wherdr\/t\/[0-9a-f]{12}$/)
+    expect(shortTmp(`/${'long/'.repeat(40)}home/.wherdr/pm/worktrees/WH-1`, '.wherdr/pm')).toMatch(/^\/tmp\/wherdr-[0-9a-f]{12}\/t$/)
+  })
+
+  it('its link: a private folder, repaired when it points elsewhere, refused in a folder reached through a link', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-link-'))
+    const sh = (link: string) => execFileSync('sh', ['-c', TMP_SCRIPT, 'sh', root, TMP_DIR, link], { stdio: 'pipe' })
+    try {
+      execFileSync('git', ['init', '-q', root])
+      const own = path.join(root, 't'), link = path.join(own, 'x')
+      fs.mkdirSync(own, { mode: 0o755 })
+      fs.symlinkSync('/nowhere', link)
+      sh(link)
+      expect(fs.statSync(own).mode & 0o777).toBe(0o700)
+      expect(fs.readlinkSync(link)).toBe(path.join(root, TMP_DIR))
+      fs.symlinkSync(own, path.join(root, 'planted'))
+      expect(() => sh(path.join(root, 'planted/y'))).toThrow()
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
 
   it('is ignored by git, does not keep the worktree, and goes with it', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-tmp-'))
     const sh = (script: string, ...args: string[]) => execFileSync('sh', ['-c', script, 'sh', ...args], { encoding: 'utf8' })
     try {
-      const repo = path.join(root, 'repo'), wt = path.join(root, 'WH-1')
+      const repo = path.join(root, 'repo'), wt = path.join(root, 'WH-1'), link = path.join(root, 't/x')
       sh('git init -q "$1" && git -C "$1" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init && git -C "$1" worktree add -q -b task/WH-1 "$2"', repo, wt)
-      expect(Number(sh(TMP_SCRIPT, wt, TMP_DIR))).toBeGreaterThan(0)
-      sh(TMP_SCRIPT, wt, TMP_DIR)
-      fs.writeFileSync(path.join(wt, TMP_DIR, 'cache.bin'), 'x')
+      expect(Number(sh(TMP_SCRIPT, wt, TMP_DIR, link))).toBeGreaterThan(0)
+      sh(TMP_SCRIPT, wt, TMP_DIR, link)
+      fs.writeFileSync(path.join(link, 'cache.bin'), 'x')
+      expect(fs.existsSync(path.join(wt, TMP_DIR, 'cache.bin'))).toBe(true)
       expect(fs.readFileSync(path.join(repo, '.git/info/exclude'), 'utf8').split('\n').filter(l => l === `/${TMP_DIR}/`)).toHaveLength(1)
       expect(parseFacts(sh(WORKTREE_PROBE_SCRIPT, repo, wt, 'task/WH-1'))).toMatchObject({ exists: true, listed: true, dirty: 0 })
       // A shell left looping in it, re-parented to init, is killed first.
       const loop = Number(sh('cd "$1" || exit 1; sh -c "while :; do sleep 1; done" >/dev/null 2>&1 & echo $!', path.join(wt, TMP_DIR)))
-      expect(sh(WORKTREE_REMOVE_SCRIPT, repo, wt, 'task/WH-1', '0')).toMatch(/^killed [12]$/m)
+      expect(sh(WORKTREE_REMOVE_SCRIPT, repo, wt, 'task/WH-1', '0', link)).toMatch(/^killed [12]$/m)
+      expect(fs.lstatSync(link, { throwIfNoEntry: false })).toBeUndefined()
       expect(fs.existsSync(wt)).toBe(false)
       expect(() => process.kill(loop, 0)).toThrow()
     } finally { fs.rmSync(root, { recursive: true, force: true }) }

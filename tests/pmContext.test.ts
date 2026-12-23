@@ -12,6 +12,7 @@ import { parseContext, readContext, validateTemplate, type Template } from '../s
 import { parseCommand } from '../shared/pm/coordinator'
 import type { Project } from '../shared/pm/project'
 import { createPmStore } from '../server/utils/pmStore'
+import { shortTmp } from '../server/utils/pmHome'
 import { CONTEXT_SCRIPT, startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
 import { CONTEXT_LIST_SCRIPT, CONTEXT_REMOVE_SCRIPT, sweepWorktrees } from '../server/utils/pmCleanup'
 
@@ -428,7 +429,7 @@ describe('a task\'s start and the sweep', () => {
     await startTask(deps, 'WEB-1')
     const dir = path.join(home, '.wherdr/pm/context/PAY', sha)
     expect(fs.existsSync(path.join(dir, 'src/a.txt'))).toBe(true)
-    expect(runs[0]!.line).toContain(`exec claude '--add-dir' '${dir}' '--model' 'opus'`)
+    expect(runs[0]!.line).toContain(`exec claude '--add-dir' '${dir}' '--add-dir' '${shortTmp(path.join(home, '.wherdr/pm/worktrees/WEB-1'))}' '--model' 'opus'`)
     expect(runs[0]!.line).not.toContain('context/API')
     const text = files[path.join(home, '.wherdr/pm/tasks/WEB-1/instructions.md')]!
     expect(text).toContain('## Context (read only)')
@@ -454,7 +455,7 @@ describe('a task\'s start and the sweep', () => {
     const { store, deps, runs } = await started({ context: 'all' }, { context: 'none' })
     expect((await store.task('WEB-1'))!.context).toEqual([])
     await startTask(deps, 'WEB-1')
-    expect(runs[0]!.line).not.toContain('--add-dir')
+    expect(runs[0]!.line.split('--add-dir')).toHaveLength(2) // its temp folder's link only
     expect(((await store.task('WEB-1'))!.log ?? []).some(e => e.text.startsWith('context:'))).toBe(false)
     await expect(store.addTask({ project: 'WEB', title: 'x', type: 'spec', context: 'PAY,NOPE' })).rejects.toThrow('Context: NOPE: not a member of WS')
     await expect(store.addTask({ project: 'WEB', title: 'x', type: 'spec', context: 'WEB' })).rejects.toThrow('the task\'s own project')
@@ -514,7 +515,7 @@ describe('a reviewer\'s start', () => {
     await tick(deps)
     await tick(deps)
     const started = calls.find(([m]) => m === 'terminal.run')![1]
-    expect(started.line).toContain(`exec claude '--add-dir' '${snap}' '--model' 'opus' 'Read ${home}/.wherdr/pm/tasks/${t.id}/review.md and follow it.'`)
+    expect(started.line).toContain(`exec claude '--add-dir' '${snap}' '--add-dir' '${shortTmp(started.cwd as string)}' '--model' 'opus' 'Read ${home}/.wherdr/pm/tasks/${t.id}/review.md and follow it.'`)
     expect(fs.existsSync(path.join(snap, 'src/a.txt'))).toBe(true)
     const review = Object.entries(files).find(([f]) => f.endsWith('review.md'))?.[1]
     expect(review).toContain('## Context (read only)')

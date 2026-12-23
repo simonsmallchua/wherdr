@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { DONE_CMD, READ_SEP, appendLine, dueText, parseRead, reviewFile, runFiles, runsNow, signalEvent, signalKept, type SignalRead } from '../../shared/pm/advance'
 import { landed, onEvent, type PlannedStep } from '../../shared/pm/steps'
 import { followedBranch, reportedBranch } from '../../shared/pm/branchName'
-import { LABEL, agentEnv, agentLine, duplicateAgents, prefOf, programName, quotaOut, reviewerPlan, runLabels, startBase, taskPlan, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
+import { LABEL, agentEnv, agentLine, duplicateAgents, prefOf, programName, quotaOut, reviewerPlan, runLabels, startBase, taskPlan, tmpDirs, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { accountOut } from '../../shared/pm/pace'
 import { codexError } from '../../shared/codexError'
 import { codexLimitReset } from './quotas'
@@ -20,6 +20,7 @@ import { policyIn, readPolicies } from './pacingPolicies'
 import { showIds } from '../../shared/pm/projectKey'
 import { launchFailure } from './coreCreate'
 import { WRITE_SCRIPT, contextFolders, exec, linkSkills, oneStart, prepareTmp, runOn, taskAgentLine, unconfirmed, workspaceFiles, type PmLaunchDeps } from './pmLaunch'
+import { shortTmp } from './pmHome'
 import { contextSection } from '../../shared/pm/context'
 import { HerdrError } from './herdr'
 import { startAction } from './pmBoard'
@@ -406,8 +407,8 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: strin
   if (throttleOf(p) !== undefined) forgetMemory(worker.machine)
   try {
     address = (await deps.call<{ address: string }>('terminal.run', {
-      cwd: worker.worktree, ...(on ? { on } : {}), no_parent: true, wait: false, env: agentEnv(worker.worktree),
-      labels: runLabels(await store.install(), run), line: taskAgentLine(plan, agentLine(plan, plan.model, files.review, undefined, said, ctx.folders.map(f => f.dir))),
+      cwd: worker.worktree, ...(on ? { on } : {}), no_parent: true, wait: false, env: agentEnv(worker.worktree, shortTmp(worker.worktree)),
+      labels: runLabels(await store.install(), run), line: taskAgentLine(plan, agentLine(plan, plan.model, files.review, undefined, said, [...ctx.folders.map(f => f.dir), ...tmpDirs(plan.program, shortTmp(worker.worktree))])),
     }, 30000)).address
   } catch (e) {
     // Unconfirmed: it may run anyway; the watchdog finds it by its labels, or ends the run (staleStarts).

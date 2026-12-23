@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { DONE_CMD, READ_SEP, chainState, dueText, parseRead, proofsOf, runsNow, signalEvent, signalKept, type SignalRead } from '../shared/pm/advance'
 import { SIGNAL_READ_SCRIPT, advanceTick } from '../server/utils/pmAdvance'
+import { shortTmp } from '../server/utils/pmHome'
 import { createPmStore } from '../server/utils/pmStore'
 import { initialState, onEvent, planSteps, type StepEvent, type StepState } from '../shared/pm/steps'
 import { company, github, vibe, common } from '../shared/pm/examples'
@@ -393,7 +394,7 @@ printf '%s\\n' "$@"`, { mode: 0o700 })
       const quotas = async () => ({ claude: null, codex: { at: now, five: null, week: null, limited: { resetsAt } }, accounts: [] })
       await advanceTick({ store, call, quotas, machines: () => [{ key: '', local: true, label: 'host' }], launchWatchMs: 0 } as unknown as Parameters<typeof advanceTick>[0], now)
       expect(started).toHaveLength(1)
-      expect(started[0]!.line).toContain(`exec claude '--model' 'sonnet'`)
+      expect(started[0]!.line).toMatch(/exec claude '--add-dir' '[^']+' '--model' 'sonnet'/)
       const runs = await store.runs()
       expect(runs.find(r => r.id === 'r2')).toMatchObject({ state: 'ended', endedBy: 'lost' })
       expect(runs.find(r => r.role === 'reviewer' && r.id !== 'r2')).toMatchObject({ program: 'claude', model: 'sonnet' })
@@ -445,7 +446,7 @@ printf '%s\\n' "$@"`, { mode: 0o700 })
       expect(started.map(p => p.cwd)).toEqual(['/w1', '/w2'])
       for (const [i, p] of started.entries()) {
         const native = fallback === 'agy' ? ` '--prompt-interactive'` : ''
-        expect(p.line).toContain(`exec ${fallback} '--model' '${model}'${native} 'Read /h/.wherdr/pm/tasks/CO-${i + 1}/review.md and follow it.'`)
+        expect(p.line).toContain(`exec ${fallback}${fallback === 'claude' ? ` '--add-dir' '${shortTmp(`/w${i + 1}`)}'` : ''} '--model' '${model}'${native} 'Read /h/.wherdr/pm/tasks/CO-${i + 1}/review.md and follow it.'`)
         if (fallback === 'agy') expect(p.line).toContain('agy_models=$(agy models)')
       }
       expect((await store.task('CO-2'))!.log?.map(l => l.text)).toContain(`review: Codex out of quota until 23:59, reviewed by ${fallback} ${model}`)
@@ -582,7 +583,7 @@ printf '%s\\n' "$@"`, { mode: 0o700 })
       task = (await store.task(t.id))!
       const started = calls.find(([m]) => m === 'terminal.run')![1]
       expect(started).toMatchObject({ cwd: '/w', labels: { 'wherdr.role': 'reviewer', 'wherdr.task': t.id }, env: { DISABLE_AUTOUPDATER: '1' } })
-      expect(started.line).toContain(`exec claude '--model' 'opus' 'Read /h/.wherdr/pm/tasks/CO-1/review.md and follow it.'`)
+      expect(started.line).toContain(`exec claude '--add-dir' '${shortTmp('/w')}' '--model' 'opus' 'Read /h/.wherdr/pm/tasks/CO-1/review.md and follow it.'`)
       expect(task.run).not.toBe('r1')
       expect(task.step!.told).toBe(task.step!.since)
       await tick(deps) // nothing new: told once

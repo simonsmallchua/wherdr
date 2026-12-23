@@ -28,11 +28,11 @@ import { branchFor } from '../../shared/pm/branchName'
 import { showIds, shownKey, shownTaskId } from '../../shared/pm/projectKey'
 import { namedAgents } from './settings'
 import { agentsMissing } from '../../shared/pm/namedAgents'
-import { LABEL, TMP_DIR, WS_FILES_SCRIPT, parseWsFiles, wsFilesSection, agentEnv, agentLine, isAuthFailure, instructionsText, shotStep, startBase, taskPlan, workflowBaseNote, missingBaseNote, startMissing, reconcile, runLabels, taskPaths, tmpRefusal, taskAgents, workerPlan, type Run, type Task } from '../../shared/pm/run'
+import { LABEL, TMP_DIR, WS_FILES_SCRIPT, parseWsFiles, wsFilesSection, agentEnv, agentLine, isAuthFailure, instructionsText, shotStep, startBase, taskPlan, workflowBaseNote, missingBaseNote, startMissing, reconcile, runLabels, taskPaths, tmpDirs, tmpRefusal, taskAgents, workerPlan, type Run, type Task } from '../../shared/pm/run'
 import { isOpen, type Incident, type Recovery } from '../../shared/pm/incident'
 import { recordGone, type CoreList } from './pmIncidents'
 import { interruptTask } from './pmRecovery'
-import { pmDir } from './pmHome'
+import { pmDir, shortTmp } from './pmHome'
 import { INSTRUCTIONS_CAP, repoPath, workspaceInstructions, workspaceOf, workspaceSkills } from '../../shared/pm/workspace'
 import { contextArgs, contextLine, contextMembers, contextRoot, contextSection, taskContext, type ContextFolder } from '../../shared/pm/context'
 import type { Template } from '../../shared/pm/workflow'
@@ -77,9 +77,13 @@ if [ -n "$5" ] && [ -n "$tgt" ]; then base=$tgt
 k="branch.$branch.wherdrstart"
 [ -z "$base" ] || git -C "$repo" config "$k" >/dev/null || git -C "$repo" config "$k" "$(git -C "$dir" merge-base HEAD "$base")"`
 // The agents' temp folder in the worktree ($2 under $1), ignored through the
-// repository's info/exclude (shared by its worktrees); prints the KB free in /tmp.
-export const TMP_SCRIPT = `dir=$1 name=$2
+// repository's info/exclude (shared by its worktrees), and its short link $3
+// (shortTmp) in a folder only this user can enter; prints the KB free in /tmp.
+export const TMP_SCRIPT = `dir=$1 name=$2 link=$3
 mkdir -p "$dir/$name" || exit 1
+own=$(dirname "$link")
+mkdir -p "$own" && [ ! -L "$own" ] && [ -O "$own" ] && chmod 700 "$own" || exit 1
+if [ "$(readlink "$link")" != "$dir/$name" ]; then rm -f "$link" && ln -s "$dir/$name" "$link" || exit 1; fi
 x=$(git -C "$dir" rev-parse --git-path info/exclude) || exit 1
 case $x in /*) ;; *) x=$dir/$x;; esac
 if ! grep -qxF "/$name/" "$x" 2>/dev/null; then
@@ -235,8 +239,8 @@ export const WRITE_SCRIPT = 'mkdir -p "$(dirname "$1")" && cat > "$1"'
 export const CREATE_SCRIPT = `if [ -e "$1" ]; then cat > /dev/null; else ${WRITE_SCRIPT}; fi`
 // Makes the temp folder: why the agent may not start, or undefined.
 export async function prepareTmp(deps: Pick<CoreAdminDeps, 'call'>, on: string | undefined, worktree: string) {
-  const r = await exec(deps, on, TMP_SCRIPT, [worktree, TMP_DIR])
-  const why = r.code !== 0 ? `Could not make the agents' temp folder ${TMP_DIR} in the worktree` : tmpRefusal(r.out)
+  const r = await exec(deps, on, TMP_SCRIPT, [worktree, TMP_DIR, shortTmp(worktree)])
+  const why = r.code !== 0 ? `Could not make the agents' temp folder ${TMP_DIR} in the worktree, or its link ${shortTmp(worktree)}` : tmpRefusal(r.out)
   if (why) console.warn(`[pm] ${worktree}: ${why}`)
   return why
 }
@@ -553,7 +557,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, o
   // only a core that says so; older ones get the line as before, and the engine resumes the task.
   const program = plan.program
   const coreResumes = resumable(program) && (await coreCaps(deps))?.programResume === true
-  const dirs = ctx.folders.map(f => f.dir)
+  const dirs = [...ctx.folders.map(f => f.dir), ...tmpDirs(program, shortTmp(paths.worktree))]
   // Claude's SessionStart hook writes down the conversation it is in (/clear, /resume): the reporter reports it.
   const extra = coreResumes && program === 'claude' ? ['--settings', CLAUDE_HOOK] : []
   for (;;) {
@@ -569,7 +573,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, o
     try {
       address = (await deps.call<{ address: string }>('terminal.run', {
         cwd: paths.worktree, ...(on ? { on } : {}), no_parent: true, wait: false,
-        env: { ...agentEnv(paths.worktree), ...kept?.env }, labels: runLabels(install, run),
+        env: { ...agentEnv(paths.worktree, shortTmp(paths.worktree)), ...kept?.env }, labels: runLabels(install, run),
         line: kept?.line ?? taskAgentLine(plan, start),
       }, 30000)).address
     } catch (e) {
