@@ -5,6 +5,7 @@ import { MAIN, sameAgent, type CoordinatorAgent, type CoordinatorView } from '#s
 import type { AlfredProgram } from '#shared/pm/alfred'
 import { projectCoordinatorName } from '#shared/pm/project'
 import type { CoordinatorShow } from '#shared/pm/coordinatorActivity'
+import type { HomeGroupBy } from '~/utils/homeGrouping'
 import type { Pane } from '#shared/types'
 import { readKeys } from '#shared/pm/coordinatorOrder'
 import { syncedRef } from './useSyncedSettings'
@@ -27,6 +28,11 @@ export function readCoordinatorsShow(): CoordinatorShow {
 }
 export const coordinatorsShow = ref<CoordinatorShow>(import.meta.client ? readCoordinatorsShow() : 'all')
 watch(coordinatorsShow, (v) => { try { if (v === 'all') localStorage.removeItem(SHOW_KEY); else localStorage.setItem(SHOW_KEY, v) } catch { /* storage unavailable */ } })
+// How the agent list under them is grouped, on this device.
+const GROUP_BY_KEY = 'homeGroupBy'
+const readHomeGroupBy = (): HomeGroupBy => { try { return localStorage.getItem(GROUP_BY_KEY) === 'project' ? 'project' : 'status' } catch { return 'status' } }
+export const homeGroupBy = ref<HomeGroupBy>(import.meta.client ? readHomeGroupBy() : 'status')
+watch(homeGroupBy, (v) => { try { if (v === 'status') localStorage.removeItem(GROUP_BY_KEY); else localStorage.setItem(GROUP_BY_KEY, v) } catch { /* storage unavailable */ } })
 let loading: Promise<void> | null = null
 // Kept conversations of another agent the user chose to resume: no warning
 // any more, also after a reload (this browser only).

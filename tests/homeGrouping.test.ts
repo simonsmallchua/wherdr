@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { stateMachines } from '../app/utils/homeGrouping'
+import { byProject, stateMachines } from '../app/utils/homeGrouping'
 
 describe('stateMachines', () => {
   const list = [
@@ -21,4 +21,11 @@ describe('stateMachines', () => {
     expect(away.map(m => m.key)).toEqual(['nas', 'laptop'])
     expect(stateMachines(list, [])).toEqual({ online: [], away: [] })
   })
+})
+
+it('byProject: the given order, then projects it does not list, rows of none last; rows keep their order', () => {
+  const rows = ['ZZ-1', '', 'WA-2', 'CO-1', 'WA-1']
+  expect(byProject(rows, r => r.replace(/-\d+$/, '') || undefined, ['CO', 'WA'])).toEqual([
+    { project: 'CO', rows: ['CO-1'] }, { project: 'WA', rows: ['WA-2', 'WA-1'] }, { project: 'ZZ', rows: ['ZZ-1'] }, { project: undefined, rows: [''] },
+  ])
 })

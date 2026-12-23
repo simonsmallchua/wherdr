@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Group agents by project.** *Group by* on the first heading of Home's agent list: *Status* (as before) or *Project & status*, one section per project with its states inside. Kept on each device ([Home](docs/home.md)).
 - **Choose which coordinators show.** *Show* on Home's *COORDINATORS* line lists *All* of them, those *On* (running), or only those *Working*: at work now, or with a task working or waiting for you, stopped or not. Workspace members follow the same rule; the count reads *5 of 12*. Every row says how many of its project's tasks need you (*2 need you*, a link to them), stopped coordinators too. A parked task no longer counts as *working* on these rows. *All* by default, kept on each device ([Coordinators](docs/home.md#coordinators), part of [#1174](https://github.com/afloury/wherdr/issues/1174)).
 - **Throttle task starts.** In Settings › Projects › General, set a memory-use and load-per-core threshold for each project (Off by default). If no eligible machine is below it, new starts wait in To do and start by themselves when there is room, even if you asked to start one manually. Running tasks are unaffected.
 - **Rename workflow task types without changing their behavior.** Alfred proposes explicit `old=new` mappings. Review the mappings and affected references in the project's Workflow tab; only your acceptance renames stored keys and updates task, child type and automation references.

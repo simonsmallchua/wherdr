@@ -10,3 +10,16 @@ export function stateMachines<M extends MachineLike>(list: readonly M[], selecte
   if (selected) shown.sort((a, b) => selected.indexOf(base(a)) - selected.indexOf(base(b)))
   return { online: shown.filter(m => m.status === 'online'), away: shown.filter(m => m.status !== 'online') }
 }
+
+export type HomeGroupBy = 'status' | 'project'
+
+// The rows of each project, in the given order; projects it does not list follow, rows of none come last.
+export function byProject<R>(rows: readonly R[], projectOf: (r: R) => string | undefined, order: readonly string[]): { project: string | undefined, rows: R[] }[] {
+  const groups = new Map<string | undefined, R[]>()
+  for (const r of rows) {
+    const p = projectOf(r), list = groups.get(p)
+    if (list) list.push(r); else groups.set(p, [r])
+  }
+  const at = (p: string | undefined) => { const i = p === undefined ? Infinity : order.indexOf(p); return i < 0 ? order.length : i }
+  return [...groups].map(([project, rows]) => ({ project, rows })).sort((a, b) => (at(a.project) === at(b.project) ? 0 : at(a.project) - at(b.project)))
+}

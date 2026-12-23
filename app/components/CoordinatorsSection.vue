@@ -256,7 +256,7 @@ onUnmounted(() => clearInterval(timer))
       <span>{{ tl('Coordinators', 'Coordinateurs') }}</span>
       <span class="count" data-testid="coordinators-count">{{ coordinatorsShow === 'all' ? rows.length : tl(`${visible.length} of ${rows.length}`) }}</span>
       <UDropdownMenu :items="showItems" :content="{ align: 'end' }" :ui="{ content: 'hw-dropdown' }">
-        <UButton :label="SHOW[coordinatorsShow]" trailing-icon="i-lucide-chevron-down" color="neutral" variant="ghost" size="xs" class="coord-show" :aria-label="`${tl('Show')}: ${SHOW[coordinatorsShow]}`" data-testid="coordinators-show" />
+        <UButton :label="SHOW[coordinatorsShow]" trailing-icon="i-lucide-chevron-down" color="neutral" variant="ghost" size="xs" class="group-pick" :aria-label="`${tl('Show')}: ${SHOW[coordinatorsShow]}`" data-testid="coordinators-show" />
       </UDropdownMenu>
     </h2>
     <p v-if="!visible.length" class="muted coord-none" data-testid="coordinators-none">{{ coordinatorsShow === 'on' ? tl('No coordinators on') : tl('No coordinators working') }}</p>
@@ -362,16 +362,8 @@ onUnmounted(() => clearInterval(timer))
 /* One line down to a 320 px screen: the count and Show set tighter than the title, its rule gives way first. */
 .coord-title { gap: 8px; white-space: nowrap; }
 .coord-title::before { flex: 0 1 18px; }
-.coord-title .count, .coord-show { letter-spacing: .04em; }
-.coord-show { margin: -8px -6px -8px auto; padding: 4px 6px; gap: 3px; color: var(--muted); font: inherit; letter-spacing: .04em; text-transform: inherit; }
-.coord-show:hover { color: var(--text); }
-.coord-show :deep([data-slot="trailingIcon"]) { width: 12px; height: 12px; }
+.coord-title .count { letter-spacing: .04em; }
 .coord-none { margin: 0; font-size: 13px; }
-/* By touch Show is 44 px tall, in a header as tall: over no row. */
-@media (pointer: coarse) {
-  .coord-title { margin-bottom: 0; }
-  .coord-show { min-width: 44px; min-height: 44px; margin-block: 0; justify-content: flex-end; }
-}
 .coord-row { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border: 1px solid var(--line); border-top-width: 0; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
 .coord-row::before { content: ''; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 2px; background: transparent; }
 .coord-row.sel { background: var(--surface-2); }

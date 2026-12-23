@@ -19,7 +19,8 @@ import { hasHeaderActions, registerHeaderActionsSlot } from '~/utils/headerActio
 import { quietPeriodEnd } from '~/utils/quietPeriodEnd'
 import { onceEvery } from '~/utils/onceEvery'
 import { listMode } from '~/utils/layoutMode'
-import { stateMachines } from '~/utils/homeGrouping'
+import { byProject, stateMachines } from '~/utils/homeGrouping'
+import { orderKeys } from '#shared/pm/coordinatorOrder'
 import { BAR_ALL, barMachineSelection } from '~/utils/machineBar'
 import { type CountGroup, countsTotal, machineOnTab, tabCounts } from '~/utils/projectTabs'
 import { individualAgentRows, individualAgentTitle, isIndividualAgentRow } from '~/utils/homeAgentRows'
@@ -166,6 +167,30 @@ const stateCardByKey = computed(() => new Map(stateEntries.value.map(e => [e.lea
   agents: e.agents.length > 1 ? e.agents.map(c => ({ pane: c.row.lead, machine: c.machine })) : undefined,
 }])))
 const stateGroups = computed(() => groupsOf(stateEntries.value.map(e => e.lead.row)))
+// Group by (this device): one section per state, or one per project (the coordinators' order, a workspace's
+// members under it; agents of no task last), its states inside.
+const homeProjects = computed(() => {
+  const by = new Map(projectCoordinators.value.map(c => [c.project, c]))
+  return orderKeys([...by.keys()], coordinatorOrder.value).flatMap(k => [{ ...by.get(k)!, key: k }, ...(by.get(k)!.workspace?.members ?? [])])
+    .map(p => ({ key: p.key, name: p.name, label: p.label ?? p.key, color: p.color }))
+})
+const rowProject = (r: Row) => (taskAgentOf(r.lead)?.task ?? r.lead.task)?.replace(/-\d+$/, '')
+const homeSections = computed(() => homeGroupBy.value === 'status'
+  ? stateGroups.value.map(g => ({ key: g.key as string, title: g.title, badge: undefined, count: g.list.length, parts: [g] }))
+  : byProject(stateEntries.value.map(e => e.lead.row), rowProject, homeProjects.value.map(p => p.key)).map(({ project, rows }) => {
+      const p = homeProjects.value.find(x => x.key === project)
+      return {
+        key: `project:${project ?? ''}`, title: p?.name ?? project ?? tl('No project'), badge: p && { text: p.label, color: p.color }, count: rows.length,
+        parts: groupsOf(rows).map(g => ({ ...g, lists: [g.lists.flat()] })),
+      }
+    }))
+const GROUP_BY: Record<HomeGroupBy, string> = { status: tl('Status'), project: tl('Project & status') }
+const groupByItems = computed(() => [[
+  { type: 'label' as const, label: tl('Group by') },
+  ...(Object.keys(GROUP_BY) as HomeGroupBy[]).map(g => ({
+    label: GROUP_BY[g], type: 'checkbox' as const, checked: homeGroupBy.value === g, onUpdateChecked: () => { homeGroupBy.value = g },
+  })),
+]])
 // Machine bar: "All", then each machine (a named session counts as its machine),
 // with its state and the number of agents the list counts.
 // A tab counts what it lists (the same helper as the counters): the rows of
@@ -570,17 +595,23 @@ function resetListWidth() {
       <UpdateBanner v-if="updateBanner" :info="updateBanner" dismissible />
 
       <p v-if="machineBarSelection?.length === 0" class="machine-empty">{{ tl('No machines in this group.', 'Aucune machine dans ce groupe.') }}</p>
-      <section v-for="g in stateGroups" :key="g.key" class="agent-group state-group" :class="g.key">
-        <h2 class="group-title"><span>{{ g.title }}</span><span class="count">{{ g.list.length }}</span>
-          <UDropdownMenu v-if="g.key === 'ready'" :items="readySortItems" :content="{ align: 'end' }" :ui="{ content: 'hw-dropdown' }">
+      <section v-for="(s, at) in homeSections" :key="s.key" class="agent-group state-group" :class="homeGroupBy === 'status' ? s.key : 'project'" data-testid="agent-section">
+        <h2 class="group-title"><ProjectBadge v-if="s.badge" :text="s.badge.text" :color="s.badge.color" /><span class="group-name">{{ s.title }}</span><span class="count">{{ s.count }}</span>
+          <UDropdownMenu v-if="s.key === 'ready'" :items="readySortItems" :content="{ align: 'end' }" :ui="{ content: 'hw-dropdown' }">
             <UButton :icon="READY_SORT_LABELS[readySort][1]" color="neutral" variant="ghost" size="xs" class="group-sort" :aria-label="`${t('Sort ready')} : ${t(READY_SORT_LABELS[readySort][0])}`" />
           </UDropdownMenu>
+          <UDropdownMenu v-if="!at" :items="groupByItems" :content="{ align: 'end' }" :ui="{ content: 'hw-dropdown' }">
+            <UButton :label="homeGroupBy === 'status' ? GROUP_BY.status : tl('Project')" trailing-icon="i-lucide-chevron-down" color="neutral" variant="ghost" size="xs" class="group-pick" :aria-label="`${tl('Group by')}: ${GROUP_BY[homeGroupBy]}`" data-testid="home-group-by" />
+          </UDropdownMenu>
         </h2>
-        <template v-for="(cards, i) in g.lists" :key="i">
-          <p v-if="g.key === 'ready' && g.lists.length > 1" class="ready-subgroup-label">{{ t(i === 0 ? 'Unread' : 'Read') }}</p>
-          <div class="card-list">
-            <AgentCard v-for="r in cards" :key="r.key" :pane="r.lead" :row="r" :machine-badge="stateCardByKey.get(r.key)?.machine" :agents="stateCardByKey.get(r.key)?.agents" />
-          </div>
+        <template v-for="g in s.parts" :key="g.key">
+          <p v-if="homeGroupBy === 'project'" class="ready-subgroup-label" :class="g.key" data-testid="agent-status">{{ g.title }}</p>
+          <template v-for="(cards, i) in g.lists" :key="i">
+            <p v-if="g.lists.length > 1" class="ready-subgroup-label">{{ t(i === 0 ? 'Unread' : 'Read') }}</p>
+            <div class="card-list">
+              <AgentCard v-for="r in cards" :key="r.key" :pane="r.lead" :row="r" :machine-badge="stateCardByKey.get(r.key)?.machine" :agents="stateCardByKey.get(r.key)?.agents" />
+            </div>
+          </template>
         </template>
       </section>
       <div v-if="st.ok && !agents.length" class="empty hw-grid">

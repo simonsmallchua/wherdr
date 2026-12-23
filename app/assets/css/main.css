@@ -493,6 +493,17 @@ body.short-bottom { --safe-bottom: 0px; }
 .group-title .count { color: var(--dim); }
 .group-title .group-sort { margin: -8px -6px -8px auto; color: var(--dim); } /* overflow-safe: .scroll has 12-16px side padding */
 .group-title .group-sort:hover { color: var(--text); }
+/* What a heading's list shows or how it is grouped: its value and a chevron, opening a menu. */
+.group-title .group-pick { flex: none; margin: -8px -6px -8px auto; padding: 4px 6px; gap: 3px; color: var(--muted); font: inherit; letter-spacing: .04em; text-transform: inherit; }
+.group-title .group-pick:hover { color: var(--text); }
+.group-title .group-pick [data-slot="trailingIcon"] { width: 12px; height: 12px; }
+.group-title .group-sort + .group-pick { margin-left: 0; }
+.group-title:has(.group-pick) .group-name { min-width: 0; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* By touch it is 44 px tall, in a heading as tall: over no row. */
+@media (pointer: coarse) {
+  .group-title:has(.group-pick) { margin-bottom: 0; }
+  .group-title .group-pick { min-width: 44px; min-height: 44px; margin-block: 0; justify-content: flex-end; }
+}
 .agent-group.blocked .group-title { color: var(--rose); }
 .agent-group.blocked .group-title::before { background: var(--rose); }
 /* Home's attention cards (ReviewCard, NeedsYouCard): a full-width row with a blocked-colored left rule. */
@@ -634,6 +645,8 @@ body.short-bottom { --safe-bottom: 0px; }
 
 .card-list { display: flex; flex-direction: column; border: 1px solid var(--line); }
 .ready-subgroup-label { margin: 12px 0 6px; color: var(--dim); font: 600 10px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+.state-group.project .ready-subgroup-label:first-of-type { margin-top: 0; }
+.ready-subgroup-label.blocked { color: var(--rose); }
 .card {
   position: relative; width: 100%; text-align: left; cursor: pointer;
   display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px;
