@@ -20,7 +20,6 @@
 // (coordinatorActivity.ts), and in a workspace such members.
 import { canResume, liveCounts, type CoordinatorAgent, type CoordinatorView } from '#shared/pm/coordinator'
 import type { Pane } from '#shared/types'
-import type { SettingsChoiceItem } from './SettingsChoice.vue'
 import { coordinatorShown, memberShown, type CoordinatorShow } from '#shared/pm/coordinatorActivity'
 import { HIDDEN_MARK, dropSlots, orderKeys } from '#shared/pm/coordinatorOrder'
 import { AGY_MODELS, validModel } from '#shared/pm/workflow'
@@ -43,8 +42,13 @@ const sorted = computed(() => {
   return orderKeys([...by.keys()], coordinatorOrder.value).map(k => by.get(k)!)
 })
 // Show: the projects whose task agents work or wait now, then the rows and members it keeps.
-const SHOW: SettingsChoiceItem<CoordinatorShow>[] = [{ label: tl('All'), value: 'all' }, { label: tl('On'), value: 'on' }, { label: tl('Working'), value: 'working' }]
-const show = computed({ get: () => coordinatorsShow.value, set: (v) => { coordinatorsShow.value = v } })
+const SHOW: Record<CoordinatorShow, string> = { all: tl('All'), on: tl('On'), working: tl('Working') }
+const showItems = computed(() => [[
+  { type: 'label' as const, label: tl('Show') },
+  ...(Object.keys(SHOW) as CoordinatorShow[]).map(s => ({
+    label: SHOW[s], type: 'checkbox' as const, checked: coordinatorsShow.value === s, onUpdateChecked: () => { coordinatorsShow.value = s },
+  })),
+]])
 const atWork = computed(() => new Set((herdrState.value?.panes ?? []).filter(p => p.task && !paneStale(p) && ['working', 'blocked'].includes(paneGroup(p))).map(p => p.task!.replace(/-\d+$/, ''))))
 const visible = computed(() => sorted.value.filter((c) => {
   const p = coordinatorPane(c)
@@ -250,8 +254,10 @@ onUnmounted(() => clearInterval(timer))
   <section v-if="rows.length" class="agent-group coord-list" data-testid="coordinators">
     <h2 class="group-title coord-title">
       <span>{{ tl('Coordinators', 'Coordinateurs') }}</span>
-      <span class="count" :style="{ '--count-chars': `${rows.length} of ${rows.length}`.length }" data-testid="coordinators-count">{{ coordinatorsShow === 'all' ? rows.length : tl(`${visible.length} of ${rows.length}`) }}</span>
-      <span class="coord-show" data-testid="coordinators-show"><span aria-hidden="true">{{ tl('Show') }}</span><SettingsChoice v-model="show" :items="SHOW" :label="tl('Show')" /></span>
+      <span class="count" data-testid="coordinators-count">{{ coordinatorsShow === 'all' ? rows.length : tl(`${visible.length} of ${rows.length}`) }}</span>
+      <UDropdownMenu :items="showItems" :content="{ align: 'end' }" :ui="{ content: 'hw-dropdown' }">
+        <UButton :label="SHOW[coordinatorsShow]" trailing-icon="i-lucide-chevron-down" color="neutral" variant="ghost" size="xs" class="coord-show" :aria-label="`${tl('Show')}: ${SHOW[coordinatorsShow]}`" data-testid="coordinators-show" />
+      </UDropdownMenu>
     </h2>
     <p v-if="!visible.length" class="muted coord-none" data-testid="coordinators-none">{{ coordinatorsShow === 'on' ? tl('No coordinators on') : tl('No coordinators working') }}</p>
     <div v-else ref="list" :class="{ dragging: !!dnd.drag.value }">
@@ -353,21 +359,18 @@ onUnmounted(() => clearInterval(timer))
 
 <style scoped>
 .coord-list { display: grid; }
-/* The count and Show set tighter than the title, its rule gives way first; too narrow still, Show goes under it. */
-.coord-title { flex-wrap: wrap; gap: 6px 8px; white-space: nowrap; }
-.coord-title::before { flex: 1 1 0; max-width: 18px; }
+/* One line down to a 320 px screen: the count and Show set tighter than the title, its rule gives way first. */
+.coord-title { gap: 8px; white-space: nowrap; }
+.coord-title::before { flex: 0 1 18px; }
 .coord-title .count, .coord-show { letter-spacing: .04em; }
-/* As wide as its longest text ("12 of 12"): Show never moves under the pointer when picked. */
-.coord-title .count { min-width: calc(var(--count-chars) * (1ch + .04em)); }
-.coord-show { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); }
-.coord-show :deep(.hw-seg [data-slot="item"]) { min-height: 24px; padding: 2px 8px; font-size: 10px; letter-spacing: .06em; }
+.coord-show { margin: -8px -6px -8px auto; padding: 4px 6px; gap: 3px; color: var(--muted); font: inherit; letter-spacing: .04em; text-transform: inherit; }
+.coord-show:hover { color: var(--text); }
+.coord-show :deep([data-slot="trailingIcon"]) { width: 12px; height: 12px; }
 .coord-none { margin: 0; font-size: 13px; }
-/* By touch each option is 44 × 44 px, in a header as tall: over no row. */
+/* By touch Show is 44 px tall, in a header as tall: over no row. */
 @media (pointer: coarse) {
   .coord-title { margin-bottom: 0; }
-  .coord-show { min-height: 44px; }
-  .coord-show :deep(.hw-seg [data-slot="item"]) { min-width: 44px; min-height: 30px; }
-  .coord-show :deep(.hw-seg [data-slot="item"])::after { top: -7px; bottom: -7px; }
+  .coord-show { min-width: 44px; min-height: 44px; margin-block: 0; justify-content: flex-end; }
 }
 .coord-row { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border: 1px solid var(--line); border-top-width: 0; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
 .coord-row::before { content: ''; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 2px; background: transparent; }
