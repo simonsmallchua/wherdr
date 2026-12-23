@@ -16,7 +16,7 @@
 // Their order is the user's (drag a row by its handle, or long press it on a
 // phone), and Move to hidden (or a drop on the group) puts one in the Hidden
 // group at the end, collapsed; one there that needs the user shows above.
-// Show, on the header (this device): all of them, those on, or those working
+// Show, on the header (this device): all of them, the active ones, or those working
 // (coordinatorActivity.ts), and in a workspace such members.
 import { canResume, liveCounts, type CoordinatorAgent, type CoordinatorView } from '#shared/pm/coordinator'
 import type { Pane } from '#shared/types'
@@ -43,13 +43,14 @@ const sorted = computed(() => {
   return orderKeys([...by.keys()], coordinatorOrder.value).map(k => by.get(k)!)
 })
 // Show: the projects whose task agents work or wait now, then the rows and members it keeps.
-const SHOW: Record<CoordinatorShow, string> = { all: tl('All'), on: tl('On'), working: tl('Working') }
-const showItems = computed(() => [[
-  { type: 'label' as const, label: tl('Show') },
-  ...(Object.keys(SHOW) as CoordinatorShow[]).map(s => ({
-    label: SHOW[s], type: 'checkbox' as const, checked: coordinatorsShow.value === s, onUpdateChecked: () => { coordinatorsShow.value = s },
-  })),
-]])
+const SHOW: Record<CoordinatorShow, { label: string, tip: string, none?: string }> = {
+  all: { label: tl('All'), tip: tl('Every coordinator, stopped ones too') },
+  active: { label: tl('Active'), tip: tl('Coordinators that are running, even if idle'), none: tl('No active coordinators') },
+  working: { label: tl('Working'), tip: tl('A coordinator at work now, or with a task working or waiting for you'), none: tl('No coordinators working') },
+}
+const showItems = computed(() => (Object.keys(SHOW) as CoordinatorShow[]).map(s => ({
+  label: SHOW[s].label, tip: SHOW[s].tip, type: 'checkbox' as const, checked: coordinatorsShow.value === s, onUpdateChecked: () => { coordinatorsShow.value = s },
+})))
 const atWork = computed(() => new Set((herdrState.value?.panes ?? []).filter(p => p.task && !paneStale(p) && ['working', 'blocked'].includes(paneGroup(p))).map(p => p.task!.replace(/-\d+$/, ''))))
 const visible = computed(() => sorted.value.filter((c) => {
   const p = coordinatorPane(c)
@@ -257,11 +258,12 @@ onUnmounted(() => clearInterval(timer))
     <h2 class="group-title coord-title">
       <span>{{ tl('Coordinators', 'Coordinateurs') }}</span>
       <span class="count" data-testid="coordinators-count">{{ coordinatorsShow === 'all' ? rows.length : tl(`${visible.length} of ${rows.length}`) }}</span>
-      <UDropdownMenu :items="showItems" :content="{ align: 'end' }" :ui="{ content: 'hw-dropdown' }">
-        <UButton :label="SHOW[coordinatorsShow]" trailing-icon="i-lucide-chevron-down" color="neutral" variant="ghost" size="xs" class="group-pick" :aria-label="`${tl('Show')}: ${SHOW[coordinatorsShow]}`" data-testid="coordinators-show" />
+      <UDropdownMenu :items="showItems" :content="{ align: 'end' }" :ui="{ content: 'hw-dropdown fit' }">
+        <UButton :label="`${tl('Show')}: ${SHOW[coordinatorsShow].label}`" trailing-icon="i-lucide-chevron-down" color="neutral" variant="ghost" size="xs" class="group-pick" data-testid="coordinators-show" />
+        <template #item-label="{ item }"><UTooltip :text="item.tip" :content="{ side: 'right' }"><span class="pick-option">{{ item.label }}</span></UTooltip></template>
       </UDropdownMenu>
     </h2>
-    <p v-if="!visible.length" class="muted coord-none" data-testid="coordinators-none">{{ coordinatorsShow === 'on' ? tl('No coordinators on') : tl('No coordinators working') }}</p>
+    <p v-if="!visible.length" class="muted coord-none" data-testid="coordinators-none">{{ SHOW[coordinatorsShow].none }}</p>
     <div v-else ref="list" :class="{ dragging: !!dnd.drag.value }">
       <UCollapsible v-for="g in groups" :key="g.key" :open="g.key === 'main' || hiddenOpen" :ui="{ content: 'coord-fold' }" @update:open="v => (hiddenOpen = v)">
         <template v-if="g.key === 'hidden'" #default>

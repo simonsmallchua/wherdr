@@ -490,20 +490,26 @@ body.short-bottom { --safe-bottom: 0px; }
 }
 .group-title { color: var(--mauve); }
 .group-title::before { content: ''; width: 18px; height: 1px; background: var(--mauve); opacity: .6; flex: none; }
-.group-title .count { color: var(--dim); }
-.group-title .group-sort { margin: -8px -6px -8px auto; color: var(--dim); } /* overflow-safe: .scroll has 12-16px side padding */
-.group-title .group-sort:hover { color: var(--text); }
-/* What a heading's list shows or how it is grouped: its value and a chevron, opening a menu. */
+.group-title .count, .subgroup-title .count { color: var(--dim); }
+.group-sort { margin: -8px -6px -8px auto; color: var(--dim); } /* overflow-safe: .scroll has 12-16px side padding */
+.group-sort:hover { color: var(--text); }
+/* What a heading's list shows or how it is grouped, 'Show: All' and a chevron, opening a menu. */
 .group-title .group-pick { flex: none; margin: -8px -6px -8px auto; padding: 4px 6px; gap: 3px; color: var(--muted); font: inherit; letter-spacing: .04em; text-transform: inherit; }
 .group-title .group-pick:hover { color: var(--text); }
 .group-title .group-pick [data-slot="trailingIcon"] { width: 12px; height: 12px; }
-.group-title .group-sort + .group-pick { margin-left: 0; }
-.group-title:has(.group-pick) .group-name { min-width: 0; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An option's tooltip answers anywhere on its row. */
+.pick-option::after { content: ''; position: absolute; inset: 0; }
+.group-name { min-width: 0; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* By touch it is 44 px tall, in a heading as tall: over no row. */
 @media (pointer: coarse) {
   .group-title:has(.group-pick) { margin-bottom: 0; }
   .group-title .group-pick { min-width: 44px; min-height: 44px; margin-block: 0; justify-content: flex-end; }
 }
+/* The groups inside a section (Agents, by status or by project). */
+.subgroup-title { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 0 8px; color: var(--text-2); font: 600 10px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+.state-group + .state-group { margin-top: 18px; }
+.state-group.blocked .subgroup-title { color: var(--rose); }
+.subgroup-title + .ready-subgroup-label { margin-top: 0; }
 .agent-group.blocked .group-title { color: var(--rose); }
 .agent-group.blocked .group-title::before { background: var(--rose); }
 /* Home's attention cards (ReviewCard, NeedsYouCard): a full-width row with a blocked-colored left rule. */
@@ -645,8 +651,6 @@ body.short-bottom { --safe-bottom: 0px; }
 
 .card-list { display: flex; flex-direction: column; border: 1px solid var(--line); }
 .ready-subgroup-label { margin: 12px 0 6px; color: var(--dim); font: 600 10px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; }
-.state-group.project .ready-subgroup-label:first-of-type { margin-top: 0; }
-.ready-subgroup-label.blocked { color: var(--rose); }
 .card {
   position: relative; width: 100%; text-align: left; cursor: pointer;
   display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px;
@@ -2702,6 +2706,9 @@ ol[data-slot="viewport"] { top: calc(var(--safe-top) + 12px) !important; bottom:
 /* Command result: settings panel tabs and usage gauges. */
 .meters { display: grid; gap: 16px; margin: 0 0 16px; padding: 14px; border: 1px solid var(--line); background: var(--bg); }
 .hw-dropdown { min-width: 250px; border: 1px solid var(--line); background: var(--bg-2); box-shadow: 0 16px 40px var(--shadow); }
+/* A few short options: as wide as the longest. */
+.hw-dropdown.fit { min-width: 0; }
+@media (pointer: coarse) { .hw-dropdown.fit [data-slot="item"] { min-height: 44px; align-items: center; } }
 
 /* ---------- Home on a computer ---------- */
 .placeholder { display: grid; place-items: center; text-align: center; color: var(--muted); background-attachment: fixed; }

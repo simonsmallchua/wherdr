@@ -47,10 +47,10 @@
   narrow, Search, then Board move into a ⋯ menu, Settings always stays a button), the counters, the quotas (a
   machine's own quotas under them), Alfred, the [Tasks to review](#tasks-to-review) card, the
   [coordinators](#coordinators), then the agents of
-  the machines shown, by state (Your turn, Working, Ready). *Group by*, on the first heading of
-  that list, switches between *Status* and *Project & status*: one section per project, in the
-  coordinators' order, with its states inside, and agents of no project last under *No project*.
-  The choice is kept on each device. When the list mixes several machines,
+  the machines shown, in one *AGENTS* section. *Group by*, on its title line, sorts them under
+  *Status* (the default: Your turn, Working, Ready) or *Project*: the projects in the coordinators'
+  order, agents of no project last under *No project*, each row saying its status. Every group has
+  its count. The choice is kept on each device. When the list mixes several machines,
   each card carries its machine's name. There is no section per machine. The list never scrolls
   sideways: long titles and badges are cut with an ellipsis, and its scrollbar stays thin, shown
   while the pointer is over the list.
@@ -159,12 +159,12 @@ like any coordinator.
 **Show**, on the *COORDINATORS* line (kept on each device), chooses which coordinators are listed:
 
 - **All** (the default): every one.
-- **On**: the running ones (not *Stopped*, not *Not started*), and any that *Working* keeps.
+- **Active**: the running ones, even if idle (not *Stopped*, not *Not started*), and any that *Working* keeps.
 - **Working**: those working now, and those with a task of their project working or waiting for you
   now, stopped or not. An idle conversation, however recent, is not enough.
 
-With *On* or *Working* the count reads *5 of 12*. A workspace counts its members' tasks as its own, and
-lists the members the same rule keeps (*On*: all of them while its coordinator runs).
+The tooltip of each option says the same in a few words. With *Active* or *Working* the count reads *5 of 12*. A workspace counts its members' tasks as its own, and
+lists the members the same rule keeps (*Active*: all of them while its coordinator runs).
 
 Their order is yours and follows you to every device: drag a row by the ⠿ handle that shows on
 hover (or with the up and down arrows on it), or long press it on a phone, then drag. The menu's

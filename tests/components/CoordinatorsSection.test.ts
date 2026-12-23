@@ -518,7 +518,7 @@ it("a workspace with no members still shows its own waiting feature, one tap fro
   } finally { await router.replace('/') }
 })
 
-it('Show: All, On (running ones) or Working, coordinators and members, counted, kept on this device (#1174)', async () => {
+it('Show: All, Active (running ones) or Working, coordinators and members, counted, kept on this device (#1174)', async () => {
   herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1')] }
   const members = [{ key: 'PA', name: 'payroll-api', working: 0, waiting: [] }, { key: 'WA', name: 'web-app', working: 1, waiting: [] }]
   // CO runs, idle; ST is stopped, NEW not started; the workspace is stopped with a member's task at work.
@@ -530,22 +530,22 @@ it('Show: All, On (running ones) or Working, coordinators and members, counted, 
     await vi.waitFor(() => expect(names()).toEqual(['co app', 'st app', 'new app', 'ws app']))
     expect(count()).toBe('4')
     const show = () => w!.find('[data-testid="coordinators-show"]')
-    const options = () => (w!.findComponent({ name: 'UDropdownMenu' }).props('items') as { label: string, checked?: boolean, onUpdateChecked?: () => void }[][]).flat().filter(i => i.onUpdateChecked)
-    const pick = async (i: number) => { options()[i]!.onUpdateChecked!(); await nextTick() }
-    expect(options().map(o => [o.label, o.checked])).toEqual([['All', true], ['On', false], ['Working', false]])
-    expect([show().text(), show().attributes('aria-label')]).toEqual(['All', 'Show: All'])
+    const options = () => w!.findComponent({ name: 'UDropdownMenu' }).props('items') as { label: string, tip: string, checked: boolean, onUpdateChecked: () => void }[]
+    const pick = async (i: number) => { options()[i]!.onUpdateChecked(); await nextTick() }
+    expect(options().map(o => [o.label, o.checked])).toEqual([['All', true], ['Active', false], ['Working', false]])
+    expect(show().text()).toBe('Show: All')
     await w.find('[data-testid="workspace-members"]').trigger('click')
     expect(w.findAll('[data-testid="workspace-member"]')).toHaveLength(2)
 
     await pick(1)
     expect(names()).toEqual(['co app', 'ws app'])
     expect(count()).toBe('2 of 4')
-    expect(readCoordinatorsShow()).toBe('on')
+    expect(readCoordinatorsShow()).toBe('active')
 
     await pick(2)
     expect(names()).toEqual(['ws app'])
     expect(count()).toBe('1 of 4')
-    expect(show().text()).toBe('Working')
+    expect(show().text()).toBe('Show: Working')
     expect(w.findAll('[data-testid="workspace-members"] [data-testid="project-badge"]').map(b => b.text())).toEqual(['WA'])
     expect(w.findAll('[data-testid="workspace-member"]').map(m => m.find('a').text())).toEqual(['WAweb-app'])
     expect(readCoordinatorsShow()).toBe('working')
@@ -561,7 +561,7 @@ it('Show: All, On (running ones) or Working, coordinators and members, counted, 
     await nextTick()
     expect(w.find('[data-testid="coordinators-none"]').text()).toBe('No coordinators working')
     await pick(1)
-    expect(w.find('[data-testid="coordinators-none"]').text()).toBe('No coordinators on')
+    expect(w.find('[data-testid="coordinators-none"]').text()).toBe('No active coordinators')
     expect(count()).toBe('0 of 1')
     await pick(0)
     expect(names()).toEqual(['co app'])
@@ -569,11 +569,13 @@ it('Show: All, On (running ones) or Working, coordinators and members, counted, 
   } finally { coordinatorsShow.value = 'all' }
 })
 
-it('a Show active switch left on becomes On, once', () => {
+it('a Show active switch left on, or the older On, becomes Active', () => {
   try {
     localStorage.setItem('coordinatorsActiveOnly', '1')
-    expect(readCoordinatorsShow()).toBe('on')
+    expect(readCoordinatorsShow()).toBe('active')
     expect(localStorage.getItem('coordinatorsActiveOnly')).toBeNull()
+    localStorage.setItem('coordinatorsShow', 'on')
+    expect(readCoordinatorsShow()).toBe('active')
     localStorage.setItem('coordinatorsShow', 'working')
     expect(readCoordinatorsShow()).toBe('working')
   } finally { localStorage.removeItem('coordinatorsShow') }

@@ -18,14 +18,14 @@ export const coordinatorOrder = syncedRef<string[]>('coordinatorOrder', readKeys
 // A wake starts a stopped coordinator, which stops again after it (Settings › Projects); a project may choose otherwise (stopsWoken).
 export const stopWokenCoordinators = syncedRef('stopWokenCoordinators', flag.read(false), flag.write)
 export const coordinatorsHidden = syncedRef<string[]>('coordinatorsHidden', readKeys, v => (v.length ? JSON.stringify(v) : null), { deep: true })
-// The section's Show choice, on this device. The Show active switch it replaced, left on, becomes On.
+// The section's Show choice, on this device. Its older values, On and the Show active switch left on, become Active.
 const SHOW_KEY = 'coordinatorsShow', ACTIVE_ONLY_KEY = 'coordinatorsActiveOnly'
 export function readCoordinatorsShow(): CoordinatorShow {
   try {
-    if (localStorage.getItem(ACTIVE_ONLY_KEY) === '1') localStorage.setItem(SHOW_KEY, 'on')
+    if (localStorage.getItem(ACTIVE_ONLY_KEY) === '1' || localStorage.getItem(SHOW_KEY) === 'on') localStorage.setItem(SHOW_KEY, 'active')
     localStorage.removeItem(ACTIVE_ONLY_KEY)
     const v = localStorage.getItem(SHOW_KEY)
-    return v === 'on' || v === 'working' ? v : 'all'
+    return v === 'active' || v === 'working' ? v : 'all'
   } catch { return 'all' }
 }
 export const coordinatorsShow = ref<CoordinatorShow>(import.meta.client ? readCoordinatorsShow() : 'all')
