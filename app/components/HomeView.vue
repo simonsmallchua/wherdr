@@ -168,7 +168,7 @@ const stateCardByKey = computed(() => new Map(stateEntries.value.map(e => [e.lea
 }])))
 const stateGroups = computed(() => groupsOf(stateEntries.value.map(e => e.lead.row)))
 // Group by (this device): the Agents section's sub-groups, one per state, or one per project (the
-// coordinators' order, a workspace's members under it; agents of no task last), each row then naming its state.
+// coordinators' order, a workspace's members under it; agents of no task last), its states inside.
 const homeProjects = computed(() => {
   const by = new Map(projectCoordinators.value.map(c => [c.project, c]))
   return orderKeys([...by.keys()], coordinatorOrder.value).flatMap(k => [{ ...by.get(k)!, key: k }, ...(by.get(k)!.workspace?.members ?? [])])
@@ -176,16 +176,15 @@ const homeProjects = computed(() => {
 })
 const rowProject = (r: Row) => (taskAgentOf(r.lead)?.task ?? r.lead.task)?.replace(/-\d+$/, '')
 const homeSubgroups = computed(() => homeGroupBy.value === 'status'
-  ? stateGroups.value.map(g => ({ key: g.key as string, kind: g.key as string, title: g.title, badge: undefined, count: g.list.length, lists: g.lists }))
+  ? stateGroups.value.map(g => ({ key: g.key as string, kind: g.key as string, title: g.title, badge: undefined, count: g.list.length, parts: [g] }))
   : byProject(stateEntries.value.map(e => e.lead.row), rowProject, homeProjects.value.map(p => p.key)).map(({ project, rows }) => {
       const p = homeProjects.value.find(x => x.key === project)
       return {
         key: `project:${project ?? ''}`, kind: 'project', title: p?.name ?? project ?? tl('No project'), badge: p && { text: p.label, color: p.color }, count: rows.length,
-        lists: [groupsOf(rows).flatMap(g => g.lists.flat())],
+        parts: groupsOf(rows).map(g => ({ ...g, lists: [g.lists.flat()] })),
       }
     }))
-const rowStates = computed(() => new Map(homeGroupBy.value === 'project' ? stateGroups.value.flatMap(g => g.list.map(r => [r.key, g.title] as const)) : []))
-const GROUP_BY: Record<HomeGroupBy, string> = { status: tl('Status'), project: tl('Project') }
+const GROUP_BY: Record<HomeGroupBy, string> = { status: tl('Status'), project: tl('Project & status') }
 const groupByItems = computed(() => (Object.keys(GROUP_BY) as HomeGroupBy[]).map(g => ({
   label: GROUP_BY[g], type: 'checkbox' as const, checked: homeGroupBy.value === g, onUpdateChecked: () => { homeGroupBy.value = g },
 })))
@@ -605,12 +604,15 @@ function resetListWidth() {
               <UButton :icon="READY_SORT_LABELS[readySort][1]" color="neutral" variant="ghost" size="xs" class="group-sort" :aria-label="`${t('Sort ready')} : ${t(READY_SORT_LABELS[readySort][0])}`" />
             </UDropdownMenu>
           </h3>
-          <template v-for="(cards, i) in g.lists" :key="i">
-            <p v-if="g.lists.length > 1" class="ready-subgroup-label">{{ t(i === 0 ? 'Unread' : 'Read') }}</p>
-            <div class="card-list">
-              <AgentCard v-for="r in cards" :key="r.key" :pane="r.lead" :row="r" :machine-badge="stateCardByKey.get(r.key)?.machine" :agents="stateCardByKey.get(r.key)?.agents" :state-label="rowStates.get(r.key)" />
-            </div>
-          </template>
+          <div v-for="s in g.parts" :key="s.key" class="status-group" :class="s.key">
+            <h4 v-if="g.kind === 'project'" class="group-title" data-testid="agent-status"><span>{{ s.title }}</span><span class="count">{{ s.list.length }}</span></h4>
+            <template v-for="(cards, i) in s.lists" :key="i">
+              <p v-if="s.lists.length > 1" class="ready-subgroup-label">{{ t(i === 0 ? 'Unread' : 'Read') }}</p>
+              <div class="card-list">
+                <AgentCard v-for="r in cards" :key="r.key" :pane="r.lead" :row="r" :machine-badge="stateCardByKey.get(r.key)?.machine" :agents="stateCardByKey.get(r.key)?.agents" />
+              </div>
+            </template>
+          </div>
         </div>
       </section>
       <div v-if="st.ok && !agents.length" class="empty hw-grid">

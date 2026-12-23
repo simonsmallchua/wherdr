@@ -505,11 +505,16 @@ body.short-bottom { --safe-bottom: 0px; }
   .group-title:has(.group-pick) { margin-bottom: 0; }
   .group-title .group-pick { min-width: 44px; min-height: 44px; margin-block: 0; justify-content: flex-end; }
 }
-/* The groups inside a section (Agents, by status or by project). */
+/* The groups inside a section (Agents, by status or by project); a project's states have a section's heading.
+   A state's heading has its rows' color. */
 .subgroup-title { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 0 8px; color: var(--text-2); font: 600 10px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; }
 .state-group + .state-group { margin-top: 18px; }
-.state-group.blocked .subgroup-title { color: var(--rose); }
-.subgroup-title + .ready-subgroup-label { margin-top: 0; }
+.subgroup-title + .status-group > .ready-subgroup-label:first-child { margin-top: 0; }
+.status-group + .status-group { margin-top: 14px; }
+.state-group.blocked > .subgroup-title, .status-group.blocked > .group-title { color: var(--blocked); }
+.state-group.working > .subgroup-title, .status-group.working > .group-title { color: var(--working); }
+.state-group.ready > .subgroup-title, .status-group.ready > .group-title { color: var(--done); }
+.status-group > .group-title::before { background: currentColor; }
 .agent-group.blocked .group-title { color: var(--rose); }
 .agent-group.blocked .group-title::before { background: var(--rose); }
 /* Home's attention cards (ReviewCard, NeedsYouCard): a full-width row with a blocked-colored left rule. */

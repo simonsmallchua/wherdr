@@ -48,9 +48,9 @@
   machine's own quotas under them), Alfred, the [Tasks to review](#tasks-to-review) card, the
   [coordinators](#coordinators), then the agents of
   the machines shown, in one *AGENTS* section. *Group by*, on its title line, sorts them under
-  *Status* (the default: Your turn, Working, Ready) or *Project*: the projects in the coordinators'
-  order, agents of no project last under *No project*, each row saying its status. Every group has
-  its count. The choice is kept on each device. When the list mixes several machines,
+  *Status* (the default: Your turn, Working, Ready) or *Project & status*: the projects in the
+  coordinators' order, each with its statuses inside, agents of no project last under *No project*.
+  Every heading has its count, and a status its color. The choice is kept on each device. When the list mixes several machines,
   each card carries its machine's name. There is no section per machine. The list never scrolls
   sideways: long titles and badges are cut with an ellipsis, and its scrollbar stays thin, shown
   while the pointer is over the list.

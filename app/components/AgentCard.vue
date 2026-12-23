@@ -28,8 +28,7 @@ import { SEVERITIES, verdictGlance } from '#shared/pm/verdict'
 
 // `machineBadge`: the machine's name on a card of the State grouping.
 // `agents`: every agent of the card's task when it has several (`pane` is the most urgent).
-// `stateLabel`: its state in words, where the list is not grouped by state.
-const props = defineProps<{ pane: Pane, row?: Row | null, machineBadge?: string, agents?: { pane: Pane, machine?: string }[], stateLabel?: string }>()
+const props = defineProps<{ pane: Pane, row?: Row | null, machineBadge?: string, agents?: { pane: Pane, machine?: string }[] }>()
 const space = computed(() => (props.row && props.row.kind === 'space' ? props.row : null))
 // Pane whose state the card shows.
 const statePane = computed(() => props.pane)
@@ -254,7 +253,6 @@ onUnmounted(list.unmount)
       <span v-if="statePane.usageLimit" class="card-tag quota-limit" :title="stateTitle">{{ tl('Quota', 'Quota') }}</span>
       <span v-if="compactDots.length" class="card-tab-dots" :title="counts" :aria-label="tl('Tab states', 'États des onglets')"><i v-for="(d, i) in compactDots" :key="i" :class="d" /></span>
       <span v-else-if="compact.panes" class="card-panes" :title="counts">{{ compact.panes }}</span>
-      <span v-if="stateLabel" class="card-tag card-status" :class="cardStatus" data-testid="agent-status">{{ offline ? tl('Offline') : stateLabel }}</span>
       <span v-if="age && !offline" class="card-age" :title="tl(`${statusLabel(statePane)} for ${age}`)">{{ age }}</span>
       <span v-if="!task" class="card-state" :class="cardStatus" :title="stateTitle" role="img" :aria-label="stateTitle"><i /></span>
       <div
@@ -302,10 +300,6 @@ onUnmounted(list.unmount)
 <style scoped>
 .card.compact .quota-limit { color: var(--ochre); border-color: currentColor; }
 .card-key { flex: none; }
-.card.compact .card-status { flex: none; border: 0; padding-inline: 0; }
-.card.compact .card-status.working { color: var(--working); }
-.card.compact .card-status.blocked { color: var(--blocked); }
-.card.compact .card-status.done { color: var(--done); }
 .card-age { flex: none; font: 500 10px/1 var(--mono); color: var(--dim); }
 /* Under the title (past the state square): 'ROLE · machine · last message', ellipsed. */
 .task-agent-line {
