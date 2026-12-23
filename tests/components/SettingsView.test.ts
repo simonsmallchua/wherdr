@@ -116,11 +116,11 @@ it('Conversation Display: Notices starts on Compacted and syncs Expanded', async
   const w = await mountSuspended(SettingsView, { route: '/settings?section=conversation&tab=display', global })
   try {
     const group = w.get('#conversation-panel-display').findAll('.settings-group').find(g => g.get('h3').text() === 'Notices')!
-    expect(group.findAll('[data-slot="label"]').map(label => label.text())).toEqual(['Compacted', 'Expanded'])
-    const radios = group.findAll('[role="radio"]')
-    expect(radios[0]!.attributes('aria-checked')).toBe('true')
-    await radios[1]!.trigger('click')
-    expect(radios[1]!.attributes('aria-checked')).toBe('true')
+    const options = group.findAll('.hw-seg [data-value]')
+    expect(options.map(o => o.text())).toEqual(['Compacted', 'Expanded'])
+    expect(group.get('.hw-seg-desc').text()).toContain('One line per notice.')
+    await options[1]!.trigger('click')
+    expect(group.get('.hw-seg-desc').text()).toBe('Show each notice in full.')
     expect(await settingsSync.flush()).toBe(true)
     expect(posts.pop()!.settings).toEqual({ [key]: 'expanded' })
   } finally {

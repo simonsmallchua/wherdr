@@ -869,16 +869,26 @@ type NoticeBlock = Block & { k: 'notice' }
 // Search reads the page: a folded notice shows its text while searching, as a wake does.
 const noticeShown = (b: NoticeBlock) => isOpen(b.key) || searching.value
 // A folded notice's first line; for an agent message, its sender and what it says, not
-// omp's header. `state`: what a PR monitor report ends its title with (MERGED, CLOSED…),
-// kept apart so a long title never cuts it off.
+// omp's header. A PR monitor report comes in parts, so a narrow line shortens the repository
+// and the title, never the number (`pr`) or what the title ends with (`state`: MERGED, CLOSED…).
 const noticeLine = weakMemo((b: NoticeBlock) => {
   const irc = b.text.match(/^Incoming IRC message from agent `([^`\n]+)`[^\n]*:\s*\n(?:#+\s+)?([^\n]+)/)
   const first = irc ? `${irc[1]}: ${irc[2]}` : b.text.split('\n', 1)[0]!.replace(/^(?:\[PR Monitor\]|#+)\s+/, '')
-  const m = first.match(/^(\[[^\]]+\]\([^)]+\) — ".*") — ([^"]+)$/)
-  return { html: md(m?.[1] ?? first, { inline: true }), state: m?.[2] ?? '' }
+  const m = first.match(/^\[([^\]/]+\/)([^\]#]+)(#\d+)\]\((https:\/\/[^)\s]+)\) — (".*")(?: — ([^"]+))?$/)
+  return {
+    pr: m ? { owner: m[1], repo: m[2], number: m[3], url: m[4] } : null,
+    html: md(m?.[5] ?? first, { inline: true }),
+    state: m?.[6] ?? '',
+  }
 })
-function onNoticeLine(e: MouseEvent, key: string) {
-  if (!(e.target as HTMLElement).closest('a')) setOpen(key, !isOpen(key))
+// From what shows, not isOpen: closing during a search leaves it folded after.
+const toggleNotice = (b: NoticeBlock) => setOpen(b.key, !noticeShown(b))
+function onNoticeLine(e: MouseEvent, b: NoticeBlock) {
+  if ((e.target as HTMLElement).closest('a')) return
+  // Releasing the mouse after selecting the line's text also clicks it.
+  const sel = window.getSelection()
+  if (sel && !sel.isCollapsed && (e.currentTarget as Node).contains(sel.focusNode)) return
+  toggleNotice(b)
 }
 // Small flags read by `blocks` instead of the pane itself: a live state push
 // (new preview, new screen…) changes the pane object, but rebuilds the blocks
@@ -2403,16 +2413,18 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                 </button>
               </div>
               <div v-else-if="b.k === 'notice' && b.folds && conversationNotices === 'compact'" class="msg-notice folds" :class="{ open: noticeShown(b) }">
-                <div class="msg-notice-line" @click="onNoticeLine($event, b.key)">
+                <div class="msg-notice-line" @click="onNoticeLine($event, b)">
                   <UIcon :name="b.icon" class="msg-notice-icon" />
                   <span class="msg-notice-label">{{ b.label }}</span>
                   <template v-if="!noticeShown(b)">
-                    <!-- eslint-disable-next-line vue/no-v-html -- HTML sanitized by DOMPurify (utils/markdown.ts) -->
-                    <span class="msg-notice-first" v-html="noticeLine(b).html" />
-                    <span v-if="noticeLine(b).state" class="msg-notice-state">— {{ noticeLine(b).state }}</span>
+                    <a v-if="noticeLine(b).pr" class="msg-notice-pr" :href="noticeLine(b).pr!.url" target="_blank" rel="noopener noreferrer"><span class="msg-notice-repo"><span class="msg-notice-owner">{{ noticeLine(b).pr!.owner }}</span>{{ noticeLine(b).pr!.repo }}</span><span>{{ noticeLine(b).pr!.number }}</span></a>
+                    <!-- eslint-disable vue/no-v-html -- HTML sanitized by DOMPurify (utils/markdown.ts) -->
+                    <span class="msg-notice-first"><span v-if="noticeLine(b).pr" class="msg-notice-dash">— </span><span v-html="noticeLine(b).html" /></span>
+                    <!-- eslint-enable vue/no-v-html -->
+                    <span v-if="noticeLine(b).state" class="msg-notice-state"><span class="msg-notice-dash">— </span>{{ noticeLine(b).state }}</span>
                   </template>
-                  <button type="button" class="msg-notice-toggle" :aria-expanded="isOpen(b.key)" :aria-label="`${b.label}: ${isOpen(b.key) ? t('Collapse') : t('Show all')}`" @click.stop="setOpen(b.key, !isOpen(b.key))">
-                    <UIcon :name="isOpen(b.key) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
+                  <button type="button" class="msg-notice-toggle" :aria-expanded="noticeShown(b)" :aria-label="`${b.label}: ${noticeShown(b) ? t('Show less') : t('Show all')}`" @click.stop="toggleNotice(b)">
+                    <UIcon :name="noticeShown(b) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
                   </button>
                 </div>
                 <ChatMarkdown v-if="noticeShown(b)" class="msg-notice-body md" :html="b.html" :typing="null" />

@@ -71,8 +71,11 @@ describe('conversation rendering', () => {
 
         conversationNotices.value = 'compact'
         await nextTick()
-        expect(notice(0).get('.msg-notice-line').text()).toBe('PR monitoracme/shop#12 — "Save orders — faster"— MERGED')
+        expect(notice(0).get('.msg-notice-line').text()).toBe('PR monitoracme/shop#12— "Save orders — faster"— MERGED')
         expect(notice(0).get('.msg-notice-state').text()).toBe('— MERGED')
+        // The number is outside the part a narrow line shortens.
+        expect(notice(0).get('.msg-notice-repo').text()).toBe('acme/shop')
+        expect(notice(0).get('.msg-notice-pr').attributes('href')).toBe(url)
         expect(notice(3).get('.msg-notice-first a').attributes('href')).toBe(url)
         expect(notice(0).find('.msg-notice-body').exists()).toBe(false)
         // An agent message shows who wrote and what, not omp's header.
@@ -86,6 +89,12 @@ describe('conversation rendering', () => {
       // A link opens its page, it does not unfold the notice.
       await notice(3).get('a').trigger('click')
       expect(notice(3).find('.msg-notice-body').exists()).toBe(false)
+      // Selecting the line's text does not open it; a plain click does.
+      document.body.append(w.element)
+      window.getSelection()!.selectAllChildren(notice(0).get('.msg-notice-first').element)
+      await notice(0).get('.msg-notice-line').trigger('click')
+      expect(notice(0).find('.msg-notice-body').exists()).toBe(false)
+      window.getSelection()!.removeAllRanges()
       await notice(0).get('.msg-notice-line').trigger('click')
       expect(notice(0).get('.msg-notice-toggle').attributes('aria-expanded')).toBe('true')
       expect(notice(0).get('.msg-notice-body').text()).toContain('Monitor stopped: PR merged')
@@ -96,6 +105,13 @@ describe('conversation rendering', () => {
       await w.setProps({ search: true })
       await w.get('.search-bar input').setValue('then run the tests')
       await expect.poll(() => w.get('.search-count').text()).toBe('1/1')
+      expect(notice(1).get('.msg-notice-toggle').attributes()).toMatchObject({ 'aria-expanded': 'true', 'aria-label': 'Agent message: Show less' })
+      expect(notice(1).get('.msg-notice-toggle').html()).toContain('chevron-up')
+      // Show less during a search leaves it folded after.
+      await notice(1).get('.msg-notice-toggle').trigger('click')
+      await w.get('.search-bar input').setValue('')
+      await expect.poll(() => notice(1).get('.msg-notice-toggle').attributes('aria-expanded')).toBe('false')
+      expect(notice(1).find('.msg-notice-body').exists()).toBe(false)
     } finally { w.unmount() }
   })
 

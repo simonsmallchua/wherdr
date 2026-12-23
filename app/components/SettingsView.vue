@@ -538,8 +538,8 @@ onMounted(() => {
               <p class="muted settings-hint">{{ t('Follows you on every device.') }}</p>
             </div>
             <div class="settings-group">
-              <h3 id="notices-heading">{{ t('Notices') }}</h3>
-              <URadioGroup v-model="notices" :items="noticeItems" aria-labelledby="notices-heading" variant="table" indicator="end" color="primary" size="lg" class="settings-radio" />
+              <h3>{{ t('Notices') }}</h3>
+              <SettingsChoice v-model="notices" :items="noticeItems" :label="t('Notices')" />
               <p class="muted settings-hint">{{ t('Notes the agent shows outside its replies: PR monitor reports, agent messages, processes. Follows you on every device.') }}</p>
             </div>
             <div data-ui-target="conversation.typewriter" class="settings-group settings-typing">

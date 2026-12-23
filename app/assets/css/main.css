@@ -1430,10 +1430,20 @@ button.omp-tool-head:hover .omp-tool-chev { color: var(--text-strong); }
 .msg-notice-icon { flex: none; width: 13px; height: 13px; color: var(--muted); }
 .msg-notice-label { flex: none; font: 500 10.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
 .msg-notice-first { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.msg-notice-first a { color: var(--accent); }
-.msg-notice-state { flex: none; }
+.msg-notice-first a, .msg-notice-pr { color: var(--accent); }
+.msg-notice-pr { flex: none; display: flex; max-width: 50%; white-space: nowrap; }
+.msg-notice-repo { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.msg-notice-state { flex: none; white-space: nowrap; }
 .msg-notice-toggle { flex: none; align-self: stretch; display: flex; align-items: center; justify-content: center; width: 32px; margin-left: auto; color: var(--dim); }
 @media (pointer: coarse) { .msg-notice-line { min-height: 44px; } .msg-notice-toggle { width: 44px; } }
+/* Phone width: the repository gives way, so the PR's number and the start of its title show. */
+.msg-notice.folds { container-type: inline-size; }
+@container (max-width: 480px) {
+  .msg-notice-line { gap: 6px; padding-left: 8px; }
+  .msg-notice-label { letter-spacing: .02em; }
+  .msg-notice-owner, .msg-notice-dash { display: none; }
+  .msg-notice-repo { max-width: 3.2em; }
+}
 /* Scheduled task prompt: one line until opened. */
 .msg-notice.scheduled:not(.open) .msg-notice-body { max-height: 1.6em; mask-image: none; -webkit-mask-image: none; white-space: nowrap; text-overflow: ellipsis; }
 .msg-notice.scheduled:not(.open) .msg-notice-body > * { margin: 0; overflow: hidden; text-overflow: ellipsis; }
