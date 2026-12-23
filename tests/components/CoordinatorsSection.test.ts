@@ -7,7 +7,7 @@ import { readBody, setResponseStatus } from 'h3'
 import CoordinatorsSection from '~/components/CoordinatorsSection.vue'
 import { nextTick } from 'vue'
 import { appConfig, coarse, curPane, desk, herdrState, hiddenAgents } from '~/composables/useHerdr'
-import { alfred, coordinatorOrder, coordinators, coordinatorsHidden, coordinatorsShow, loadCoordinators, paneCoordinatorName, readCoordinatorsShow } from '~/composables/useCoordinators'
+import { alfred, coordinatorOrder, coordinators, coordinatorsHidden, coordinatorsShow, loadCoordinators, paneCoordinatorName, readCoordinatorsShow, stopWokenCoordinators } from '~/composables/useCoordinators'
 import { answerConfirm, confirmState, menuState } from '~/composables/useUi'
 import { reviewContext, reviewOpen } from '~/composables/useReview'
 import { paneNotificationsMuted } from '~/composables/useNotificationRules'
@@ -323,9 +323,13 @@ it('its menu opens the board, settings and autopilot, renames it inline, mutes i
   posts.length = 0
   pick('Stop the coordinator')
   await vi.waitFor(() => expect(confirmState.open).toBe(true))
+  expect(JSON.stringify(confirmState)).toContain('Its wakes do not start it again.')
   answerConfirm(false)
+  stopWokenCoordinators.value = true
   pick('Stop the coordinator')
   await vi.waitFor(() => expect(confirmState.open).toBe(true))
+  expect(JSON.stringify(confirmState)).toContain('The next wake starts it again')
+  stopWokenCoordinators.value = false
   answerConfirm(true)
   await vi.waitFor(() => expect(posts).toEqual([{ close: { pane_id: 'w:p1' } }]))
   desk.value = false

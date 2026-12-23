@@ -8,13 +8,15 @@ import type { CoordinatorShow } from '#shared/pm/coordinatorActivity'
 import type { HomeGroupBy } from '~/utils/homeGrouping'
 import type { Pane } from '#shared/types'
 import { readKeys } from '#shared/pm/coordinatorOrder'
-import { syncedRef } from './useSyncedSettings'
+import { flag, syncedRef } from './useSyncedSettings'
 
 export const coordinators = ref<CoordinatorView[]>([])
 // The projects' own coordinators: Alfred (the main one) has its own row.
 export const projectCoordinators = computed(() => coordinators.value.filter(c => !c.main))
 // The Coordinators section's order and Hidden group, on every device.
 export const coordinatorOrder = syncedRef<string[]>('coordinatorOrder', readKeys, v => (v.length ? JSON.stringify(v) : null), { deep: true })
+// A wake starts a stopped coordinator, which stops again after it (Settings › Projects); a project may choose otherwise (stopsWoken).
+export const stopWokenCoordinators = syncedRef('stopWokenCoordinators', flag.read(false), flag.write)
 export const coordinatorsHidden = syncedRef<string[]>('coordinatorsHidden', readKeys, v => (v.length ? JSON.stringify(v) : null), { deep: true })
 // The section's Show choice, on this device. The Show active switch it replaced, left on, becomes On.
 const SHOW_KEY = 'coordinatorsShow', ACTIVE_ONLY_KEY = 'coordinatorsActiveOnly'

@@ -49,6 +49,7 @@ async function toggle(on: boolean) {
   catch (e) { error.value = (e as Error).message }
   finally { busy.value = false }
 }
+const setStopWoken = (on: boolean) => { stopWokenCoordinators.value = on }
 // The New sheet on its Project form (read by NewAgentSheet when it opens).
 function addProject() {
   newProjectOpen.value = true
@@ -130,6 +131,13 @@ const noneText = (what: 'project' | 'workspace') => (searching.value ? tl(`No ${
       <SettingsSkeleton :error="loadError" @retry="load" />
     </template>
     <template v-else-if="data.enabled">
+      <label class="settings-toggle">
+        <span>
+          <b>{{ tl('Wake stopped coordinators') }}</b>
+          <small>{{ tl('A wake starts a stopped coordinator with its last conversation, then stops it again once there is nothing to coordinate, unless you opened it. Each start uses tokens to read the conversation again. Off, its wakes do not start it. A project can choose otherwise in its Autopilot tab.') }}</small>
+        </span>
+        <USwitch :model-value="stopWokenCoordinators" size="xl" data-testid="pm-stop-woken" @update:model-value="setStopWoken" />
+      </label>
       <div v-if="data.projects.length && (barTabs.length || searchable)" class="pm-filter">
         <SettingsChoice v-if="barTabs.length" v-model="tabPick" :items="tabItems" class="pm-tab" :label="tl('Tab')" data-testid="pm-tab" />
         <NameFilter v-if="searchable" v-model="query" class="pm-search" :label="tl('Search projects')" data-testid="pm-search" />

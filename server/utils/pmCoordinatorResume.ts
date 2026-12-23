@@ -5,6 +5,7 @@
 // stays stopped. The resume is always logged in the project's log (Alfred's: the log under MAIN), and
 // on the restart incident when there is one: an incident exists only when a task's agent ended too.
 import { coordinatorUrls, serverPort, startCoordinator } from './pmCoordinator'
+import { stillWoken, wokenAgain } from './pmCoordinatorRest'
 import { MAIN } from '../../shared/pm/coordinator'
 import { HerdrError } from './herdr'
 import type { CoreAdminDeps } from './coreCreate'
@@ -29,7 +30,9 @@ export async function resumeCoordinators(deps: Deps): Promise<string[]> {
     try {
       // Marked first: a start that fails for any other reason is the user's to retry, never looped.
       await store.saveCoordinator({ ...rec, restartResumed: rec.terminal })
-      await startCoordinator(deps, rec.project, { resume: true }, urls)
+      const { terminal } = await startCoordinator(deps, rec.project, { resume: true }, urls)
+      // Started by a wake before the restart: it still stops again after it.
+      if (stillWoken(rec)) await wokenAgain(store, rec.project, terminal, rec.wokenBy!)
     } catch (e) {
       if (e instanceof HerdrError && TRANSIENT.includes(e.code)) {
         await store.saveCoordinator({ ...(await store.coordinator(rec.project) ?? rec), restartResumed: rec.restartResumed })

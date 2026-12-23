@@ -1133,7 +1133,16 @@ export async function prepareCoordinator(deps: Deps, key: string, program: Coord
 // first: messages it gets once ready, after its own start prompt.
 // resume: its last conversation again (after its machine restarted, say), with
 // the agent that ran it, instead of a new one.
-export async function startCoordinator(deps: Deps, key: unknown, agent: { program?: unknown, model?: unknown, resume?: unknown }, urls: CoordinatorUrls, first: string[] = []) {
+type StartAgent = { program?: unknown, model?: unknown, resume?: unknown }
+const starting = new Set<unknown>()
+export const isStarting = (key: string) => starting.has(key)
+export async function startCoordinator(deps: Deps, key: unknown, agent: StartAgent, urls: CoordinatorUrls, first: string[] = []) {
+  starting.add(key)
+  try { return await launchCoordinator(deps, key, agent, urls, first) }
+  finally { starting.delete(key) }
+}
+
+async function launchCoordinator(deps: Deps, key: unknown, agent: StartAgent, urls: CoordinatorUrls, first: string[]) {
   if (typeof key !== 'string') throw new HerdrError('not_found', 'Unknown project')
   const projects = await deps.store.projects()
   const ws = coordinatorKey(key, projects)
@@ -1198,7 +1207,7 @@ export async function startCoordinator(deps: Deps, key: unknown, agent: { progra
   // version: what this session knows (takeUpdateNotice tells it of an update).
   // Typed messages stay queued on its record until each is sent (a restart delivers the rest).
   const current: CoordinatorRecord = (await deps.store.coordinator(key)) ?? { project: key, tokenHash: '' }
-  const { told: _told, cardNotes: _said, undelivered: _lost, ...rec } = current
+  const { told: _told, cardNotes: _said, undelivered: _lost, wokenBy: _woken, ...rec } = current
   await deps.store.saveCoordinator({
     ...rec, terminal: address, ran: a, version: wherdrVersion(),
     ...(agy ? { tokenHash: sha(c.env.WHERDR_PM_TOKEN).toString('hex'), turn: undefined } : {}),

@@ -24,6 +24,7 @@ import { createAgyTranscripts } from './agyTranscripts'
 import { agySession } from './agySessions'
 import { type HermesLoc, createHermesTranscripts, locateHermes } from './hermesTranscripts'
 import { readParsedJobs } from './claudeJobs'
+import { OMP_JOBS_BYTES, openOmpJobs } from './ompJobs'
 
 const PREVIEW_BYTES = 256 * 1024 // card previews read this much first (latestReply)
 
@@ -2392,6 +2393,17 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     return loc && transcriptKind(loc.file) !== 'cmd' ? readParsedJobs(fs, loc.file) : []
   }
 
+  // Background jobs started since `since` and still open; null: not known. Claude Code and omp
+  // write theirs in the conversation; the other programs have none that outlive a turn.
+  async function openJobs(pane: TranscriptPane, since: number): Promise<number | null> {
+    if (pane.agent !== 'claude' && pane.agent !== 'omp') return 0
+    const loc = await locate(pane)
+    if (!loc) return null
+    if (pane.agent === 'claude') return (await readParsedJobs(fs, loc.file)).filter(j => !j.startedAt || j.startedAt >= since).length
+    const { size } = await fs.stat(loc.file), start = Math.max(0, size - OMP_JOBS_BYTES)
+    return openOmpJobs((await fs.read(loc.file, start, size - start)).toString('utf8'), since, start > 0)
+  }
+
   // opts.since : token of the last state seen ("unchanged" reply if it has not moved)
   // opts.from  : re-read the bottom from this byte (continuity with older pages)
   // opts.before: load the older slice ending at this byte
@@ -2825,7 +2837,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   const sessionModel = (pane: TranscriptPane) => model(pane, true)
 
 
-  return { chat, preview, latestReply, image, forget, locate, model, sessionModel, jobs, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions, current, live }
+  return { chat, preview, latestReply, image, forget, locate, model, sessionModel, jobs, openJobs, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions, current, live }
 }
 
 export type Transcripts = ReturnType<typeof createTranscripts>

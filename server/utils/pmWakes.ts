@@ -3,7 +3,8 @@
 // interval and fixed times with the health lines, skipped when there is nothing
 // to report and nothing to do, nothing it could act on changed, or the worker's account is ahead of its pace) into
 // the persisted queue, then each coordinator's queue ticks (shared/pm/wakes.ts): delivery once it is idle and the user is quiet, the
-// end of an open wake, a missed ack tried again, then a push to the user.
+// end of an open wake, a missed ack tried again, then a push to the user. A stopped
+// coordinator is started for its wake, and stopped again after it, when the user chose so (pmCoordinatorRest.ts).
 import { randomUUID } from 'node:crypto'
 import { MAIN, coordinatorBy, coordinatorWake } from '../../shared/pm/coordinator'
 import { LOOK_REASON, SKIP_WHY, quietEvents, autopilotEvents, bump, inHours, routinesDue, scheduledWake, sentence, skippedWake, today } from '../../shared/pm/autopilot'
@@ -20,6 +21,7 @@ import type { Template } from '../../shared/pm/workflow'
 import type { CoreAdminDeps } from './coreCreate'
 import type { PmStore } from './pmStore'
 import { noteTurn } from './pmCoordinator'
+import { restCoordinators, startForWake } from './pmCoordinatorRest'
 import { pushSend } from './push'
 import { projectNotificationAllowed } from './notificationRules'
 import { HerdrError } from './herdr'
@@ -185,6 +187,7 @@ export async function wakeTick(deps: WakeDeps, now = Date.now()) {
     // idle, so the wake is not queued behind it and taken by Claude in the same turn.
     const status = c?.terminal && typingInto(c.terminal) ? 'working' : await statusOf(deps, c?.terminal)
     if (!status) continue
+    if (status === 'gone' && c && await startForWake(deps, c, queue, now)) continue
     const r = tickWakes(queue, key, { status, lastUserAt: c?.userAt, now })
     if (r.deliver) {
       await noteTurn(store, key, 'wake', undefined, r.deliver.reasons.some(x => x.includes(LOOK_REASON)))
@@ -205,6 +208,7 @@ export async function wakeTick(deps: WakeDeps, now = Date.now()) {
     if (r.deliver && r.changed.some(w => w.id === r.deliver!.id && w.deliveredAt)) sent.push(key)
     if (r.notify) await (deps.notify ?? pushNotify)(`${shown(key)}: the coordinator is not answering`, showIds(projects, `Wake ${r.notify.id} got no ack after two tries: ${r.notify.reasons[0]?.slice(0, 120) ?? ''}`), key).catch(() => {})
   }
+  await restCoordinators(deps, now)
   return sent
 }
 

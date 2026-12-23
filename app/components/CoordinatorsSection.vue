@@ -22,6 +22,7 @@ import { canResume, liveCounts, type CoordinatorAgent, type CoordinatorView } fr
 import type { Pane } from '#shared/types'
 import { coordinatorShown, memberShown, type CoordinatorShow } from '#shared/pm/coordinatorActivity'
 import { HIDDEN_MARK, dropSlots, orderKeys } from '#shared/pm/coordinatorOrder'
+import { stopsWoken } from '#shared/pm/autopilot'
 import { AGY_MODELS, validModel } from '#shared/pm/workflow'
 import { paneGroup } from '#shared/spaces'
 import { machineOnTab } from '~/utils/projectTabs'
@@ -196,9 +197,10 @@ function rename(c: CoordinatorView) {
   void run(c, async () => { await api('/api/pm/project-update', { key: c.project, coordinatorName: v === c.name ? '' : v }); await loadCoordinators() })
 }
 
-// Stop: its agent ends; the next message or wake starts it again.
+// Stop: its agent ends. Its wakes start it again only when the user chose so (stopsWoken).
 async function stop(c: CoordinatorView, p: Pane) {
-  if (!(await askConfirm(tl(`Stop ${coordinatorName(c)}? It starts again on the next message or wake.`), t('Stop')))) return
+  const then = (!c.ran || canResume(c.ran.program)) && stopsWoken(c.autopilot, flag.write(stopWokenCoordinators.value)) ? 'The next wake starts it again, then it stops once there is nothing to coordinate.' : 'Its wakes do not start it again.'
+  if (!(await askConfirm(tl(`Stop ${coordinatorName(c)}? ${then}`), t('Stop')))) return
   void run(c, async () => {
     await api('/api/close', { pane_id: p.id })
     if (curPane.value === p.id) await navigateTo('/')

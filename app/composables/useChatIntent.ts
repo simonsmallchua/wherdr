@@ -9,7 +9,7 @@ import { CHAT_READ_MS, tailQuery } from '~/utils/chatTail'
 const cache = createChatIntentCache((pane, signal) => {
   const startedAt = performance.now()
   const read = api<ChatResponse>(
-    `/api/chat?${tailQuery(pane, { token: '', tailStart: null, tail: [] })}`, undefined,
+    `/api/chat?${tailQuery(pane, { token: '', tailStart: null, tail: [] })}&ahead=1`, undefined,
     withDeadline(signal, CHAT_READ_MS),
   )
   if (import.meta.dev) read.then(() => console.debug(`[chat] preload request: ${Math.round(performance.now() - startedAt)} ms`), () => {})

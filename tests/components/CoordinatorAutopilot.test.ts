@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { readBody, setResponseStatus } from 'h3'
 import CoordinatorAutopilot from '~/components/CoordinatorAutopilot.vue'
+import { stopWokenCoordinators } from '~/composables/useCoordinators'
 import type { CoordinatorView } from '#shared/pm/coordinator'
 import type { Wake } from '#shared/pm/wakes'
 
@@ -186,4 +187,23 @@ it('keeps unsaved edits across reloads, takes changes saved elsewhere, and shows
   // A slow CI runner can take over a second to save.
   await vi.waitFor(() => expect(b.find('[data-testid="autopilot-saved"]').exists()).toBe(true), { timeout: 5000 })
   expect(b.find('[data-testid="autopilot-error-every"]').exists()).toBe(false)
+})
+
+it('says what a wake does when it is stopped: wherdr\'s setting, or its own choice', async () => {
+  const b = await mount()
+  const choice = () => b.get('[data-testid="autopilot-stop-woken"]')
+  expect(choice().text()).toContain('Default (Off)')
+  stopWokenCoordinators.value = true
+  await vi.waitFor(() => expect(choice().text()).toContain('Default (On)'))
+  stopWokenCoordinators.value = false
+  await choice().get('[data-value="on"]').trigger('click')
+  expect(choice().text()).toContain('uses tokens')
+  await b.find('[data-testid="autopilot-save"]').trigger('submit')
+  await vi.waitFor(() => expect(posts).toEqual([{ project: 'CO', autopilot: { ...autopilot, routines: [], stopWoken: true } }]))
+  // Back to the default: the choice is dropped, not saved as off.
+  await b.setProps({ c: view({ autopilot: { ...autopilot, events: [...autopilot.events], stopWoken: true } }) })
+  await choice().get('[data-value="default"]').trigger('click')
+  await b.find('[data-testid="autopilot-save"]').trigger('submit')
+  await vi.waitFor(() => expect(posts).toHaveLength(2))
+  expect(posts[1]!.autopilot).not.toHaveProperty('stopWoken')
 })

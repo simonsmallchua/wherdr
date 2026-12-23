@@ -129,8 +129,8 @@ phone, where it opens as a sheet) offers, in order: *Open the board* (filtered o
 *Rename…* (an inline field; empty gives it its project's name back), *Mute notifications* /
 *Unmute notifications* (the conversation header's levels, kept across its restarts), *Restart
 with…*, which picks another agent that becomes its default (its folder and memory stay, the
-current session stops; picking Claude, Codex or OMP again resumes its conversation), and *Stop the coordinator*, after a short confirm: its agent ends and it
-starts again on the next message or wake. Mute and Stop show while it runs. Alfred's row keeps
+current session stops; picking Claude, Codex or OMP again resumes its conversation), and *Stop the coordinator*, after a short confirm: its agent ends; its wakes
+start it again only with [*Wake stopped coordinators*](project-management.md#wake-a-stopped-coordinator) on. Mute and Stop show while it runs. Alfred's row keeps
 its own menu. A coordinator shows only in its own row, never again among the agents. Its
 conversation header's ⋯ menu (on a phone and a computer) starts with the same three entries,
 *Open the board*, *Project settings* (*Workspace settings* for a workspace) and *Autopilot*,

@@ -35,6 +35,7 @@ export interface Wake {
   ended?: 'ack' | 'idle' | 'quit' | 'timeout' | 'unanswered' | 'merged'
   now?: true // the user's "run now"
   scheduled?: true // holds the autopilot's scheduled wake: its first line says so
+  started?: true // its coordinator was stopped and this wake tried to start it (pmCoordinatorRest.ts): once per wake
   after?: number // not delivered before: a reply wake waits for more replies to the same task (replyAfter)
 }
 
@@ -198,6 +199,14 @@ const SKIP_AGAIN_MS = 12 * 3_600_000
 const PER_TICK = new Set<WakeSkip['what']>(['engine', 'question'])
 export const addSkip = (skips: WakeSkip[] | undefined, s: WakeSkip): WakeSkip[] | undefined =>
   PER_TICK.has(s.what) && skips?.some(x => x.what === s.what && x.why === s.why && s.at - x.at < SKIP_AGAIN_MS) ? undefined : [...(skips ?? []).filter(x => s.at - x.at < SKIPS_KEPT_MS), s]
+
+// The pending wake that may start its stopped coordinator now: ready, not too old to be delivered, not tried yet.
+export const startingWake = (q: Wake[], coordinator: string, now: number) =>
+  pendings(q, coordinator).find(w => !w.started && (w.after === undefined || w.after <= now) && now - w.createdAt < WAKE.TIMEOUT_MS)
+
+// Nothing left of its wakes: none waits, and each one sent is acked, or given up after its second try.
+export const wakesSettled = (q: Wake[], coordinator: string) =>
+  mine(q, coordinator).every(w => w.ackedAt !== undefined || w.ended === 'unanswered' || w.ended === 'merged' || (w.ended !== undefined && w.deliveredAt === undefined))
 
 // Is the coordinator's current turn a wake? Only while a delivered wake is open.
 export const inWake = (q: Wake[], coordinator: string) => mine(q, coordinator).some(isOpen)

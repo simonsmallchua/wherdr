@@ -4,7 +4,7 @@ import { getQuery, readBody, setResponseStatus } from 'h3'
 import { nextTick } from 'vue'
 import ProjectsSettings from '~/components/ProjectsSettings.vue'
 import { appConfig, hiddenAgents } from '~/composables/useHerdr'
-import { loadCoordinators } from '~/composables/useCoordinators'
+import { loadCoordinators, stopWokenCoordinators } from '~/composables/useCoordinators'
 import { NONE } from '~/utils/selectNone'
 import type { CoordinatorView } from '#shared/pm/coordinator'
 import type { PmOverview, Project } from '#shared/pm/project'
@@ -624,4 +624,19 @@ it('the General tab throttle is off by default, saves by itself, and shows a sto
   mounted = reopened
   await vi.waitFor(() => expect(inSheet('pm-throttle')?.textContent?.trim()).toBe('87 %'), { timeout: 5000 })
   expect(selectLabels(reopened, 'pm-throttle')).toContain('87 %')
+})
+
+it('turns waking stopped coordinators on for every project, off by default, once projects are on', async () => {
+  const off = await mountSuspended(ProjectsSettings, { props: { active: true } })
+  mounted = off
+  await vi.waitFor(() => expect(off.find('[data-testid="pm-switch"]').exists()).toBe(true))
+  expect(off.find('[data-testid="pm-stop-woken"]').exists()).toBe(false)
+  off.unmount()
+  state = { ...state, enabled: true }
+  const w = await mountSuspended(ProjectsSettings, { props: { active: true } })
+  mounted = w
+  await vi.waitFor(() => expect(w.get('[data-testid="pm-stop-woken"]').attributes('aria-checked')).toBe('false'))
+  await w.get('[data-testid="pm-stop-woken"]').trigger('click')
+  expect(stopWokenCoordinators.value).toBe(true)
+  stopWokenCoordinators.value = false
 })

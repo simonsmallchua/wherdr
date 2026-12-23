@@ -22,9 +22,10 @@ const busy = ref(false)
 const error = ref('')
 const sent = ref(false)
 // The form's fields, from a saved autopilot. Empty: Tasks / day has no limit, At once is Auto.
-type Form = { goal: string, every: string, routines: Routine[], events: AutopilotEvent[], perDay: string, atOnce: string, lookForWork: boolean, lookPerDay: number, keepBusy: boolean, from: string, to: string }
+type StopWoken = 'default' | 'on' | 'off'
+type Form = { goal: string, every: string, routines: Routine[], events: AutopilotEvent[], perDay: string, atOnce: string, lookForWork: boolean, lookPerDay: number, keepBusy: boolean, stopWoken: StopWoken, from: string, to: string }
 const text = (n: number | null) => (n === null ? '' : String(n))
-const formOf = (a: Autopilot): Form => ({ goal: a.goal, every: a.every ?? '', routines: routinesOf(a).map(x => ({ ...x })), events: [...a.events], perDay: text(a.perDay), atOnce: text(a.atOnce), lookForWork: !!a.lookForWork, lookPerDay: a.lookPerDay ?? LOOK_PER_DAY, keepBusy: a.keepBusy !== false, from: text(a.hours?.from ?? null), to: text(a.hours?.to ?? null) })
+const formOf = (a: Autopilot): Form => ({ goal: a.goal, every: a.every ?? '', routines: routinesOf(a).map(x => ({ ...x })), events: [...a.events], perDay: text(a.perDay), atOnce: text(a.atOnce), lookForWork: !!a.lookForWork, lookPerDay: a.lookPerDay ?? LOOK_PER_DAY, keepBusy: a.keepBusy !== false, stopWoken: a.stopWoken === undefined ? 'default' : a.stopWoken ? 'on' : 'off', from: text(a.hours?.from ?? null), to: text(a.hours?.to ?? null) })
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 // A field as it would be saved: numbers as numbers (empty: null), times trimmed.
 const orNull = (v: unknown) => (v === '' || v === null || v === undefined ? null : Number(v))
@@ -59,6 +60,12 @@ const EVENT_LINE: Record<AutopilotEvent, [string, string]> = {
   ready: ['Ready for you', 'Usually not needed: you already get the notification and the Tasks to review card.'],
   added: ['Task added', 'Place and plan a task someone else added (you, another coordinator, an automation).'],
 }
+// What a wake does when this coordinator is stopped: wherdr's setting, or its own choice.
+const STOP_WOKEN = computed(() => [
+  { value: 'default' as const, label: tl(`Default (${stopWokenCoordinators.value ? 'On' : 'Off'})`), description: tl('As in Settings › Projects.') },
+  { value: 'on' as const, label: tl('On'), description: tl('A wake starts it, then it stops again once there is nothing to coordinate, unless you opened it. Each start uses tokens to read its conversation again.') },
+  { value: 'off' as const, label: tl('Off'), description: tl('Its wakes do not start it.') },
+])
 type Tab = 'activity' | 'settings'
 const TABS: [Tab, string][] = [['settings', 'Settings'], ['activity', 'Activity']]
 const TAB_KEY = 'wherdr.autopilotTab'
@@ -105,14 +112,14 @@ const fieldError = (k: keyof Form) => (errorField.value === k ? saveError.value 
 async function save() {
   saveError.value = ''
   await act(async () => {
-    const { lookForWork: _, lookPerDay: __, keepBusy: ___, hours: ____, at: _____, ...kept } = ap.value
+    const { lookForWork: _, lookPerDay: __, keepBusy: ___, hours: ____, at: _____, stopWoken: ______, ...kept } = ap.value
     if (agentEdited.value) await api('/api/pm/coordinator-agent', { project: props.c.project, program: program.value })
     if (!KEYS.some(edited)) { saved.value = true; return }
     const hours = String(form.from).trim() !== '' && String(form.to).trim() !== '' ? { hours: { from: Number(form.from), to: Number(form.to) } } : {}
     try {
       const r = await api<{ autopilot: Autopilot }>('/api/pm/autopilot', {
         project: props.c.project,
-        autopilot: { ...kept, goal: form.goal, every: form.every.trim(), routines: form.routines, events: form.events, perDay: orNull(form.perDay), atOnce: orNull(form.atOnce), ...(form.lookForWork ? { lookForWork: true, lookPerDay: Number(form.lookPerDay) } : {}), ...(form.keepBusy ? {} : { keepBusy: false }), ...hours },
+        autopilot: { ...kept, goal: form.goal, every: form.every.trim(), routines: form.routines, events: form.events, perDay: orNull(form.perDay), atOnce: orNull(form.atOnce), ...(form.lookForWork ? { lookForWork: true, lookPerDay: Number(form.lookPerDay) } : {}), ...(form.keepBusy ? {} : { keepBusy: false }), ...(form.stopWoken === 'default' ? {} : { stopWoken: form.stopWoken === 'on' }), ...hours },
       })
       // The form takes the saved values (the goal trimmed…).
       if (r?.autopilot) { base.value = formOf(r.autopilot); Object.assign(form, formOf(r.autopilot)) }
@@ -209,6 +216,8 @@ const counters = computed(() => props.c.limits
         </div>
         <p class="muted" data-testid="autopilot-events-hint">{{ tl('A question, a choice after review rounds and a block the engine gave up on always wake it.') }}</p>
         <p v-if="fieldError('events')" class="error" role="alert" data-testid="autopilot-error-events">{{ fieldError('events') }}</p>
+        <span class="field-label">{{ tl('When it is stopped, wake it') }}</span>
+        <SettingsChoice v-model="form.stopWoken" :items="STOP_WOKEN" :label="tl('When it is stopped, wake it')" data-testid="autopilot-stop-woken" />
         <USwitch v-model="form.lookForWork" size="lg" :label="tl('Look for new work', 'Chercher du travail')" data-testid="autopilot-look-for-work"
           :description="tl('Keep the scheduled wakes when there is nothing to do, for a goal that adds its own tasks.', 'Garder les réveils programmés quand il n’y a rien à faire, pour un objectif qui crée ses propres tâches.')" />
         <div v-if="form.lookForWork" class="ap-grid">

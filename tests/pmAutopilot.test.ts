@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_AUTOPILOT, quietEvents, holdsSlot, skippedWake, autopilotEvents, coordinatorStartRefusal, sentence, cleanAutopilot, inHours, routinesDue, LOOK_PER_DAY, bump, limitsLeft, lookAddRefusal, nothingToDo, pastLimit, scheduledWake, startRefusal, today, tellRefusal, countFix } from '../shared/pm/autopilot'
+import { DEFAULT_AUTOPILOT, quietEvents, holdsSlot, skippedWake, autopilotEvents, coordinatorStartRefusal, sentence, cleanAutopilot, stopsWoken, inHours, routinesDue, LOOK_PER_DAY, bump, limitsLeft, lookAddRefusal, nothingToDo, pastLimit, scheduledWake, startRefusal, today, tellRefusal, countFix } from '../shared/pm/autopilot'
 import type { Run, Task } from '../shared/pm/run'
 import { HEALTH_ACK, healthSummary, oneSchedule } from '../shared/pm/health'
 import { accountQuota, pacedStart, paceLine } from '../shared/pm/pace'
@@ -41,6 +41,10 @@ describe('autopilot settings', () => {
   it('keeps what is valid and refuses the rest', () => {
     expect(cleanAutopilot({ on: true, goal: ' ship v3 ', every: '2h', events: ['done', 'done', 'stuck'], perDay: 5, atOnce: 2, hours: { from: 22, to: 6 }, extra: 1 }))
       .toEqual({ autopilot: { on: true, goal: 'ship v3', every: '2h', events: ['done', 'stuck'], perDay: 5, atOnce: 2, hours: { from: 22, to: 6 } } })
+    // A stopped coordinator's wakes: its own choice, else wherdr's setting, off by default.
+    for (const stopWoken of [true, false]) expect(cleanAutopilot({ ...DEFAULT_AUTOPILOT, stopWoken })).toMatchObject({ autopilot: { stopWoken } })
+    expect((cleanAutopilot({ ...DEFAULT_AUTOPILOT, stopWoken: 'default' }) as { autopilot: object }).autopilot).not.toHaveProperty('stopWoken')
+    expect([stopsWoken(undefined, undefined), stopsWoken({}, '1'), stopsWoken({ stopWoken: false }, '1'), stopsWoken({ stopWoken: true }, '0')]).toEqual([false, true, false, true])
     expect(cleanAutopilot({ ...DEFAULT_AUTOPILOT, every: '0m' })).toEqual({ error: expect.stringMatching(/every/) })
     for (const when of ['every 2h', 'soon']) expect(cleanAutopilot({ ...DEFAULT_AUTOPILOT, routines: [{ id: 'a', when, goal: '', on: true }] })).toEqual({ error: expect.stringMatching(/^routines:/) })
     expect(cleanAutopilot({ ...DEFAULT_AUTOPILOT, events: ['merged'] })).toEqual({ error: expect.stringMatching(/events/) })

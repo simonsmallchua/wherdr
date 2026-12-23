@@ -10,6 +10,7 @@ import { shotUrl } from '../../shared/pm/shots'
 import { shownTaskId } from '../../shared/pm/projectKey'
 import { noteTurn, startCoordinator, type CoordinatorUrls } from './pmCoordinator'
 import { noteBack } from './pmStall'
+import { stopsAfterWake, wokenAgain } from './pmCoordinatorRest'
 import type { CoreAdminDeps } from './coreCreate'
 import type { PmStore } from './pmStore'
 import { HerdrError } from './herdr'
@@ -80,7 +81,11 @@ async function toCoordinator(deps: Deps, project: string, msg: string, said: str
   const key = coordinatorKey(project, await deps.store.projects()), c = await deps.store.coordinator(key)
   // A shell kept across a herdr-core restart is no coordinator: started again (the shell killed).
   const live = c?.terminal && await deps.call<CoreTerminal>('terminal.get', { terminal: c.terminal }, 3000).then(programRuns, () => false)
+  const at = Date.now()
+  let started: string | undefined
   if (live) await deps.call('terminal.send', { terminal: c!.terminal, text: msg }, 30000)
-  else await startCoordinator(deps, key, {}, urls, [msg])
+  else started = (await startCoordinator(deps, key, {}, urls, [msg])).terminal
   await noteTurn(deps.store, key, 'user', said)
+  // It ran only for this message: it stops again once handled, as after a wake.
+  if (started && await stopsAfterWake(deps.store, key)) await wokenAgain(deps.store, key, started, { what: 'your message about a task', at })
 }

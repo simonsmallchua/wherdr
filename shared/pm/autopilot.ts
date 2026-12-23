@@ -32,6 +32,7 @@ export interface Autopilot {
   hours?: { from: number, to: number } // local hours, to excluded; from > to spans midnight
   lookForWork?: true // keep the scheduled wakes when there is nothing to do (goals that add their own tasks)
   lookPerDay?: number // with lookForWork: tasks those wakes may add a day (LOOK_PER_DAY when unset)
+  stopWoken?: boolean // a wake starts the stopped coordinator, then it stops again; unset: wherdr's setting (stopsWoken)
   keepBusy?: false // Keep the board busy, on unless turned off: the engine starts the next to-do task itself (busyQueue)
 }
 
@@ -115,8 +116,15 @@ export function cleanAutopilot(raw: unknown): { autopilot: Autopilot } | { error
     ...(h ? { hours: { from: h.from as number, to: h.to as number } } : {}),
     ...(o.lookForWork === true ? { lookForWork: true as const, lookPerDay: lookPerDay ?? LOOK_PER_DAY } : {}),
     ...(o.keepBusy === false ? { keepBusy: false as const } : {}),
+    ...(typeof o.stopWoken === 'boolean' ? { stopWoken: o.stopWoken } : {}),
   } }
 }
+
+// Does a wake start this stopped coordinator, to stop it again once there is
+// nothing left to coordinate (server/utils/pmCoordinatorRest.ts)? Its own choice,
+// else wherdr's setting (`stopWokenCoordinators`, '1': on). Whether its autopilot is on does not matter: a step
+// check or a reply wakes it either way.
+export const stopsWoken = (ap: Pick<Autopilot, 'stopWoken'> | undefined, setting: string | undefined) => ap?.stopWoken ?? setting === '1'
 
 // Keep the board busy: with the autopilot on, unless the user turned it off.
 export const keepsBusy = (ap: Autopilot | undefined) => !!ap?.on && ap.keepBusy !== false

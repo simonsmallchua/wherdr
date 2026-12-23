@@ -951,6 +951,30 @@ gives the machine a started task runs on. Its instructions say the engine
 places tasks, `task start --on` picks a machine and `task add --weight` sets a
 weight that differs from the task type's.
 
+### Wake a stopped coordinator
+
+A wake never starts a coordinator you stopped: it waits, and is dropped after
+an hour. *Wake stopped coordinators* (Settings › Projects, off by default)
+changes that for every project: any wake (scheduled, a routine, a step check,
+an event, a reply, an incident, *Wake now*) starts the stopped coordinator with
+its last conversation, whether its autopilot is on or not, then stops it again
+once there is nothing to coordinate. Each start uses tokens to read the
+conversation again. *When it is stopped, wake it*, in the project's Autopilot
+settings, is that project's own choice: *Default*, *On* or *Off*. A workspace's
+choice covers its members, which have no coordinator, so no choice, of their own.
+
+It stops, as with *Stop the coordinator*, after about 2 minutes at rest: its
+wakes acked, no turn, background job or wait of its own, no question or
+proposal waiting for you. The project's log says *started the stopped
+coordinator for wake* and *stopped again after wake … : nothing to coordinate*.
+It stays up once you open its conversation or write to it (through Alfred
+too), and one you started is never stopped. A coordinator your report or
+*Ask the coordinator* started stops again the same way, and one a restart ended
+in between resumes first. A start that fails is logged and not tried again for
+that wake. Not covered: Alfred, a coordinator never started, and Antigravity,
+which cannot resume its conversation. A pull request a coordinator only watches
+from inside its own program is not seen as a wait.
+
 ### Who sends a wake
 
 A wake is a message wherdr sends the coordinator; its first line names who
@@ -1529,7 +1553,8 @@ coordinator is woken at once, in a wake of its own (kind *Reply*, about the task
 worker at 14:32 UTC: <first ~120 characters>`, so it shows in its chat. Replies to the same task are one wake:
 it goes once you have paused 15 seconds, a minute after the first at the latest. When the agent next reports,
 asks or gives a verdict, the coordinator gets a second *Reply* wake, once: `ACME-12's worker answered: <first
-lines>` (not for a reply older than six hours). A coordinator that is not running is not woken, and your
+lines>` (not for a reply older than six hours). A coordinator that is not running is not woken, unless
+[*Wake stopped coordinators*](#wake-a-stopped-coordinator) is on, and your
 message to the agent through the coordinator (`wherdr pm tell`) never makes one. Alfred is never woken by a
 reply: it hears it once, in its next ordinary wake (`User replied directly to ACME-12's worker at 14:32 UTC:
 <first words>`). It hears at most the last 50 entries from the last 7 days; older ones stay in the task's log.
