@@ -43,13 +43,13 @@ const sorted = computed(() => {
 const atWork = computed(() => new Set((herdrState.value?.panes ?? []).filter(p => p.task && !paneStale(p) && ['working', 'blocked'].includes(paneGroup(p))).map(p => p.task!.replace(/-\d+$/, ''))))
 const isRecent = (c: CoordinatorView) => {
   const p = coordinatorPane(c)
-  return coordinatorRecent(c, { status: p && !paneOfflineLabel(p) ? statusKey(p) : undefined, startFailed: !!coordinatorStartErrors.value[c.project], atWork: atWork.value }, Date.now())
+  return coordinatorRecent(c, { running: !!p, status: p && !paneOfflineLabel(p) ? statusKey(p) : undefined, atWork: atWork.value }, Date.now())
 }
 const visible = computed(() => (coordinatorsActiveOnly.value ? sorted.value.filter(isRecent) : sorted.value))
 const setActiveOnly = (on: boolean) => { coordinatorsActiveOnly.value = on }
 const membersShown = (c: CoordinatorView) => {
   const all = c.workspace?.members ?? []
-  return coordinatorsActiveOnly.value ? all.filter(m => memberActive(m, { atWork: atWork.value }, Date.now())) : all
+  return coordinatorsActiveOnly.value ? all.filter(m => memberActive(m, { running: !!coordinatorPane(c), atWork: atWork.value }, Date.now())) : all
 }
 const isHidden = (c: CoordinatorView) => coordinatorsHidden.value.includes(c.project)
 const needsYou = (c: CoordinatorView) => { const p = coordinatorPane(c); return !!p && paneGroup(p) === 'blocked' }
@@ -334,8 +334,9 @@ onUnmounted(() => clearInterval(timer))
 
 <style scoped>
 .coord-list { display: grid; }
-/* One line down to a 300 px list: the switch's side is set tighter than the title. */
-.coord-title { white-space: nowrap; }
+/* One line down to a 320 px screen: the count and switch set tighter than the title, its rule gives way first. */
+.coord-title { gap: 8px; white-space: nowrap; }
+.coord-title::before { flex: 0 1 18px; }
 .coord-title .count, .coord-active { letter-spacing: .04em; }
 .coord-active { display: flex; flex-direction: row-reverse; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); cursor: pointer; }
 .coord-active:hover { color: var(--text); }

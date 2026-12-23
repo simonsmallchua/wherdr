@@ -502,6 +502,13 @@ it('Show active: off shows all; on, the active coordinators and members only, co
     expect(names()).toEqual(['co app', 'st app', 'ws app'])
     herdrState.value = { ...herdrState.value, panes: herdrState.value.panes.slice(0, 3) }
 
+    // Stopped: it leaves at once, its last message a moment ago (the server's data unchanged).
+    const panes = herdrState.value.panes
+    herdrState.value = { ...herdrState.value, panes: panes.slice(1) }
+    await nextTick()
+    expect(names()).toEqual(['ws app'])
+    herdrState.value = { ...herdrState.value, panes }
+
     // Nothing active: one line, the switch still there.
     coordinators.value = [all[1]!]
     await nextTick()
