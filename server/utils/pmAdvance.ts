@@ -7,10 +7,10 @@
 import { namedAgents } from './settings'
 import { agentsMissing } from '../../shared/pm/namedAgents'
 import { randomUUID } from 'node:crypto'
-import { DONE_CMD, READ_SEP, appendLine, dueText, parseRead, reviewFile, runFiles, runsNow, signalEvent, signalKept } from '../../shared/pm/advance'
+import { DONE_CMD, READ_SEP, appendLine, dueText, parseRead, reviewFile, runFiles, runsNow, signalEvent, signalKept, type SignalRead } from '../../shared/pm/advance'
 import { landed, onEvent, type PlannedStep } from '../../shared/pm/steps'
-import { followedBranch } from '../../shared/pm/branchName'
-import { LABEL, agentEnv, agentLine, duplicateAgents, prefOf, programName, quotaOut, reviewerPlan, runLabels, taskPlan, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
+import { followedBranch, reportedBranch } from '../../shared/pm/branchName'
+import { LABEL, agentEnv, agentLine, duplicateAgents, prefOf, programName, quotaOut, reviewerPlan, runLabels, startBase, taskPlan, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { accountOut } from '../../shared/pm/pace'
 import { codexError } from '../../shared/codexError'
 import { codexLimitReset } from './quotas'
@@ -37,6 +37,7 @@ import { killTerminal } from './pmProcs'
 import { noteTaskError } from './pmSentinel'
 import { loginRestartText } from '../../shared/pm/recovery'
 import { isBlockedOn } from '../../shared/pm/park'
+import { isNoChange, noChangeCmd, noChangeText, parseNoChange, skippedByNoChange, type NoChangeClaim } from '../../shared/pm/noChange'
 import { isNeedsHuman } from '../../shared/pm/needsHuman'
 import { needsHumanReport } from './pmNeedsHuman'
 import { blockedOn } from './pmPark'
@@ -61,6 +62,18 @@ git -C "$wt" log --no-merges --format='%at %s' \${m:+"$m..HEAD"} 2>/dev/null | c
 git -C "$wt" diff --numstat \${m:+"$m"} HEAD 2>/dev/null; echo "$sep"
 cat "$6" 2>/dev/null; echo; echo "$sep"
 git -C "$wt" status --porcelain --untracked-files=no 2>/dev/null; :`
+// The commits the worker's branch has over its base ($3): its worktree's HEAD, the task's branch ($2) and one its note names ($4),
+// here or on origin, less the base's. No base set: less origin's default branch and the branch's start. Fails when nothing tells.
+export const AHEAD_SCRIPT = `cd "$1" || exit 1
+ref() { git rev-parse -q --verify "$1^{commit}"; }
+s=$(git config "branch.$2.wherdrstart")
+base=
+[ -z "$3" ] || base=$(ref "refs/remotes/origin/$3"; ref "refs/heads/$3")
+[ -n "$3" ] || base=$(ref refs/remotes/origin/HEAD; echo "$s")
+[ -n "$base" ] || base=$s
+[ -n "$base" ] || exit 1
+tips=$(for b in "$2" "$4"; do [ -z "$b" ] || { ref "refs/heads/$b"; ref "refs/remotes/origin/$b"; }; done)
+git rev-list --count HEAD $tips --not $base`
 // The task moves to the branch its worker pushed: its start point (and takeover tip) goes with it.
 const FOLLOW_SCRIPT = `for k in wherdrstart wherdrtaken; do s=$(git -C "$1" config "branch.$2.$k") && git -C "$1" config "branch.$3.$k" "$s"; done; exit 0`
 
@@ -131,17 +144,17 @@ export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
     // Blocked on another task or repository: parked (park.ts), its signal cleared once handled.
     if (isBlockedOn(said)) { if (await blockedOn(deps, run, said!, now).then(() => true, () => false)) await clearSignal(deps, run.terminal!); continue }
     if (isNeedsHuman(said)) { if (await needsHumanReport(deps, run, said!, now).then(() => true, () => false)) await clearSignal(deps, run.terminal!); continue }
-    if (said !== 'done') continue
+    if (said !== 'done' && !isNoChange(said)) continue
     // Cleared once handled; a failure leaves it for the next tick.
-    if (await signal(deps, run, now).then(() => true, () => false)) await clearSignal(deps, run.terminal!)
+    if (await signal(deps, run, now, said === 'done' ? undefined : said).then(() => true, () => false)) await clearSignal(deps, run.terminal!)
   }
   const limited = await readLimits(deps, alive, now).catch(() => new Set<string>())
   // One task's error is logged on it, once, and never stops the others' pass.
   for (const task of await store.tasks()) await advance(deps, task.id, alive, why, limited).catch(e => noteTaskError(store, task.id, e))
 }
 
-// A run said it is done: the engine's event for the current step.
-async function signal(deps: PmLaunchDeps, run: Run, now: number) {
+// A run said it is done, or that nothing needs to change (noChange: its label): the engine's event for the current step.
+async function signal(deps: PmLaunchDeps, run: Run, now: number, noChange?: string) {
   const c = await context(deps, run.task)
   // Stopped: its agent's report moves nothing (it is taken up again by the user or the coordinator).
   if (!c || c.task.step!.done || c.task.stopped) return
@@ -152,8 +165,11 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number) {
   const read = parseRead(r.out, sep)
   // The worker rewrote its report file: the earlier rounds go back on top.
   if (read.rewrote && run.role === 'worker') await exec(deps, c.on, 'printf \'%s\\n\' "$2" > "$1"', [files.note, read.whole!])
-  const ev = signalEvent(step, run.role, read)
-  const moved = ev && 'kind' in ev && ev.kind === 'report' ? followedBranch(run.branch, read, c.task.branchStart ?? `task/${c.task.id}`) : undefined
+  const tell = (text: string) => deps.call('terminal.send', { terminal: run.terminal, text: showIds([c.p], text) }, 30000)
+  const claim = noChange === undefined ? undefined : await noChangeClaim(deps, c, run, read, noChange)
+  if (claim && 'refused' in claim) return void await Promise.all([tell(claim.refused), deps.store.logTask(c.task, 'engine', `${step?.id ?? 'step'}: ${claim.refused}`)])
+  const ev = signalEvent(step, run.role, read, claim)
+  const moved = !claim && ev && 'kind' in ev && ev.kind === 'report' ? followedBranch(run.branch, read, c.task.branchStart ?? `task/${c.task.id}`) : undefined
   if (moved) await follow(deps, c, run, moved)
   // The worker reports the work the engine handed it (a catch-up, red CI): the step's Your turn, if any, comes back.
   const work = c.task.step!.agent
@@ -165,7 +181,6 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number) {
     return
   }
   if (!ev) return
-  const tell = (text: string) => deps.call('terminal.send', { terminal: run.terminal, text: showIds([c.p], text) }, 30000)
   if ('fix' in ev) return void await tell(ev.fix)
   // A public repository with no leak check of its own: the engine scans the diff first.
   if (run.role === 'worker' && isPublic(c.p)) {
@@ -176,7 +191,10 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number) {
   const res = onEvent(c.plan, c.task.step!, ev, now)
   // A proof is missing: the agent is told which, the step stays.
   if (res.refused) return void await Promise.all([tell(`${res.refused}\n\nWhen done: ${DONE_CMD}`), deps.store.logTask(c.task, 'engine', `${step!.id}: ${res.refused}`)])
-  const what = ev.kind === 'verdict' ? `verdict, ${ev.findings.length} finding(s)` : 'done'
+  const said = res.state.noChange && noChangeText(res.state.noChange)
+  const skipped = claim ? c.plan.slice(c.task.step!.at + 1).filter(p => p.ends && skippedByNoChange(p)).map(p => p.id) : []
+  const what = ev.kind === 'verdict' ? `verdict, ${ev.findings.length} finding(s)${said && res.state.done ? `; ${said}` : ''}`
+    : said ? `${said}${skipped.length ? ` (skipped: ${skipped.join(', ')})` : ''}` : 'done'
   // Computed from the task read first: one stopped, answered, archived or taken as it is meanwhile is kept.
   unmoved(await deps.store.updateTask(run.task, x => {
     if (!sameTurn(x, c.task)) return null
@@ -184,6 +202,19 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number) {
     const reviewed = run.role === 'reviewer' && x.startWait?.kind === 'reviewer'
     return { ...x, ...(reviewed ? { state: 'working' as const, held: undefined, startWait: undefined } : {}), step: res.state, needsHuman: undefined, ...signalKept(x, step!.id, ev, read) }
   }, { by: `${run.role} ${run.program} ${run.model}`, text: `${step!.id}: ${what}` }))
+}
+
+// What a worker's "nothing to change" claims, with what its branch says; refused when it gives no reason
+// or its task is not at a step it reports on. The step's own rules are the step engine's (noChangeRefusal).
+async function noChangeClaim(deps: PmLaunchDeps, c: Ctx, run: Run, read: SignalRead, label: string): Promise<NoChangeClaim | { refused: string }> {
+  const step = c.plan[c.task.step!.at]
+  if (run.role !== 'worker' || step?.holder !== 'worker' || step.ends !== 'report') return { refused: `Refused: only a worker's own step ends with nothing to change, and the task is at step "${step?.id ?? '?'}".` }
+  const reason = parseNoChange(label)
+  if (!reason) return { refused: `Refused: say why nothing needs to change, in one sentence: ${noChangeCmd()}` }
+  if (!step.allowNoChange) return { reason }
+  const r = await exec(deps, c.on, AHEAD_SCRIPT, [run.worktree, run.branch, startBase(c.t, c.task, c.p).base ?? '', reportedBranch(read.note) ?? ''])
+  const ahead = r.code === 0 && /^\d+$/.test(r.out) ? Number(r.out) : undefined
+  return { reason, ...(ahead !== undefined ? { ahead } : {}) }
 }
 
 // The task's step, state, stop and run are still those a copy read before its awaits.

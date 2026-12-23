@@ -14,7 +14,7 @@ export type Who = 'worker' | 'reviewer' | 'user' | 'coordinator' | 'engine'
 // agent: the program and model behind a worker or reviewer; text: Markdown.
 export interface HistoryEntry { at: number, who: Who, agent?: string, started?: Omit<AgentStart, 'at'>[], label: string, text: string, routine?: true }
 // The labels of the agents' reports and verdicts (the sheet's Comments).
-export const REPORTS = new Set(['Done', 'Fixed', 'Sent back', 'Passed'])
+export const REPORTS = new Set(['Done', 'Nothing to change', 'Fixed', 'Sent back', 'Passed'])
 
 type LogEntry = { at: number, by: string, text: string }
 // A worker's report as it arrived, on its step (Task.workReports).
@@ -28,7 +28,7 @@ const ENGINE_KEPT = /^(?:fix-base|catch-up|rerun-ci|ci-to-agent|fix [\w-]+): |: 
 // A line that logs a start: the user's or coordinator's, the autopilot's, the engine's restart or review.
 const STARTED = /\bstart|reviewed by /i
 const START_WINDOW_MS = 120_000
-const DONE = /^([\w-]+): done$/
+const DONE = /^([\w-]+): (?:done$|nothing to change: (.+))/s
 const VERDICT = /^([\w-]+): verdict, (\d+) finding/
 
 function whoOf(by: string): { who: Who, agent?: string } {
@@ -92,7 +92,8 @@ export function taskHistory(log: LogEntry[], plan: Planned[], s?: State, all = f
     if (done) {
       const report = reportAt.get(i)?.trim()
       const disputed = sentBack?.disputed?.length ? `Contested: ${sentBack.disputed.join(', ')}` : ''
-      out.push({ ...base, label: sentBack ? 'Fixed' : 'Done', text: [report || (sentBack ? 'Fixed what the review sent back.' : 'Reported done.'), disputed].filter(Boolean).join('\n\n') })
+      if (done[2]) out.push({ ...base, label: 'Nothing to change', text: [done[2], report, disputed].filter(Boolean).join('\n\n') })
+      else out.push({ ...base, label: sentBack ? 'Fixed' : 'Done', text: [report || (sentBack ? 'Fixed what the review sent back.' : 'Reported done.'), disputed].filter(Boolean).join('\n\n') })
       sentBack = undefined
       return
     }

@@ -762,7 +762,7 @@ export function coordinatorWake(plan: PlannedStep[], state: StepState, now: numb
 
 const stepLine = (s: PlannedStep) => `- ${s.id} (${s.column ?? s.id}): ${[
   `holder ${s.holder ?? 'none'}`, s.ends && `ends ${s.ends}`, s.userLabel && `button "${s.userLabel}"`, s.evidence?.length && `needs ${s.evidence.join(', ')}`,
-  s.action && `action ${s.action.kind} ${s.action.target ?? s.action.base ?? ''}`.trim(), s.guarded && 'guarded: only the user merges',
+  s.action && `action ${s.action.kind} ${s.action.target ?? s.action.base ?? ''}`.trim(), s.guarded && 'guarded: only the user merges', s.allowNoChange && 'may end with nothing to change',
   s.sendBack && `sends back to ${s.sendBack} (${s.rounds ?? 2} rounds)`, s.recheck && `recheck ${s.recheck}`, s.timeout && `timeout ${s.timeout}`,
 ].filter(Boolean).join(', ')}`
 
@@ -849,6 +849,7 @@ export function roleFiles(p: Project, t: Template | null, examples: Template[], 
     'wherdr imposes no workflow: it knows ordered steps, who holds each (worker, reviewer, coordinator, none), how it ends (report, verdict, user, action), the proofs it needs (evidence) and the user\'s guards. What an agent must do is plain text in `instructions`.',
     `The project's working branch (set by the user in ${projectPlace(p.key, 'general', true)}) is where tasks start; a \`github.pr\`, \`git.land\` or \`git.verify-merged\` step without its own branch uses it, and \`{base}\` in any instructions becomes its name. Prefer these to a branch written in the workflow.`,
     'When the user says "after each task, create the PR with my Bitbucket tool, then wait until I say it is merged", write a worker step with that instruction and `evidence: ["link"]`, then a step `{ holder: "none", ends: "user", action: { kind: "git.verify-merged", target } }` (its badge and button say the user merges on their Git host, then presses "I merged it"). To have wherdr merge it on Bitbucket Cloud instead, the step is `{ holder: "none", ends: "action", action: { kind: "bitbucket.merge" } }` (a merge commit, once the builds of the PR are green; a protected base waits for the user; the machine needs BITBUCKET_TOKEN, or BITBUCKET_USERNAME and BITBUCKET_APP_PASSWORD). "Watch the deploy": when the pipeline can be polled, use the engine\'s `pipeline.watch` action (GitHub, or `source: "command"` for any CI with a CLI); it costs no model turn. Keep a step you hold (`holder: "coordinator", ends: "report", recheck: "5m"`) only for what needs judgment.',
+    'Tasks that sometimes find nothing to do (issues picked up by an automation, already fixed ones): `"allowNoChange": true` on the task type, or on one worker step, lets the worker end the task with "nothing to change" and its reason. Every later step is then skipped except reviews, so the task goes to Done without a PR or a merge; refused when its branch has commits.',
     'Read the project\'s workflow (`template show`), write the new one and run `template edit`: wherdr shows the user its diff as a card at the end of your reply, to accept or refuse there; `template show` tells you which. That card is enough: never open the Workflow tab (`ui open`) after a `template edit`, only when the user asks to see the current workflow. Examples to copy from:', '',
     ...examples.map(e => `\`\`\`json\n${JSON.stringify(e)}\n\`\`\``), '',
     '## A problem the user reports', '',

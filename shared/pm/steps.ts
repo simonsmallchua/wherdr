@@ -6,6 +6,7 @@
 import { WATCH, actionField, type Evidence, type Holder, type Step, type StepAction, type Template, type TaskInput } from './workflow'
 import { mayMerge } from './guards'
 import { taskGuards, type Unapproved } from './actions'
+import { noChangeRefusal, noChangeText, skippedByNoChange, type NoChange, type NoChangeClaim } from './noChange'
 import { needsShots, POINTED_SHOTS, shotsMissing, shotsText, shotMode, type Shot } from './shots'
 import { advise, blocking, weight, reviewText, sendBackText, type Advice, type Choice, type Finding, type Round } from './verdict'
 
@@ -61,6 +62,7 @@ export interface StepState {
   swapped?: Record<string, true> // verdict steps after which the agent was changed
   done?: boolean
   abandoned?: true
+  noChange?: NoChange // its worker found nothing to change: only reviews still run, then it is done (noChange.ts)
   markedDone?: true // done where it stood (Mark done): closed, not merged; what waits on it starts, nothing counts it as merged
   approved?: Approval // the user accepted: it stays, the merge queue merges it once the PR is clean
   catchUp?: CatchUp // the PR conflicts with or is behind its base: being updated, one at a time
@@ -92,14 +94,15 @@ export const waitsToMerge = (step: Pick<Step, 'ends' | 'action'> | undefined) =>
 
 // Mark done while the task's PR is open: refused, the PR closed or merged first.
 export const CLOSE_PR_OPEN = 'Its PR is open: close or merge it on GitHub first, then mark the task done'
-// Done with what it was for landed: neither abandoned nor marked done where it stood
+// Done with what it was for landed: neither abandoned, marked done where it stood nor ended with nothing to change
 // (merged automations, plan ticks, the brief's merged list count only these).
-export const landed = (s: Pick<StepState, 'done' | 'abandoned' | 'markedDone'> | undefined) => !!s?.done && !s.abandoned && !s.markedDone
+export const landed = (s: Pick<StepState, 'done' | 'abandoned' | 'markedDone' | 'noChange'> | undefined) => !!s?.done && !s.abandoned && !s.markedDone && !s.noChange
 
 export type StepEvent =
   | { kind: 'start' }
   // disputes: ids of the findings the worker contests after a send-back.
-  | { kind: 'report', from: Holder, evidence?: Partial<Record<Evidence, string>>, disputes?: string[] }
+  // noChange: it found nothing to change (noChange.ts): no proof is asked.
+  | { kind: 'report', from: Holder, evidence?: Partial<Record<Evidence, string>>, disputes?: string[], noChange?: NoChangeClaim }
   // The reviewer's findings (parseFindings); diffLines: the task's diff size, measured by the server.
   // head: the commit the reviewer read, recorded as that step's commit.
   | { kind: 'verdict', from: Holder, findings: Finding[], diffLines?: number, head?: string }
@@ -242,7 +245,8 @@ export function planSteps(t: Template, input: TaskInput, base?: string): Planned
     const parts = [t.instructions, tt.instructions, input.instructions, s.instructions, own?.instructions].map(x => x?.trim()).filter(Boolean)
     if (s.evidence?.length) parts.push(`Before you say you are done, give ${s.evidence.map(proofOf(s)).join(', ')}.`)
     if (s.evidence?.includes('screenshots')) parts.push(SHOT_HOW)
-    return { ...s, ...(own?.timeout ? { timeout: own.timeout } : {}), ...guarded, text: fillBase(parts.join('\n\n'), base).replaceAll('{start}', tt.start || base || 'the base branch') }
+    const noChange = s.holder === 'worker' && s.ends === 'report' && (s.allowNoChange ?? tt.allowNoChange) ? { allowNoChange: true } : {}
+    return { ...s, ...(own?.timeout ? { timeout: own.timeout } : {}), ...guarded, ...noChange, text: fillBase(parts.join('\n\n'), base).replaceAll('{start}', tt.start || base || 'the base branch') }
   })
 }
 
@@ -261,12 +265,13 @@ function act(s: StepState, step: PlannedStep, effects: Effect[], now: number): S
   return { ...s, acting: true, yourTurn: undefined, ...watch, tries: { ...s.tries, [step.id]: attempt } }
 }
 
-// Enters step i: a step with no end is passed through (the last one is done).
+// Enters step i: a step with no end is passed through (the last one is done),
+// and, after a report of nothing to change, every step but a review.
 function enter(plan: PlannedStep[], prev: StepState, i: number, now: number, effects: Effect[]): StepState {
   const step = plan[i]
   const s: StepState = { ...prev, at: Math.min(i, plan.length - 1), started: true, since: now, deadline: undefined, paused: undefined, recheckAt: undefined, rechecks: undefined, news: undefined, waitUser: undefined, acting: undefined, watch: undefined, mergeWait: undefined, mergeBy: undefined, yourTurn: undefined, agent: undefined, fix: undefined, rereview: undefined, catchUp: undefined, caughtUp: undefined }
   if (!step) return effects.push({ kind: 'done' }), { ...s, done: true }
-  if (!step.ends) return i === plan.length - 1 ? (effects.push({ kind: 'done' }), { ...s, done: true }) : enter(plan, s, i + 1, now, effects)
+  if (!step.ends || (s.noChange && skippedByNoChange(step))) return i === plan.length - 1 ? (effects.push({ kind: 'done' }), { ...s, done: true }) : enter(plan, s, i + 1, now, effects)
   if (step.timeout) s.deadline = now + durationMs(step.timeout)
   if (step.recheck) s.recheckAt = now + durationMs(step.recheck)
   const text = step.ends === 'verdict' ? reviewText(step.text, s.reviews?.[step.id]?.at(-1)) : step.text
@@ -300,7 +305,7 @@ export function actAgain(plan: PlannedStep[], s: StepState, now: number): StepSt
 // Back to the verdict step's sendBack step, with one message: what to fix.
 function sendBack(plan: PlannedStep[], state: StepState, step: PlannedStep, findings: Finding[], now: number, effects: Effect[], minor: Finding[] = []): StepState {
   const back = plan.findIndex(p => p.id === step.sendBack)
-  const s = enter(plan, { ...state, backFrom: step.id }, back, now, [])
+  const s = enter(plan, { ...state, backFrom: step.id, noChange: undefined }, back, now, [])
   effects.push({ kind: 'instruct', step: plan[back]!.id, holder: plan[back]!.holder!, text: sendBackText(step.id, findings, minor) })
   return s
 }
@@ -330,17 +335,19 @@ export function onEvent(plan: PlannedStep[], state: StepState, ev: StepEvent, no
     case 'report': {
       if (step.ends !== 'report') return refuse(`Step "${step.id}" does not end with a report`)
       if (!fromHolder(ev.from)) return refuse(`Step "${step.id}" is held by the ${step.holder}`)
+      const refused = ev.noChange && noChangeRefusal(step, ev.noChange)
+      if (refused) return refuse(refused)
       const given = { ...state.proofs[step.id], ...ev.evidence }
       const proofs = { ...state.proofs, [step.id]: given }
       // The final commit: a shot of the result taken before it is marked as from an earlier commit.
       if (given.commit && needsShots(step)) state = { ...state, shotsHead: { ...state.shotsHead, [step.id]: given.commit } }
       // Screenshots are not given with the report: they are the images uploaded for this step.
       const shots = shotsMissing(step, state.shots?.[step.id])
-      const missing = (step.evidence ?? []).filter(e => (e === 'screenshots' ? shots.length : !given[e]?.trim()))
+      const missing = ev.noChange ? [] : (step.evidence ?? []).filter(e => (e === 'screenshots' ? shots.length : !given[e]?.trim()))
       // The set does not shrink silently: fewer shots of the result than the last round, only with a reason.
       const shown = state.shots?.[step.id]?.filter(s => s.phase === 'after').length ?? 0, last = state.shotsShown?.[step.id] ?? 0
       const fewer = needsShots(step) && shown < last ? FEWER_RE.exec(given.report ?? '')?.[1]?.trim() : undefined
-      const shrunk = needsShots(step) && shown < last && !fewer
+      const shrunk = !ev.noChange && needsShots(step) && shown < last && !fewer
       if (missing.length || shrunk) {
         const ask = [
           ...(missing.length ? [`Not done yet: step "${step.id}" needs ${missing.map(e => (e === 'screenshots' ? shotsText(shots) : PROOF[e])).join(', ')}.`] : []),
@@ -349,12 +356,14 @@ export function onEvent(plan: PlannedStep[], state: StepState, ev: StepEvent, no
         return { state: { ...state, proofs }, effects: [{ kind: 'instruct', step: step.id, holder: step.holder!, text: ask }], refused: ask }
       }
       if (fewer) effects.push({ kind: 'log', text: `${step.id}: ${shown} screenshots of the result instead of ${last}, because: ${fewer}` })
-      if (needsShots(step)) state = { ...state, shotsShown: { ...state.shotsShown, [step.id]: shown } }
+      if (needsShots(step) && !ev.noChange) state = { ...state, shotsShown: { ...state.shotsShown, [step.id]: shown } }
       let reviews = state.reviews
       const from = state.backFrom, list = from ? reviews?.[from] : undefined
       if (from && list?.length && ev.disputes?.length)
         reviews = { ...reviews, [from]: [...list.slice(0, -1), { ...list.at(-1)!, disputed: ev.disputes }] }
-      return { state: enter(plan, { ...state, proofs, reviews, backFrom: undefined }, state.at + 1, now, effects), effects }
+      const noChange = ev.noChange && { reason: ev.noChange.reason, at: now }
+      if (noChange) effects.push({ kind: 'log', text: `${step.id}: ${noChangeText(noChange)}` })
+      return { state: enter(plan, { ...state, proofs, reviews, backFrom: undefined, noChange }, state.at + 1, now, effects), effects }
     }
     case 'verdict': {
       if (step.ends !== 'verdict') return refuse(`Step "${step.id}" does not end with a verdict`)

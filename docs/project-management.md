@@ -525,6 +525,40 @@ In a workspace's member project, a task type may also set `context` (`"all"` or
 a list of member keys): the task's agents get read-only snapshots of those other
 members ([Context folders](workspaces.md#context-folders)).
 
+<a id="nothing-to-change"></a>**Nothing to change.** A worker sometimes finds
+that its task is already done or no longer needed, for example an issue an
+automation picked up. Set `"allowNoChange": true` on a task type, or on one
+worker step that ends with a report (a step's own `true` or `false` wins over
+its type's), and the worker may end the task there with its reason instead of
+*done*:
+`hc label "$HC_TERMINAL_ID" "wherdr.report=no-change: <one sentence: why nothing needs to change>"`
+(its instructions say how, only when it is allowed). It is off by default.
+
+```json
+"issue": { "allowNoChange": true, "steps": [
+  { "id": "todo", "column": "To do" },
+  { "id": "work", "column": "Working", "holder": "worker", "ends": "report" },
+  { "id": "review", "column": "Review", "holder": "reviewer", "ends": "verdict", "sendBack": "work" },
+  { "id": "pr", "column": "Review", "ends": "action", "action": { "kind": "github.pr" } },
+  { "id": "merge", "column": "Review", "ends": "user", "action": { "kind": "github.merge" } },
+  { "id": "done", "column": "Done" } ] }
+```
+
+- **What follows is skipped**, except reviews: every action (a PR, a merge, a
+  landing, a pipeline watch), every step of yours and every later worker or
+  coordinator step. The task never reaches Tasks to review for them.
+- **A reviewer still checks the claim**: it is told the reason and that there is
+  no diff. A send-back returns the task to the worker, which then ends its step
+  as usual, or says again that nothing needs to change.
+- **The proofs its step asks for** (a link, screenshots) are not needed.
+- **The task goes to Done.** Its card and its log say *nothing to change: <the
+  reason>*, and the log names the steps skipped. It does not count as merged:
+  a feature shows it as *Closed*, and its plan lines are not ticked. Tasks that
+  wait for it start.
+- **Refused**, and the worker told why, when the step does not allow it, when it
+  gives no reason, when tracked files have uncommitted changes, or when its
+  branch has commits ahead of its base (or cannot be compared with it).
+
 <a id="promotion-branches"></a>**Promotion branches.** A task type may set
 `start` to a branch (`"start": "develop"`): its tasks start from that branch's
 tip on origin (the local branch when there is no origin) instead of the working
@@ -1254,7 +1288,7 @@ with no title, question or log line:
 | `needs-you` | the task waits for you | `stopped`, `question`, `permission`, `auth` (its agent waits), `review` (a step ends with you), `timeout`, `rounds`, `action`, `waiting` |
 | `failed` | it waits because an action failed, or for no reason it knows (also sent as a `needs-you`) | `action`, `waiting` |
 | `resumed` | it goes on after a wait | none |
-| `done` | it ended | `end`: `landed` (what it was for), `marked` (done where it stood), `abandoned` |
+| `done` | it ended | `end`: `landed` (what it was for), `marked` (done where it stood), `no-change` (its worker found [nothing to change](#nothing-to-change)), `abandoned` |
 
 Waits are classified by the code of the automations' events (*needs-you*,
 *failed*), with one difference: a stop is a `needs-you` here, where automations

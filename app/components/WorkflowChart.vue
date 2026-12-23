@@ -32,7 +32,7 @@ const plan = computed(() => {
   return [...marks.value].map(([id, m]) => by.get(id) ?? ({ id, holder: m.holder, ...(m.ends ? { ends: m.ends } : {}), ...m.step, text: '' } as PlannedStep))
 })
 const DIFF: Partial<Record<ChangeKind, string>> = { added: 'Added', removed: 'Removed', changed: 'Changed', moved: 'Moved' }
-const FIELD: Record<string, string> = { holder: 'Holder', ends: 'Ends', action: 'Action', rounds: 'Rounds', timeout: 'Timeout', agent: 'Agent', model: 'Model', reviewAgent: 'Agent', reviewModel: 'Model', reviewFallbackAgent: 'Fallback agent', reviewFallbackModel: 'Fallback model', sendBack: 'Sends back to', evidence: 'Proofs' }
+const FIELD: Record<string, string> = { holder: 'Holder', ends: 'Ends', action: 'Action', rounds: 'Rounds', timeout: 'Timeout', agent: 'Agent', model: 'Model', reviewAgent: 'Agent', reviewModel: 'Model', reviewFallbackAgent: 'Fallback agent', reviewFallbackModel: 'Fallback model', sendBack: 'Sends back to', evidence: 'Proofs', allowNoChange: 'May end with nothing to change' }
 const fieldName = (field: string) => { const prog = modelsProgram(field); return prog ? tl(ifRuns(prog)) : tl(FIELD[field] ?? field) }
 // An unset per-program model is the workflow's own model.
 const fieldText = (f: FieldChange) => {

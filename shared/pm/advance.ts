@@ -11,6 +11,7 @@ import { earlierCommit, needsShots } from './shots'
 import { recovering } from './incident'
 import type { PlannedStep, StepEvent, StepState } from './steps'
 import { blockedOnLine } from './park'
+import { noChangeLine, noChangeReview, type NoChangeClaim } from './noChange'
 import { needsHumanLine } from './needsHuman'
 import { repliedAnswered } from './elsewhere'
 
@@ -39,10 +40,12 @@ export function roundNote(note: string, before: string): { whole: string, fresh:
 }
 
 // How a worker ends its step: the last section of its instructions file.
-export const doneSection = (note: string) => [
+// noChange: its step may end with nothing to change.
+export const doneSection = (note: string, noChange = false) => [
   '## When you are done', '',
   `Commit your work, write your closing note to ${note} (a link the step asks for goes on its first line; if the file already holds a report, keep it and add yours at its end, under its own heading), then run:`, '',
   `    ${DONE_CMD}`, '',
+  ...(noChange ? [noChangeLine(), ''] : []),
   `If you need the user's answer to go on, ask in your last message, then run \`${ASK_CMD}\`.`, '',
   blockedOnLine(), '',
   needsHumanLine(), '',
@@ -105,12 +108,13 @@ export const disputesOf = (note: string) =>
 
 // A run's "done" → the engine's event for the current step; what to fix, told
 // to the agent (a verdict that does not parse); or nothing (not its step).
-export function signalEvent(step: PlannedStep | undefined, role: Run['role'], r: SignalRead): StepEvent | { fix: string } | undefined {
+// noChange: the worker said there is nothing to change, instead of done.
+export function signalEvent(step: PlannedStep | undefined, role: Run['role'], r: SignalRead, noChange?: NoChangeClaim): StepEvent | { fix: string } | undefined {
   if (!step || step.holder !== role) return
-  if (role === 'worker' && step.ends === 'report' && r.dirty) return { fix: `Commit your work, then run ${DONE_CMD} again` }
+  if (role === 'worker' && step.ends === 'report' && r.dirty && !noChange) return { fix: `Commit your work, then run ${DONE_CMD} again` }
   if (role === 'worker' && step.ends === 'report') {
     const disputes = disputesOf(r.note)
-    return { kind: 'report', from: 'worker', evidence: proofsOf(r), ...(disputes.length ? { disputes } : {}) }
+    return { kind: 'report', from: 'worker', evidence: proofsOf(r), ...(disputes.length ? { disputes } : {}), ...(noChange ? { noChange: { ...noChange, ...(r.dirty ? { dirty: true as const } : {}) } } : {}) }
   }
   if (role !== 'reviewer' || step.ends !== 'verdict') return
   const findings = parseFindings(r.verdict || '(empty)')
@@ -136,10 +140,10 @@ export function shotsForReview(plan: PlannedStep[], s: StepState) {
 export function dueText(plan: PlannedStep[], s: StepState | undefined): { holder: 'worker' | 'reviewer', text: string } | undefined {
   const step = s?.started && !s.done ? plan[s.at] : undefined
   if (!step || s!.told === s!.since || (step.holder !== 'worker' && step.holder !== 'reviewer') || s!.yourTurn) return
-  if (step.holder === 'reviewer') return { holder: 'reviewer', text: [s!.rereview ? rereviewText(s!.rereview) : reviewText(step.text, s!.reviews?.[step.id]?.at(-1)), shotsForReview(plan, s!)].filter(Boolean).join('\n\n') }
+  if (step.holder === 'reviewer') return { holder: 'reviewer', text: [s!.noChange && noChangeReview(s!.noChange), s!.rereview ? rereviewText(s!.rereview) : reviewText(step.text, s!.reviews?.[step.id]?.at(-1)), s!.noChange ? '' : shotsForReview(plan, s!)].filter(Boolean).join('\n\n') }
   const back = s!.backFrom ? s!.reviews?.[s!.backFrom]?.at(-1) : undefined
   const text = s!.fix ?? (back ? sendBackText(s!.backFrom!, back.findings) : step.text)
-  return { holder: 'worker', text: `${text}\n\nWhen done: ${DONE_CMD}` }
+  return { holder: 'worker', text: [text, `When done: ${DONE_CMD}`, ...(step.allowNoChange ? [noChangeLine()] : [])].join('\n\n') }
 }
 
 // An engine action the advance pass runs at once. A merge the engine may do

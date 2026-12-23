@@ -6,7 +6,7 @@ import { WATCH, actionField, type End, type Holder, type Step, type StepAction }
 import { shotMode } from './shots'
 import { DEFAULT_ROUNDS, stepLabels } from './steps'
 
-export type Tl = (en: string, fr: string) => string
+export type Tl = (en: string, fr?: string) => string
 const english: Tl = en => en
 
 export { actionField }
@@ -102,7 +102,8 @@ export function describeStep(s: Step & { guarded?: boolean }, tl: Tl = english, 
   switch (s.ends) {
     case 'report': {
       const does = s.holder === 'worker' ? tl('does the task', 'fait la tâche') : tl('follows its instructions', 'suit sa consigne')
-      return tl(`${who(s.holder, tl)} ${does} and says when it is done`, `${who(s.holder, tl)} ${does} et dit quand c’est fini`) + proofs(s, tl) + '.' + after(s, tl)
+      return tl(`${who(s.holder, tl)} ${does} and says when it is done`, `${who(s.holder, tl)} ${does} et dit quand c’est fini`) + proofs(s, tl) + '.'
+        + (s.allowNoChange ? tl(' If nothing needs to change, it says why and the task ends: only reviews still run.') : '') + after(s, tl)
     }
     case 'verdict': {
       const n = s.rounds ?? DEFAULT_ROUNDS

@@ -5,9 +5,9 @@ import type { Card, Phase } from './board'
 import type { StepState } from './steps'
 
 // What a feature's card reads of its sub-tasks: a whole card or the board's summary card.
-type Sub = Pick<Card, 'id' | 'shown' | 'color' | 'step' | 'phase' | 'yourTurn' | 'stopped' | 'feature' | 'after' | 'mergeAfter' | 'kind' | 'closed'> & { asks?: unknown, state?: Partial<Pick<StepState, 'abandoned' | 'markedDone'>> }
+type Sub = Pick<Card, 'id' | 'shown' | 'color' | 'step' | 'phase' | 'yourTurn' | 'stopped' | 'feature' | 'after' | 'mergeAfter' | 'kind' | 'closed'> & { asks?: unknown, state?: Partial<Pick<StepState, 'abandoned' | 'markedDone' | 'noChange'>> }
 
-// closed: marked done where it stood (Mark done): finished, not merged.
+// closed: marked done where it stood (Mark done), or ended with nothing to change: finished, not merged.
 export type ChipState = 'todo' | 'working' | 'waiting' | 'done' | 'closed' | 'abandoned'
 export interface FeatureChip { id: string, shown: string, color?: string, step?: string, state: ChipState }
 export interface FeatureView {
@@ -16,7 +16,7 @@ export interface FeatureView {
   waits: { shown: string, on: string[] }[] // an open sub-task and the tasks it still waits for (after, mergeAfter)
 }
 
-export const chipState = (c: Sub): ChipState => (c.state?.abandoned ? 'abandoned' : c.state?.markedDone ? 'closed' : c.phase === 'done' ? 'done'
+export const chipState = (c: Sub): ChipState => (c.state?.abandoned ? 'abandoned' : c.state?.markedDone || (c.phase === 'done' && c.state?.noChange) ? 'closed' : c.phase === 'done' ? 'done'
   : c.yourTurn || c.stopped || c.asks ? 'waiting' : c.phase === 'working' ? 'working' : 'todo')
 const open = (s: ChipState) => s !== 'done' && s !== 'closed' && s !== 'abandoned'
 

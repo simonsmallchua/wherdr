@@ -63,6 +63,7 @@ export interface Step {
   recheck?: string // duration, for a coordinator step
   timeout?: string // duration, then the task goes to Your turn
   sendBack?: string // ends: verdict, an earlier step
+  allowNoChange?: boolean // a worker's report step: it may end the task with nothing to change (noChange.ts); left out, its task type's
   rounds?: number // ends: verdict, send-backs before the after-N rule
   action?: StepAction
 }
@@ -139,6 +140,7 @@ export interface TaskType {
   prefs?: Prefs
   childType?: string // the type of the tasks this one proposes (a split)
   context?: ContextSpec // read-only context folders for its tasks (context.ts); a task's own setting wins
+  allowNoChange?: boolean // its worker steps may end the task with nothing to change (noChange.ts); a step's own setting wins
   start?: string // the branch its tasks start from (origin's tip at their first start) instead of the working branch: a promotion
   steps: (Step | string)[] // a string reuses a shared step by its id
 }
@@ -265,7 +267,7 @@ export function checkPrefs(p: unknown, path: string, errs: WorkflowError[], name
 }
 const AGENT_PREFS = ['agent', 'reviewAgent', 'reviewFallbackAgent']
 
-const STEP_KEYS = ['id', 'column', 'holder', 'instructions', 'ends', 'userLabel', 'badge', 'evidence', 'screenshots', 'recheck', 'timeout', 'sendBack', 'rounds', 'action']
+const STEP_KEYS = ['id', 'column', 'holder', 'instructions', 'ends', 'userLabel', 'badge', 'evidence', 'screenshots', 'recheck', 'timeout', 'sendBack', 'rounds', 'allowNoChange', 'action']
 
 function checkStep(s: unknown, path: string, earlier: string[], errs: WorkflowError[]) {
   const err = (field: string, message: string) => errs.push({ path: field ? `${path}.${field}` : path, message })
@@ -291,6 +293,10 @@ function checkStep(s: unknown, path: string, earlier: string[], errs: WorkflowEr
     if (s.rounds !== undefined && !(Number.isInteger(s.rounds) && (s.rounds as number) > 0)) err('rounds', 'must be a whole number above 0')
   }
   else for (const k of ['sendBack', 'rounds']) if (s[k] !== undefined) err(k, 'only for a step that ends with verdict')
+  if (s.allowNoChange !== undefined) {
+    if (typeof s.allowNoChange !== 'boolean') err('allowNoChange', 'must be true or false')
+    else if (s.holder !== 'worker' || s.ends !== 'report') err('allowNoChange', 'only for a worker step that ends with report')
+  }
   if (s.ends === 'action' && s.action === undefined) err('action', 'is required for a step that ends with action')
   if (s.action === undefined) return
   if (!isObj(s.action) || !ACTIONS.includes(s.action.kind as ActionKind)) return err('action.kind', `must be one of ${ACTIONS.join(', ')}`)
@@ -362,7 +368,8 @@ export function validateTemplate(t: unknown, named?: readonly NamedAgent[]): Wor
   for (const [name, tt] of Object.entries(t.taskTypes)) {
     const path = `taskTypes.${name}`
     if (!isObj(tt)) { errs.push({ path, message: 'must be an object' }); continue }
-    checkKeys(tt, ['instructions', 'weight', 'guards', 'prefs', 'childType', 'context', 'start', 'steps'], path, errs)
+    checkKeys(tt, ['instructions', 'weight', 'guards', 'prefs', 'childType', 'context', 'start', 'allowNoChange', 'steps'], path, errs)
+    if (tt.allowNoChange !== undefined && typeof tt.allowNoChange !== 'boolean') errs.push({ path: `${path}.allowNoChange`, message: 'must be true or false' })
     if (tt.start !== undefined && !(typeof tt.start === 'string' && isGitBranch(tt.start))) errs.push({ path: `${path}.start`, message: 'must be a branch name, such as develop' })
     if (tt.context !== undefined) { const c = readContext(tt.context); if (!c || isContextError(c)) errs.push({ path: `${path}.context`, message: c ? c.error : 'must be "all" or a list of member project keys' }) }
     if (tt.weight !== undefined && !isWeight(tt.weight)) errs.push({ path: `${path}.weight`, message: `must be one of ${WEIGHTS.join(', ')}` })

@@ -15,8 +15,8 @@ export const MAX_MARKS = 200
 // for), review (a step that ends with the user), timeout, rounds, action (a failed engine action: the user's turn),
 // waiting (waiting with no kind).
 export type WaitCause = 'stopped' | 'question' | 'permission' | 'auth' | 'review' | 'timeout' | 'rounds' | 'action' | 'waiting'
-// landed: done with what it was for (steps.ts landed); marked: marked done where it stood; abandoned.
-export type EndOutcome = 'landed' | 'marked' | 'abandoned'
+// landed: done with what it was for (steps.ts landed); marked: marked done where it stood; no-change: its worker found nothing to change; abandoned.
+export type EndOutcome = 'landed' | 'marked' | 'no-change' | 'abandoned'
 
 export const waitsForUser = (t: Task) => !!t.step?.yourTurn || t.state === 'waiting' || !!t.stopped
 
@@ -35,7 +35,7 @@ export function withMark(t: Task, marks: Mark[] | undefined, now: number): Task 
   const cause = s.done ? undefined : waitCause(t)
   const m: Mark = {
     at: now, step: s.at,
-    ...(s.done ? { done: true as const, end: s.abandoned ? 'abandoned' as const : s.markedDone ? 'marked' as const : 'landed' as const } : cause ? { you: true as const, cause } : {}),
+    ...(s.done ? { done: true as const, end: s.abandoned ? 'abandoned' as const : s.markedDone ? 'marked' as const : s.noChange ? 'no-change' as const : 'landed' as const } : cause ? { you: true as const, cause } : {}),
   }
   const last = list.at(-1)
   // A new cause is a new mark: the wait it ends and the one it begins are two. (A wait marked before causes

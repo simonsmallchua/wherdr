@@ -17,6 +17,7 @@ import { MERGE_REFUSED, ordinal } from './mergeQueue'
 import { agentCatchingUp, refusalSaid, turnText, type Told } from './refusal'
 import { AGENT_ENDED, retriesAction, waitsShort, wasReleased } from './release'
 import { recovering } from './incident'
+import { noChangeText } from './noChange'
 import { needsHumanOpen, needsHumanTurn, type NeedsHuman } from './needsHuman'
 import { showIds } from './projectKey'
 import { repliedOpen } from './elsewhere'
@@ -384,12 +385,14 @@ const ofPr = (pr: string): CardStatus => (pr === 'merged'
 
 // Where a task's PR and merge stand, in one short line: from its step state
 // and what the engine last read of its PR. None before a PR, or once stopped.
-// A done task merged by a step: 'merged', at the time it was done.
+// A done task merged by a step: 'merged', at the time it was done. One whose
+// worker found nothing to change: that, with the reason.
 export function cardStatus(c: Pick<Card, 'plan' | 'state' | 'stopped' | 'prNow' | 'held' | 'queue' | 'queueOut' | 'sameFiles'> & { log?: Card['log'] }): CardStatus | undefined {
   const s = c.state
   if (c.held) return { text: c.held, tone: 'wait' }
   if (c.sameFiles) return { text: sameFilesText(c.sameFiles), tone: 'wait' }
   if (!s?.started || c.stopped) return
+  if (s.noChange) return { text: noChangeText(s.noChange), tone: s.done ? 'ok' : 'wait' }
   if (s.done) {
     return mergedByStep(c.plan, s) ? { text: 'merged', tone: 'ok', ...(s.since ? { at: s.since } : {}) } : undefined
   }
