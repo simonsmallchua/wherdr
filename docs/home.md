@@ -156,7 +156,7 @@ like any coordinator.
 **Show active**, a switch on the *COORDINATORS* line (off by default, kept on each device), keeps only
 the coordinators with recent activity, and the count reads *5 of 12*: one with a task of its project
 working or waiting for you, and a running coordinator that is working, waiting for you (a proposal
-to answer too), or had a message (an answer you typed to its on-screen question too) or a task change in the last 24 h. A stopped or not started one with
+to answer too), or had a message (your answer to its on-screen question too) or a task change in the last 24 h. A stopped or not started one with
 no such task is not active: stopping a coordinator takes it off the list at once. An open but idle
 conversation is not enough either. A workspace stays while one of its members is
 active, and lists only those. *No active coordinators* shows when none is.

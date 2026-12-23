@@ -172,8 +172,8 @@ export async function userMessageTo(store: PmStore, terminal: string | undefined
   if (c && (c.project === MAIN || await store.enabled())) await noteTurn(store, c.project, 'user', text, false, open)
 }
 
-// The user's answer typed into a question on a coordinator's screen: only the time of their last
-// message. The turn under way keeps its kind: an answer gives a wake's turn no user-only right.
+// The user's answer to a question on a coordinator's screen (typed, or an option of its card): only
+// the time of their last message. The turn under way keeps its kind: an answer gives a wake's turn no user-only right.
 export async function userAnswered(store: PmStore, terminal: string | undefined) {
   const c = terminal && (await store.coordinators()).find(x => x.terminal === terminal)
   if (c) await store.updateCoordinator(c.project, x => x && { ...x, userAt: Date.now() })
