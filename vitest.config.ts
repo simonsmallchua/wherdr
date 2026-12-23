@@ -24,6 +24,13 @@ export default defineConfig({
         },
       },
       await defineVitestProject({
+        // Vitest externalizes the names in `builtinModules`; Node 22 leaves node:sqlite out of
+        // that list, so a component test that reads transcripts would not load there.
+        plugins: [{
+          name: 'external-node-sqlite',
+          enforce: 'pre',
+          resolveId: (id: string) => id === 'node:sqlite' ? { id, external: true } : undefined,
+        }],
         test: {
           name: 'components',
           include: ['tests/components/**/*.test.ts'],

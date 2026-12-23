@@ -51,14 +51,15 @@ describe('conversation rendering', () => {
     const url = 'https://github.com/acme/shop/pull/12'
     items = parseLines([
       { customType: 'pr-monitor', content: `[PR Monitor] [acme/shop#12](${url}) — "Save orders — faster" — MERGED\n- CI: passing (3/3)\n- Monitor stopped: PR merged` },
-      { customType: 'irc:incoming', content: '<irc>\nIncoming IRC message from agent `Main`:\n\nPlease rebase.\n</irc>' },
+      { customType: 'irc:incoming', content: '<irc>\nIncoming IRC message from agent `Main` (progress; its reply follows later):\n\nPlease rebase.\nThen run the tests.\n</irc>' },
       { customType: 'advisor', content: '', details: { notes: [{ severity: 'concern', note: 'First finding.' }, { note: 'Second finding.' }] } },
       // DOMPurify on happy-dom drops the first inline node: the link is checked mid-line.
       { customType: 'launch-completion', content: `Preview of [acme/shop#12](${url}) exited.` },
+      { customType: 'async-notify', content: '<system-notice>\nBackground job bg_2 (npm run dev) is still running. Its output matched /ready/:\nready on port 3000\n</system-notice>' },
     ].map((d, i) => JSON.stringify({ type: 'custom_message', display: true, timestamp: `2026-01-01T00:00:0${i}Z`, ...d })).join('\n'), 'omp')
     const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [] } })
     try {
-      await expect.poll(() => w.findAll('.msg-notice')).toHaveLength(4)
+      await expect.poll(() => w.findAll('.msg-notice')).toHaveLength(5)
       const notice = (i: number) => w.findAll('.msg-notice')[i]!
       for (const mode of ['none', 'compact', 'full'] as const) {
         conversationToolActions.value = mode
@@ -74,8 +75,9 @@ describe('conversation rendering', () => {
         expect(notice(0).get('.msg-notice-state').text()).toBe('— MERGED')
         expect(notice(3).get('.msg-notice-first a').attributes('href')).toBe(url)
         expect(notice(0).find('.msg-notice-body').exists()).toBe(false)
-        expect(notice(1).get('.msg-notice-line').text()).toContain('Main:')
-        expect(notice(1).text()).not.toContain('Please rebase.')
+        // An agent message shows who wrote and what, not omp's header.
+        expect(notice(1).text()).toBe('Agent messageMain: Please rebase.')
+        expect(notice(4).text()).toBe('Job outputBackground job bg_2 (npm run dev) is still running. Its output matched /ready/:')
         // Advisor findings are never folded.
         expect(notice(2).text()).toContain('First finding.')
         expect(notice(2).text()).toContain('Second finding.')
@@ -92,7 +94,7 @@ describe('conversation rendering', () => {
 
       // Search reaches the text of a folded notice.
       await w.setProps({ search: true })
-      await w.get('.search-bar input').setValue('please rebase')
+      await w.get('.search-bar input').setValue('then run the tests')
       await expect.poll(() => w.get('.search-count').text()).toBe('1/1')
     } finally { w.unmount() }
   })

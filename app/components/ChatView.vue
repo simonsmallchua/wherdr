@@ -745,6 +745,7 @@ const ompRows = (b: { key: string, list: ChatItem[] }) => ompConsoleRows(b.list,
 const NOTICE: Record<string, [string, string]> = {
   'advisor': ['Advisor', 'i-lucide-lightbulb'],
   'async-result': ['Background job done', 'i-lucide-circle-check'],
+  'async-notify': ['Job output', 'i-lucide-terminal'],
   'irc:incoming': ['Agent message', 'i-lucide-message-square'],
   'launch-completion': ['Process', 'i-lucide-cpu'],
   'lsp-late-diagnostic': ['Diagnostics', 'i-lucide-triangle-alert'],
@@ -867,10 +868,12 @@ const canOpenJobOutput = (out: string) => Boolean(out) && conversationToolAction
 type NoticeBlock = Block & { k: 'notice' }
 // Search reads the page: a folded notice shows its text while searching, as a wake does.
 const noticeShown = (b: NoticeBlock) => isOpen(b.key) || searching.value
-// A folded notice's first line. `state`: what a PR monitor report ends its title
-// with (MERGED, CLOSED…), kept apart so a long title never cuts it off.
+// A folded notice's first line; for an agent message, its sender and what it says, not
+// omp's header. `state`: what a PR monitor report ends its title with (MERGED, CLOSED…),
+// kept apart so a long title never cuts it off.
 const noticeLine = weakMemo((b: NoticeBlock) => {
-  const first = b.text.split('\n', 1)[0]!.replace(/^(?:\[PR Monitor\]|#+)\s+/, '')
+  const irc = b.text.match(/^Incoming IRC message from agent `([^`\n]+)`[^\n]*:\s*\n(?:#+\s+)?([^\n]+)/)
+  const first = irc ? `${irc[1]}: ${irc[2]}` : b.text.split('\n', 1)[0]!.replace(/^(?:\[PR Monitor\]|#+)\s+/, '')
   const m = first.match(/^(\[[^\]]+\]\([^)]+\) — ".*") — ([^"]+)$/)
   return { html: md(m?.[1] ?? first, { inline: true }), state: m?.[2] ?? '' }
 })

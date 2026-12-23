@@ -479,7 +479,8 @@ shown. The setting does not change transcript collection or Terminal behavior.
 monitor reports, agent messages, processes, diagnostics), whatever Tool actions is set to:
 
 - **Compacted** (default): one line per notice: its icon, its label and its first line, with a PR
-  monitor report's link, title and state (*MERGED*). Select the line to read the rest.
+  monitor report's link, title and state (*MERGED*), and an agent message's sender and the first
+  line of what it says. Select the line to read the rest.
 - **Expanded**: shows each notice in full.
 
 Advisor findings, errors and compactions look the same with both.
