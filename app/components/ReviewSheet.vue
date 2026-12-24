@@ -30,10 +30,13 @@
 // server (POST /api/pm/review-hide), so the counts and every device follow. A
 // snooze ends at its time; a dismissal until something new happens on the task.
 // Under the filter, "N hidden: Show" brings them all back.
+// The ⋯ menu, last in the footer, has the task's other actions, as its sheet does (taskEndings):
+// Stop and Mark done, confirmed here (TaskEnd), Resume now on one paused for room, Open the task.
 import { linkLabel, mayAccept, prLink, taskRow, type Board, type Card, type ToHandle } from '#shared/pm/board'
 import { reviewLine, reviewNote, workerNote } from '#shared/pm/report'
 import { shotMode } from '#shared/pm/shots'
 import type { MenuItem } from '~/composables/useUi'
+import type { TaskEnding } from '~/utils/pmStop'
 import { projectOption, type ProjectOption } from '~/utils/projectOption'
 import { projectColorVar } from '~/utils/projectColor'
 
@@ -134,9 +137,11 @@ const notes = computed(() => (card.value && state.value ? { worker: workerNote(c
 
 const pane = computed(() => (card.value?.terminal ? herdrState.value?.panes.find(p => p.coreAddress === card.value!.terminal) : undefined))
 // Each task's own busy, error and refusal: an action still running on one never shows on the next.
-const { busy, error, pressing, refused, failed, forget, press, start, resume, decide, sendBack, restartReview, startWorker, askCoordinator, askFix } = useTaskActions(() => card.value, (id) => { acted = !failed(id) ? id : ''; taskChanged() })
+const { busy, error, pressing, refused, failed, forget, press, start, resume, decide, sendBack, restartReview, startWorker, askCoordinator, askFix, stop, markDone } = useTaskActions(() => card.value, (id) => { acted = !failed(id) ? id : ''; taskChanged() })
 const rejecting = ref(false)
-watch(() => card.value?.id, () => { rejecting.value = false; acted = '' })
+// Stop or Mark done picked in the ⋯ menu: its confirmation shown.
+const ending = ref<TaskEnding>()
+watch(() => card.value?.id, () => { rejecting.value = false; ending.value = undefined; acted = '' })
 // Done with the current one: its confirmation, then off the list, the next one shows.
 async function leave(c: Card, how: 'approved' | 'sent' | 'answered' | 'fixing') {
   if (failed(c.id)) return
@@ -153,7 +158,7 @@ async function leave(c: Card, how: 'approved' | 'sent' | 'answered' | 'fixing') 
 }
 async function approve() {
   const c = card.value
-  if (!c || !acts.value || busy.value || done.value) return
+  if (!c || !acts.value || ending.value || busy.value || done.value) return
   await press()
   await leave(c, 'approved')
 }
@@ -163,6 +168,24 @@ async function reject(note: string, shots: string[]) {
   await sendBack(note, shots)
   if (!error.value) rejecting.value = false
   await leave(c, 'sent')
+}
+// The task's other actions: none while one runs, or once it was handled elsewhere (but its sheet).
+const more = (): MenuItem[] => {
+  const c = card.value
+  if (!c) return []
+  const can = gone.value || busy.value || done.value || answering.value ? [] : taskEndings(c)
+  const ask = (how: TaskEnding) => () => { if (card.value?.id === c.id) { rejecting.value = false; ending.value = how } }
+  return [
+    ...(can.includes('done') ? [{ label: tl('Mark done'), icon: 'i-lucide-check', run: ask('done') }] : []),
+    ...(can.length && c.parked?.room ? [{ label: tl('Resume now'), icon: 'i-lucide-play', run: () => resume('continue') }] : []),
+    { label: tl('Open the task'), icon: 'i-lucide-square-arrow-out-up-right', run: answer },
+    ...(can.includes('stop') ? [{ label: tl('Stop'), icon: 'i-lucide-square', danger: true, run: ask('stop') }] : []),
+  ]
+}
+async function end(act: () => Promise<void>) {
+  if (!card.value || busy.value || done.value || gone.value) return
+  await act()
+  if (!error.value) ending.value = undefined
 }
 // Snooze or dismiss the one on screen: off the list at once, the server keeps it.
 const hiding = ref(false)
@@ -240,12 +263,12 @@ function onKey(e: KeyboardEvent) {
   // A window open over it (the screenshot viewer with its ← →, a task's file in the Files
   // view, a confirmation) has its own keys: never an approval or a next task behind it.
   const covered = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].some(d => !d.contains(sheet.value ?? null))
-  if (e.defaultPrevented || lightboxSrc.value || covered || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable="true"], [role="listbox"]')) return
+  if (e.defaultPrevented || lightboxSrc.value || covered || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable="true"], [role="listbox"], [role="menu"]')) return
   const k = e.key.toLowerCase()
   if (k === 'arrowright') go(1)
   else if (k === 'arrowleft') go(-1)
   else if (k === 'a') approve()
-  else if (k === 'r' && acts.value && !done.value) rejecting.value = true
+  else if (k === 'r' && acts.value && !ending.value && !done.value) rejecting.value = true
   else return
   e.preventDefault()
 }
@@ -305,6 +328,7 @@ function onKey(e: KeyboardEvent) {
         <TaskTodo v-else-if="kind && !asked && !gone" :card="card" :kind="kind" :pane="pane" :busy="busy" :pressing="pressing" :refused="refused" :failed="!!error || !!refused"
           @press="press" @start="start" @resume="resume" @decide="decide" @back="reject($event, [])" @review="restartReview" @worker="startWorker" @ask="askCoordinator" @fix="fix" @comments="answer()" />
         <ReviewReject v-if="acts && rejecting" :card="card" :busy="busy" @send="reject" @cancel="rejecting = false" />
+        <TaskEnd v-if="ending && !gone" :key="ending" :card="card" :how="ending" :busy="busy" :cards="data?.cards" @stop="why => end(() => stop(why))" @done="end(markDone)" @cancel="ending = undefined" />
         <p v-if="error && !gone" class="error" role="alert" data-testid="review-error">{{ error }}</p>
         <p v-if="approves && refused && !gone" class="error" role="alert" data-testid="review-refused">{{ stepRefusalText(refused) }}</p>
         </div>
@@ -325,14 +349,15 @@ function onKey(e: KeyboardEvent) {
         <p v-if="done === 'fixing'" class="muted review-fixing" role="status" data-testid="review-fixing">{{ tl('The agent is fixing it') }}</p>
         <div class="review-choices" aria-live="polite">
           <template v-if="acts">
-            <UButton color="primary" size="xl" :icon="done === 'approved' ? 'i-lucide-check-check' : 'i-lucide-check'" :class="{ confirmed: done === 'approved' }" :loading="busy && !rejecting" :disabled="rejecting || done === 'sent'" data-testid="review-approve" @click="approve">{{ done === 'approved' ? tl('Approved') : tl('Approve') }}</UButton>
-            <UButton color="error" variant="outline" size="xl" :icon="done === 'sent' ? 'i-lucide-check' : 'i-lucide-undo-2'" :class="{ confirmed: done === 'sent' }" :disabled="busy || rejecting || done === 'approved'" data-testid="review-reject-open" @click="!done && (rejecting = true)">{{ done === 'sent' ? tl('Sent back') : tl('Reject') }}</UButton>
+            <UButton color="primary" size="xl" :icon="done === 'approved' ? 'i-lucide-check-check' : 'i-lucide-check'" :class="{ confirmed: done === 'approved' }" :loading="busy && !rejecting && !ending" :disabled="rejecting || !!ending || done === 'sent'" data-testid="review-approve" @click="approve">{{ done === 'approved' ? tl('Approved') : tl('Approve') }}</UButton>
+            <UButton color="error" variant="outline" size="xl" :icon="done === 'sent' ? 'i-lucide-check' : 'i-lucide-undo-2'" :class="{ confirmed: done === 'sent' }" :disabled="busy || rejecting || !!ending || done === 'approved'" data-testid="review-reject-open" @click="!done && (rejecting = true)">{{ done === 'sent' ? tl('Sent back') : tl('Reject') }}</UButton>
           </template>
           <template v-else>
             <UButton v-if="kind === 'refused' && !gone" :color="fixes ? 'neutral' : 'primary'" :variant="fixes ? 'outline' : 'solid'" size="xl" icon="i-lucide-rotate-ccw" :loading="pressing" :disabled="busy" data-testid="review-retry" @click="press">{{ tl('Try again') }}</UButton>
             <UButton color="neutral" variant="outline" size="xl" icon="i-lucide-square-arrow-out-up-right" data-testid="review-answer" @click="answer()">{{ tl('Open the task') }}</UButton>
           </template>
           <AgentButton :card="card" @opened="open = false" />
+          <span class="review-more" data-testid="review-more"><SpaceMenu :items="more" :title="card.title" :label="tl('More actions')" size="lg" /></span>
         </div>
         <nav class="review-nav" :aria-label="tl('Progress')">
           <UButton icon="i-lucide-chevron-left" color="neutral" variant="ghost" size="lg" class="icon-btn" :disabled="index === 0 || !!done" :aria-label="tl('Previous')" data-testid="review-prev" @click="go(-1)" />
@@ -392,6 +417,7 @@ function onKey(e: KeyboardEvent) {
 .review-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 @media (max-width: 699px) {
   .review-choices > * { flex: 1 1 auto; justify-content: center; }
+  .review-choices > .review-more { flex: none; }
   /* A field typed in (Reject's note, AppSheet `.typing`): the pinned choices
      hide, so they never cover the text; Send back stays under its field. */
   :global(.hw-sheet:has(> .typing) > [data-slot="footer"]:has(.review-foot)) { display: none; }

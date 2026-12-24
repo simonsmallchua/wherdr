@@ -2,6 +2,7 @@
 // board, the task sheet (server/utils/pmStop.ts). Archive asks
 // first: the task ends. Delete asks first too: a task never started leaves the board.
 // A task whose PR was closed without a merge is archived the same way.
+import { agentRuns, canStop, type Card } from '#shared/pm/board'
 import type { Resume } from '#shared/pm/stop'
 import type { Task } from '#shared/pm/run'
 
@@ -26,6 +27,11 @@ export async function startTaskApi(id: string, machine?: string, anyway?: true) 
   if (task.state === 'waiting') throw new Error(task.waiting || tl('The task could not start', 'La tâche n’a pas pu démarrer'))
   return task
 }
+
+// The ways the user may end a task where it stands, on its sheet and in Tasks to
+// review: Stop only while the agent holding the step runs, Mark done on any started one.
+export type TaskEnding = 'stop' | 'done'
+export const taskEndings = (c: Card): TaskEnding[] => (canStop(c) ? [...(agentRuns(c) ? ['stop' as const] : []), 'done'] : [])
 
 export const stopTaskApi = (id: string, why = '') => api('/api/pm/task-stop', { id, why })
 

@@ -390,3 +390,67 @@ it('snoozes or dismisses an item for the user only: it leaves the list and the c
   await expect.poll(() => w.find('[data-testid="review-count"]').text()).toBe('3')
   w.unmount()
 })
+
+const ended: [string, unknown][] = []
+registerEndpoint('/api/pm/task-close', { method: 'POST', handler: async (e) => {
+  const b = await readBody(e) as { id: string }
+  ended.push(['done', b])
+  if (b.id === 'HO-P') throw createError({ statusCode: 409, statusMessage: 'Its PR is open' })
+  cards = cards.filter(c => c.id !== b.id)
+  return { task: {} }
+} })
+registerEndpoint('/api/pm/task-stop', { method: 'POST', handler: async (e) => {
+  const b = await readBody(e) as { id: string }
+  ended.push(['stop', b])
+  cards = cards.map(c => (c.id === b.id ? { ...c, terminal: undefined, yourTurn: 'Stopped by you', stopped: { by: 'the user', why: '', at: 1 } } : c))
+  return { task: {} }
+} })
+
+it('has the task\'s other actions in a ⋯ menu, under the conditions of its sheet: Mark done and Stop ask first', async () => {
+  ended.length = 0
+  cards = [card('HO-P', 'home'), card('HO-1', 'home', { terminal: 'core-1' }), card('HO-2', 'home')]
+  reviewOpen.value = true
+  const w = await mountSuspended(Home)
+  await expect.poll(shown).toBe('HO-P')
+  const menu = async () => {
+    menuState.items = []
+    q('review-more')!.querySelector('button')!.click()
+    await expect.poll(() => menuState.items.length).toBeGreaterThan(0)
+    return menuState.items.map(i => i.label)
+  }
+  const pick = (label: string) => menuState.items.find(i => i.label === label)!.run!()
+  // At a merge step no agent runs: no Stop, as on its sheet.
+  expect(await menu()).toEqual(['Mark done', 'Open the task'])
+  pick('Mark done')
+  await expect.poll(() => q('task-done-confirm')?.textContent).toContain('Nothing is merged or landed')
+  expect(ended).toEqual([])
+  // Neither the button nor its key approves behind the question.
+  expect(q('review-approve')!.hasAttribute('disabled')).toBe(true)
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+  q('task-done-yes')!.click()
+  // Refused (its PR is open): said, the question stays.
+  await expect.poll(() => q('review-error')?.textContent).toBe('HTTP 409')
+  expect([shown(), !!q('task-done-confirm'), accepted]).toEqual(['HO-P', true, []])
+
+  q('review-next')!.click()
+  await expect.poll(shown).toBe('HO-1')
+  expect(q('task-done-confirm')).toBeNull()
+  expect(await menu()).toEqual(['Mark done', 'Open the task', 'Stop'])
+  pick('Stop')
+  await expect.poll(() => !!q('task-stop-confirm')).toBe(true)
+  q('task-stop-yes')!.click()
+  // Stopped, it still waits for the user: Continue shows, and only its sheet is left in the menu.
+  await expect.poll(() => !!sheet()!.querySelector('[data-resume="continue"]')).toBe(true)
+  expect(q('task-stop-confirm')).toBeNull()
+  expect(await menu()).toEqual(['Open the task'])
+
+  q('review-next')!.click()
+  await expect.poll(shown).toBe('HO-2')
+  await menu()
+  pick('Mark done')
+  await expect.poll(() => !!q('task-done-yes')).toBe(true)
+  q('task-done-yes')!.click()
+  await expect.poll(shown).toBe('done') // off the list, with no Handled elsewhere line
+  expect(ended).toEqual([['done', { id: 'HO-P' }], ['stop', { id: 'HO-1', why: '' }], ['done', { id: 'HO-2' }]])
+  w.unmount()
+})

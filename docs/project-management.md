@@ -1547,6 +1547,11 @@ side by side), its PR and the review's verdict in one line, then:
   the version it redoes (*Before* / *Redone*; a screen added since is *New
   screen*); a tap opens the pair full size. The To do tab shows the same.
 
+Every task also has a **⋯** menu after these buttons, with the other actions of its
+[sheet](#task-sheet), when that sheet shows them: *Mark done* (for a merge done
+elsewhere, or nothing left to do), *Resume now* and *Stop*, plus *Open the task*.
+*Mark done* and *Stop* ask first, as on the sheet, and the list goes on from there.
+
 An agent's question shows its [summary](#tldr), the options of the agent's
 `choices` line as buttons and *Another answer* with *Send*: either goes to the
 agent as if you had typed it in its conversation, and the next task slides in.

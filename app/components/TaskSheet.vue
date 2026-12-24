@@ -20,7 +20,7 @@
 // and History (the whole log as one timeline, the hand-offs as entries; TaskHistory).
 // The PR's badge sits on the branch line; scrolled out of sight, it shows in the
 // sheet's header, so the PR is always one tap away.
-import { agentRuns, branchLine, canStart, canStop, cardStatus, linkLabel, mergeWaits, prLink, prState, statusText, type Card, type Waiter } from '#shared/pm/board'
+import { branchLine, canStart, canStop, cardStatus, linkLabel, mergeWaits, prLink, prState, statusText, type Card, type Waiter } from '#shared/pm/board'
 import { canCheckGithub, type GhCheck } from '#shared/pm/ghCheck'
 import type { Pane } from '#shared/types'
 import type { MenuItem } from '~/composables/useUi'
@@ -36,7 +36,7 @@ import { nextRecheck } from '#shared/pm/steps'
 const props = defineProps<{ card: Card, pane?: Pane, stopping?: boolean, reporting?: boolean, checking?: boolean, waitsFor?: string[], projectBase?: string, cards?: Waiter[] }>() // cards: the board's, whole or summary
 const emit = defineEmits<{ closed: [], changed: [] }>()
 const open = ref(true)
-const { busy, error, pressing, refused, run, press, start, resume, decide, sendBack, restartReview, startWorker, askCoordinator, askFix, markDone } = useTaskActions(() => props.card, () => emit('changed'))
+const { busy, error, pressing, refused, run, press, start, resume, decide, sendBack, restartReview, startWorker, askCoordinator, askFix, stop, markDone } = useTaskActions(() => props.card, () => emit('changed'))
 
 const at = computed(() => (props.card.state?.started ? props.card.state.at : -1))
 const done = computed(() => !!props.card.state?.done)
@@ -113,9 +113,8 @@ const confirmStop = ref(!!props.stopping)
 const confirmDone = ref(false)
 // Refused while its PR is open: the refusal stays said under the confirmation.
 const finish = async () => { await markDone(); if (!error.value) confirmDone.value = false }
-const doneWaiting = computed(() => (confirmDone.value ? markDoneWaiting(props.card.id, props.cards ?? []) : ''))
-const why = ref('')
-const stop = () => run(async () => { await stopTaskApi(props.card.id, why.value); confirmStop.value = false })
+const stopIt = async (why: string) => { await stop(why); if (!error.value) confirmStop.value = false }
+const endings = computed(() => taskEndings(props.card))
 // A problem reported to the coordinator: open on the card until it acts or the user withdraws it.
 const reportOpen = ref(!!props.reporting)
 // An action step that failed (a merge refused): the user runs it again.
@@ -165,30 +164,16 @@ const remove = () => run(async () => { const yes = await removeTaskApi(props.car
           <UButton v-if="failedAction" :color="fixFirst(card, todo) ? 'neutral' : 'primary'" :variant="fixFirst(card, todo) ? 'outline' : 'solid'" size="xl" icon="i-lucide-rotate-ccw" :loading="busy" data-testid="task-retry" @click="press">{{ tl('Try again', 'Réessayer') }}</UButton>
           <AgentButton v-if="!card.archived" :card="card" :primary="todo === 'ask'" />
           <UButton v-if="card.parked?.room && !card.stopped" color="primary" size="xl" icon="i-lucide-play" :loading="busy" :title="tl(`Paused for room on ${card.parked.room}: ${card.parked.need}`)" data-testid="task-room-resume" @click="resume('continue')">{{ tl('Resume now') }}</UButton>
-          <UButton v-if="canStop(card) && agentRuns(card) && !confirmStop" color="error" variant="outline" size="xl" icon="i-lucide-square" data-testid="task-stop" @click="confirmStop = true">{{ tl('Stop', 'Arrêter') }}</UButton>
-          <UButton v-if="canStop(card) && !confirmDone" color="neutral" variant="outline" size="xl" icon="i-lucide-check" data-testid="task-done" @click="confirmDone = true">{{ tl('Mark done') }}</UButton>
+          <UButton v-if="endings.includes('stop') && !confirmStop" color="error" variant="outline" size="xl" icon="i-lucide-square" data-testid="task-stop" @click="confirmStop = true">{{ tl('Stop', 'Arrêter') }}</UButton>
+          <UButton v-if="endings.includes('done') && !confirmDone" color="neutral" variant="outline" size="xl" icon="i-lucide-check" data-testid="task-done" @click="confirmDone = true">{{ tl('Mark done') }}</UButton>
           <UButton v-if="card.archived" color="neutral" variant="outline" size="xl" icon="i-lucide-archive-restore" :loading="busy" data-testid="task-unarchive" @click="unarchive">{{ tl('Unarchive') }}</UButton>
           <UButton v-if="card.removable" color="error" variant="outline" size="xl" icon="i-lucide-trash-2" :loading="busy" data-testid="task-remove" @click="remove">{{ tl('Delete…', 'Supprimer…') }}</UButton>
           <span v-if="hasMore" class="task-more" data-testid="task-more"><SpaceMenu :items="more" :title="card.title" :label="tl('More actions')" size="lg" /></span>
         </div>
         <p v-if="card.mergeAfter?.length && !card.state?.done" class="muted" data-testid="task-merge-after">{{ tl(`Merges once ${card.mergeAfter.join(', ')} ${card.mergeAfter.length > 1 ? 'are' : 'is'} done.`) }}</p>
         <p v-if="canStart(card) && waitsFor?.length" class="muted" data-testid="task-waits">{{ tl(`Starts once ${waitsFor.join(', ')} ${waitsFor.length > 1 ? 'are' : 'is'} done.`, `Démarre une fois ${waitsFor.join(', ')} terminée${waitsFor.length > 1 ? 's' : ''}.`) }}</p>
-        <form v-if="canStop(card) && confirmStop" class="task-stop-confirm" data-testid="task-stop-confirm" @submit.prevent="stop">
-          <p>{{ tl('Stop this task? Its agent ends; the worktree, branch and work stay, and nothing is merged.', 'Arrêter cette tâche ? Son agent s’arrête ; le worktree, la branche et le travail restent, rien n’est fusionné.') }}</p>
-          <UInput v-model="why" size="xl" maxlength="300" :placeholder="tl('Why (optional)', 'Pourquoi (facultatif)')" data-testid="task-stop-why" />
-          <div class="task-sheet-actions">
-            <UButton type="submit" color="error" size="xl" :loading="busy" data-testid="task-stop-yes">{{ tl('Stop the task', 'Arrêter la tâche') }}</UButton>
-            <UButton color="neutral" variant="outline" size="xl" :disabled="busy" @click="confirmStop = false">{{ t('Cancel') }}</UButton>
-          </div>
-        </form>
-        <div v-if="canStop(card) && confirmDone" class="task-stop-confirm" data-testid="task-done-confirm">
-          <p>{{ tl('Mark this task done? Nothing is merged or landed and no step runs; it moves to Done as it stands.') }}</p>
-          <p v-if="doneWaiting" data-testid="task-done-waiting">{{ doneWaiting }}</p>
-          <div class="task-sheet-actions">
-            <UButton color="primary" size="xl" :loading="busy" data-testid="task-done-yes" @click="finish">{{ tl('Mark done') }}</UButton>
-            <UButton color="neutral" variant="outline" size="xl" :disabled="busy" @click="confirmDone = false">{{ t('Cancel') }}</UButton>
-          </div>
-        </div>
+        <TaskEnd v-if="canStop(card) && confirmStop" :card="card" how="stop" :busy="busy" @stop="stopIt" @cancel="confirmStop = false" />
+        <TaskEnd v-if="canStop(card) && confirmDone" :card="card" how="done" :busy="busy" :cards="cards" @done="finish" @cancel="confirmDone = false" />
         <TaskReport v-if="canReport && reportOpen" :card="card" :busy="busy" @send="report" @cancel="reportOpen = false" />
         <div v-if="card.report" class="task-report-open" data-testid="task-report-open">
           <p><b>{{ tl('Problem reported') }} {{ fmtTime(card.report.at) }}</b><template v-if="card.report.block"> · {{ tl('merge blocked') }}</template></p>
@@ -298,7 +283,6 @@ const remove = () => run(async () => { const yes = await removeTaskApi(props.car
   .task-sheet-actions > .task-more { flex: none; }
 }
 .task-report-open { display: grid; gap: 6px; justify-items: start; padding: 10px 12px; border: 1px solid var(--working); }
-.task-stop-confirm { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--danger); }
 .task-plan { list-style: none; margin: 0; padding: 0; }
 .task-plan li { display: flex; flex-direction: column; gap: 4px; padding: 8px 0 8px 12px; border-bottom: 1px solid var(--line-soft); border-left: 2px solid transparent; }
 .task-plan li.past { color: var(--muted); }
