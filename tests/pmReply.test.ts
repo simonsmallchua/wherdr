@@ -159,7 +159,7 @@ const wakes = (during?: (terminal: string) => Promise<unknown>) => {
   const wake = async (key: string) => {
     const at = NOW + 100_000 * ++n
     await store.saveWakes([enqueue([], key, ['hello'], at, `w${n}`, true)])
-    expect(await wakeTick({ store, call, machines: () => [] } as unknown as Parameters<typeof wakeTick>[0], at + 1000)).toContain(key)
+    expect(await wakeTick({ store, call, machines: () => [], panes: () => [] } as unknown as Parameters<typeof wakeTick>[0], at + 1000)).toContain(key)
     return to[key === MAIN ? 'host/alfred' : 'host/co']!.at(-1)!
   }
   return { wake }
@@ -175,7 +175,7 @@ const tick = async (now: number, hello?: { key: string, text: string }) => {
     if (method === 'terminal.send') typedTo[params.terminal === 'host/alfred' ? MAIN : 'CO'] = params.text!
     return {}
   }
-  const keys = await wakeTick({ store, call, machines: () => [] } as unknown as Parameters<typeof wakeTick>[0], now)
+  const keys = await wakeTick({ store, call, machines: () => [], panes: () => [] } as unknown as Parameters<typeof wakeTick>[0], now)
   return { keys, typedTo }
 }
 const replyWakes = async () => (await store.wakes(NOW)).filter(w => w.kind === 'reply')

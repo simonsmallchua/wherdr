@@ -60,6 +60,46 @@ export function questionsIn(text: string): Question[] {
   return out
 }
 
+// Decision table: a Markdown table whose rows are numbered questions, as a
+// coordinator writes them ("# | Question | My advice"). It must have:
+// - a number column: a header that says so ("#", "N°", "No", "Num", "ID",
+//   "Q") over cells that all hold a short number ("1", "2.", "Q3"), each once;
+// - a question column, by one of three signs: a header that names it
+//   ("Question", "Decision", "Choix"…); or cells that all end with "?"; or an
+//   advice column next to it ("Avis", "Recommendation", "Suggestion"…), the
+//   question then being the first column left.
+// Any other table (a list of files, a comparison) gets nothing.
+const NUM_HEAD = /^(?:#|n[°º]|no\.?|num(?:[ée]ro)?\.?|id|q)$/i
+const NUM_CELL = /^(?:[#qd]|n[°º])?\s*\d{1,3}[.)]?$/i
+const QUESTION_HEAD = /question|d[ée]cision|choix|choice|to decide|à décider|à trancher/i
+const ADVICE_HEAD = /avis|recomm|suggestion|proposition|proposal|opinion|my take|my pick|conseil|advice/i
+// `all`: the whole table the row belongs to (its rows, their questions), when it has several rows.
+// `table`: rank of that table among the decision tables of its message, from 1.
+export interface DecisionRow { n: string, text: string, all?: { n: string, text: string } | null, table?: number }
+export function decisionRows(header: string[], rows: string[][]): DecisionRow[] | null {
+  const head = header.map(oneLine)
+  const body = rows.map(r => r.map(oneLine))
+  if (head.length < 2 || !body.length || body.some(r => r.length < head.length)) return null
+  const column = (i: number) => body.map(r => r[i]!)
+  const label = (cell: string) => cell.replace(/[.)]$/, '')
+  const num = head.findIndex((h, i) => NUM_HEAD.test(h) && column(i).every(c => NUM_CELL.test(c))
+    && new Set(column(i).map(c => label(c).toLowerCase())).size === body.length)
+  if (num < 0) return null
+  const others = head.map((_, i) => i).filter(i => i !== num)
+  const advice = others.filter(i => ADVICE_HEAD.test(head[i]!))
+  let question = others.find(i => QUESTION_HEAD.test(head[i]!) && !advice.includes(i))
+  question ??= others.find(i => column(i).every(isQuestion))
+  if (question === undefined && advice.length) question = others.find(i => !advice.includes(i))
+  if (question === undefined || column(question).some(c => !words(c))) return null
+  return body.map(r => ({ n: label(r[num]!), text: r[question]! }))
+}
+
+// A Markdown table: its header, the line of dashes under it, then rows up to a blank line or another block.
+const DASHES = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
+// A row's cells as the reader sees them, without the marks of bold, code or links.
+const cellsOf = (line: string) => line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/)
+  .map(c => c.replace(/\]\([^)\s]*\)/g, ']').replace(/[*_`~[\]\\]/g, '').trim())
+
 const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/
 const CARD = /^\s*(?:choices\s|questions\s*$)/
 // Markdown a question never sits in, or that starts a block of its own.
@@ -68,11 +108,26 @@ const BLOCK = /^\s*(?:[-*+]|\d+[.)]|#{1,6})\s+/
 
 // What a whole Markdown message asks: `card`, a `choices` or `questions` line in a
 // `wherdr` fence (one never closed too: the message was cut); `question`, one in its
-// text, read block by block as the conversation does (code, quotes and tables apart).
+// text, read block by block as the conversation does (code, quotes and tables apart), or a decision table.
 export function asksIn(message: string): { card: boolean, question: boolean } {
-  let card = false, fence = '', wherdr = false
-  const blocks = ['']
-  for (const line of message.split(/\r?\n/)) {
+  let card = false, decisions = false, fence = '', wherdr = false
+  const blocks = [''], lines = message.split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (!fence && line.includes('|') && !/^\s*>/.test(line) && lines[i + 1]?.includes('-') && DASHES.test(lines[i + 1]!)) {
+      const head = cellsOf(line)
+      if (head.length === cellsOf(lines[i + 1]!).length) {
+        const rows: string[][] = []
+        for (i += 2; i < lines.length && lines[i]!.trim() && !FENCE.test(lines[i]!) && !/^\s*(?:>|#{1,6}\s)/.test(lines[i]!); i++) {
+          const row = cellsOf(lines[i]!)
+          rows.push(head.map((_, n) => row[n] ?? ''))
+        }
+        i--
+        if (decisionRows(head, rows)) decisions = true
+        blocks.push('')
+        continue
+      }
+    }
     const f = FENCE.exec(line)
     if (fence) {
       if (f && f[1]!.startsWith(fence) && !f[2]) fence = ''
@@ -86,6 +141,6 @@ export function asksIn(message: string): { card: boolean, question: boolean } {
     else blocks[blocks.length - 1] += `\n${line}`
   }
   // Inline code asks nothing; a link reads as its words.
-  const question = blocks.some(b => questionsIn(b.replace(/`[^`]*`/g, c => c.replace(/[?!.…]/g, 'x')).replace(/\]\([^)\s]*\)/g, ']')).length > 0)
+  const question = decisions || blocks.some(b => questionsIn(b.replace(/`[^`]*`/g, c => c.replace(/[?!.…]/g, 'x')).replace(/\]\([^)\s]*\)/g, ']')).length > 0)
   return { card, question }
 }

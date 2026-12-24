@@ -30,6 +30,13 @@ it('is not known when the text read starts after then', () => {
 const report = (s: number, key: string, body = '- CI: running') => line(s, { type: 'custom_message', customType: 'pr-monitor', content: `[PR Monitor] [${key}](https://github.com/acme/shop/pull/1) — "Fix the cart"\n${body}` })
 const output = (s: number, text: string, toolName = 'bash') => line(s, { type: 'message', message: { role: 'toolResult', toolName, content: [{ type: 'text', text }] } })
 const call = (s: number, name: string, args: object) => line(s, { type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', name, arguments: args }] } })
+// A tool call and its result.
+const ran = (s: number, name: string, args: object, text: string, details?: object) => [
+  line(s, { type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: `c${s}`, name, arguments: args }] } }),
+  line(s, { type: 'message', message: { role: 'toolResult', toolCallId: `c${s}`, toolName: name, content: [{ type: 'text', text }], details } }),
+].join('\n')
+const asyncResult = (s: number, content: string, ...ids: string[]) => line(s, { type: 'custom_message', customType: 'async-result', content, details: { jobs: ids.map(jobId => ({ jobId, status: 'completed' })) } })
+const status = { command: 'cd /srv/shop && GH_HOST=github.com pr_monitor status 2>&1' }
 
 it('counts a reported PR once, until a report says its monitor stopped', () => {
   const watched = [report(11, 'acme/shop#12'), report(12, 'Acme/Shop#12', '- Auto-merge succeeded: squash-merged acme/shop#12'), report(13, 'acme/shop#13'), started(14, 'a')]
@@ -52,12 +59,39 @@ it('opens a PR from what the plugin prints, in a result or a backgrounded one', 
 
 it('closes on the stop, status and failed-start sentences', () => {
   const two = [report(11, 'acme/shop#1'), report(11, 'acme/shop#2'), report(11, 'acme/shop#3')]
-  expect(open([...two, output(12, 'Stopped 2 monitor(s): Acme/Shop#1, acme/shop#2.')])).toBe(1)
-  expect(open([...two, output(12, 'No active monitors in this session.')])).toBe(0)
+  expect(open([...two, ran(12, 'pr_monitor', { action: 'stop', pr: 'all' }, 'Stopped 2 monitor(s): Acme/Shop#1, acme/shop#2.')])).toBe(1)
+  expect(open([...two, ran(12, 'bash', status, 'No active monitors in this session.')])).toBe(0)
   expect(open([...two,
-    output(12, 'No monitor for acme/shop#1 in this session. Use action "status" to list active monitors.'),
-    output(13, 'Start of acme/shop#2 was canceled; no active monitor remains.'),
-    output(14, 'Cannot start monitor: acme/shop#3 is already MERGED.')])).toBe(0)
+    ran(12, 'bash', { command: 'for n in 1; do\n  timeout 60 pr_monitor \\\n stop --pr acme/shop#$n; done' }, 'No monitor for acme/shop#1 in this session. Use action "status" to list active monitors.'),
+    ran(13, 'eval', { code: "print(await tool.pr_monitor({ 'action': 'stop', 'pr': pr }))" }, 'Start of acme/shop#2 was canceled; no active monitor remains.'),
+    ran(14, 'bash', { command: 'true | pr_monitor start --pr "$PR"' }, 'Cannot start monitor: acme/shop#3 is already MERGED.')])).toBe(0)
+})
+
+it('lets no other call, and no result without its call, close a watch', () => {
+  const watched = [report(11, 'acme/shop#1')]
+  const quoted = 'No active monitors in this session.\n[PR Monitor] [acme/shop#1](https://github.com/acme/shop/pull/1) — "Fix the cart"\n- Monitor stopped: PR merged'
+  expect(open([...watched, ran(12, 'bash', { command: 'cat /var/log/host-a.log; echo "pr_monitor status"' }, quoted)])).toBe(1)
+  expect(open([...watched, ran(12, 'eval', { code: "print(read('log'))" }, quoted)])).toBe(1)
+  expect(open([...watched, output(12, quoted), asyncResult(13, quoted, 'bg_9')])).toBe(1)
+})
+
+it('closes on a terminal report that a flush prints', () => {
+  const flush = ['[PR Monitor] [acme/shop#1](https://github.com/acme/shop/pull/1) — "Cart" — MERGED\n- CI: passed\n- Monitor stopped: PR merged',
+    '[PR Monitor] [acme/shop#2](https://github.com/acme/shop/pull/2) — "Tax"\n- CI: running'].join('\n\n')
+  expect(open([report(11, 'acme/shop#1'), ran(12, 'pr_monitor', { action: 'flush', pr: 'all' }, flush)])).toBe(1)
+  expect(open([report(11, 'acme/shop#1'), ran(12, 'pr_monitor', { action: 'flush', pr: 'acme/shop#1' }, 'acme/shop#1: flush skipped — monitor stopped.')])).toBe(0)
+})
+
+it('reads a backgrounded monitor call from its own part of what delivers it', () => {
+  const background = (s: number, command: string, jobId: string) => ran(s, 'bash', { command }, 'Backgrounded.', { async: { state: 'running', jobId } })
+  const lines = [report(11, 'acme/shop#1'), background(12, 'pr_monitor start --pr "$PR"', 'bg_1')]
+  expect(open([...lines, asyncResult(13, '<system-notice>\nBackground job bg_1 has completed.\nStarted monitoring acme/shop#2 — "Tax".\n</system-notice>', 'bg_1')])).toBe(2)
+  const both = [...lines, background(13, 'cat notes.txt', 'bg_2')]
+  const mixed = '<system-notice>\n2 background jobs have completed.\n\n── Job bg_1 (pr_monitor start) ──\nStarted monitoring acme/shop#2 — "Tax".\n\n── Job bg_2 (cat notes.txt) ──\nNo active monitors in this session.\n</system-notice>'
+  expect(open([...both, asyncResult(14, mixed, 'bg_1', 'bg_2')])).toBe(2)
+  // The same delivered by a `wait`.
+  const waited = [{ id: 'bg_1', status: 'completed', resultText: 'Stopped 1 monitor(s): acme/shop#1.' }, { id: 'bg_2', status: 'completed', resultText: 'No active monitors in this session.' }]
+  expect(open([...both, line(14, { type: 'message', message: { role: 'toolResult', toolName: 'wait', details: { op: 'wait', jobs: waited } } })])).toBe(0)
 })
 
 it('opens a PR from the call that starts it, when the output is cut', () => {

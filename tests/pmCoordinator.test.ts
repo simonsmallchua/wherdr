@@ -162,7 +162,7 @@ describe('other projects (WHR-311)', () => {
     await store.saveCoordinator({ ...(await store.coordinator('ST'))!, terminal: 'host/t2' })
     const sent: string[] = []
     const call = async (method: string, params: Record<string, string>) => (method === 'terminal.get' ? { status: 'idle' } : (sent.push(params.text!), {}))
-    const d = { store, call, notify: async () => {}, machines: () => [] } as unknown as Parameters<typeof runNow>[0]
+    const d = { store, call, notify: async () => {}, machines: () => [], panes: () => [] } as unknown as Parameters<typeof runNow>[0]
     await runNow(d, 'ST', 5000)
     expect(sent[0]).toContain(`Other coordinators acted on your project since your last wake (each action is in its task's or the project's log): coordinator CO: task tag ${st.id}; coordinator CO: task add "More".`)
     expect((await store.coordinator('ST'))!.visits).toEqual([])
@@ -368,7 +368,7 @@ describe('the main coordinator (WHR-398)', () => {
     await store.saveCoordinator({ ...(await store.coordinator(MAIN))!, terminal: 'host/t1', ranAt: 0, autopilot: { ...DEFAULT_AUTOPILOT, on: true, goal: 'Ship', every: '30m' } })
     const sent: unknown[] = []
     const call = async (method: string, params: unknown) => { if (method === 'terminal.send') sent.push(params); return method === 'terminal.get' ? { status: 'idle' } : {} }
-    expect(await wakeTick({ store, call } as unknown as Parameters<typeof wakeTick>[0], 3_600_000)).toEqual([])
+    expect(await wakeTick({ store, call, panes: () => [] } as unknown as Parameters<typeof wakeTick>[0], 3_600_000)).toEqual([])
     expect(sent).toEqual([])
     expect((await store.coordinator(MAIN))!.autopilot!.on).toBe(false)
     const [alfred] = await coordinatorsView(store)
@@ -391,7 +391,7 @@ describe('the main coordinator (WHR-398)', () => {
     await fs.writeFile(own.files.projects, await fs.readFile(store.files.projects))
     await fresh({}, { project: 'ST', autopilot: { ...DEFAULT_AUTOPILOT, on: true, every: 'off' } })
     expect(await own.coordinator('ST')).toMatchObject({ oneWake: true, autopilot: { on: true } })
-    await wakeTick({ store: own, call: async () => ({}), machines: () => [] } as unknown as Parameters<typeof wakeTick>[0], 3_600_000)
+    await wakeTick({ store: own, call: async () => ({}), machines: () => [], panes: () => [] } as unknown as Parameters<typeof wakeTick>[0], 3_600_000)
     expect((await own.coordinator('ST'))!.autopilot!.every).toBeUndefined()
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
@@ -1350,7 +1350,7 @@ describe('wakes', () => {
       return {}
     }
     const notify = async (title: string, body: string) => { pushed.push(title); bodies.push(body) }
-    const d = { store, call, notify, machines: () => [] } as unknown as Parameters<typeof wakeTick>[0]
+    const d = { store, call, notify, machines: () => [], panes: () => [] } as unknown as Parameters<typeof wakeTick>[0]
     return { sent, pushed, bodies, d, run: () => wakeTick(d, now) }
   }
   const atDeploy = async (since: number) => {

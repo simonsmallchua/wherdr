@@ -85,7 +85,7 @@ export interface CoordinatorRecord {
   openTab?: string // Alfred's: the home tab the user had open at their last message (a note scope: all, *group:…, machine:…)
   briefs?: Record<string, number> // Alfred's: when it last ran `brief` for each scope
   wokenBy?: WokenBy // started by a wake while stopped: stops again once at rest (pmCoordinatorRest.ts)
-  rested?: { terminal: string, at: number } // stopped again after a wake: what came since `at` starts it again
+  rested?: { terminal: string, at: number } // its terminal ended (the user's Stop, or stopped again after a wake), seen by noteStopped: only a wake that came since `at` starts it again
   restartResumed?: string // the terminal address whose restart the engine already took the conversation up after (pmCoordinatorResume.ts): never twice for one
 }
 

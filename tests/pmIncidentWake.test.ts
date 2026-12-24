@@ -24,7 +24,7 @@ describe('the Incident wake', () => {
       { ...task('CO-4'), run: 'r-CO-4+', state: 'waiting' as const, waitKind: 'permission' as const },
       { ...task('WEB-1'), run: 'r-WEB-1+' },
     ]
-    const text = incidentReasons(i, tasks, 'CO').join('\n')
+    const text = incidentReasons(i, tasks, ['CO']).join('\n')
     expect(text).toMatch(/^Incident i1 on host-b at 2026-01-10T12:00:00.000Z: herdr-core or wherdr restarted .*Evidence \(read by the engine\): CO-1 worker: terminal not found/)
     expect(text).toMatch(/^Resumed: CO-1\.$/m)
     expect(text).toMatch(/^Still waits \(the engine resumes it by itself\): CO-2 \(waits for CO-3 to resume first\); CO-3 \(no room on host-b\)\.$/m)

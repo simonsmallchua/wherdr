@@ -30,9 +30,9 @@ function waitWhy(t: Task, i: Incident, tasks: Task[]): string {
   return 'its turn to resume'
 }
 
-// The wake's lines for one coordinator: its project's tasks, or every one (project undefined: Alfred).
-export function incidentReasons(i: Incident, tasks: Task[], project?: string): string[] {
-  const mine = i.tasks.map(id => tasks.find(t => t.id === id)).filter((t): t is Task => !!t && (!project || t.project === project))
+// The wake's lines for one coordinator: the tasks of the projects it handles, or every one (projects undefined: Alfred).
+export function incidentReasons(i: Incident, tasks: Task[], projects?: string[]): string[] {
+  const mine = i.tasks.map(id => tasks.find(t => t.id === id)).filter((t): t is Task => !!t && (!projects || projects.includes(t.project)))
   const resumed: string[] = [], waits: string[] = [], you: string[] = [], user: string[] = [], done: string[] = []
   for (const t of mine) {
     if (t.step?.done) done.push(t.id)

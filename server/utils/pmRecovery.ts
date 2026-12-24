@@ -22,6 +22,7 @@ import { exec, startTask, type PmLaunchDeps } from './pmLaunch'
 import { killTerminal } from './pmProcs'
 import { holdStart, paceOf, placeFor } from './pmPlace'
 import { forgetMemory } from './pmMemory'
+import { coordinatorKey } from '../../shared/pm/workspace'
 import { keptHolds, resumedByCore, type KeptTerminal } from '../../shared/pm/programResume'
 import { LABEL } from '../../shared/pm/run'
 import { load } from './pmStop'
@@ -71,18 +72,23 @@ async function renewedAt(deps: PmLaunchDeps, i: Incident): Promise<number | unde
 }
 
 // One Incident wake per incident, once no resume of it is under way (busy):
-// to the coordinator of each project it hit, and to the main one with them all; running ones only.
+// to the coordinator of each project it hit (a member's: its workspace's), and to the main one with them all;
+// only those that run, or that a wake about one of these projects may start.
 export async function wakeIncidents(deps: PmLaunchDeps, busy: Set<string>, now = Date.now()) {
   const { store } = deps
   const told = toTell(await store.incidents(), busy, now)
   if (!told.length) return []
   const tasks = await store.tasks(), projects = await store.projects()
   for (const i of told) {
-    const keys = [...new Set(i.tasks.map(id => tasks.find(t => t.id === id)?.project).filter((k): k is string => !!k)), MAIN]
-    for (const key of keys) {
-      if (!(await hearsWakes(store, key))) continue
-      const reasons = showIds(projects, incidentReasons(i, tasks, key === MAIN ? undefined : key))
-      await store.saveWakes([enqueue(await store.wakes(), key, reasons, now, randomUUID().replace(/-/g, '').slice(0, 8), false, { kind: 'incident', about: i.id })])
+    const hit = [...new Set(i.tasks.map(id => tasks.find(t => t.id === id)?.project).filter((k): k is string => !!k))]
+    const by = new Map<string, string[]>()
+    for (const k of hit) { const key = coordinatorKey(k, projects); by.set(key, [...by.get(key) ?? [], k]) }
+    for (const [key, about] of [...by, [MAIN, [MAIN]] as const]) {
+      const hears: string[] = []
+      for (const k of about) if (await hearsWakes(store, key, k)) hears.push(k)
+      if (!hears.length) continue
+      const reasons = showIds(projects, incidentReasons(i, tasks, key === MAIN ? undefined : [...about]))
+      await store.saveWakes([enqueue(await store.wakes(), key, reasons, now, randomUUID().replace(/-/g, '').slice(0, 8), false, { kind: 'incident', about: i.id, projects: hears })])
     }
   }
   await store.toldIncidents(told.map(i => i.id), now)

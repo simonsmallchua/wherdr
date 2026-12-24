@@ -324,12 +324,12 @@ export async function readParsedJobs(fs: MachineFs, transcript: string): Promise
 
 /**
  * How many jobs started since `since` still run (their output is not read). null: not known,
- * the file cannot be read, the scan stopped short of its end, or the history before the
- * tail's window is still being read (a later call has it).
+ * the file cannot be read, the scan stopped short of its end (its last line is still being
+ * written), or the history before the tail's window is still being read (a later call has it).
  */
 export async function openClaudeJobs(fs: MachineFs, transcript: string, since: number): Promise<number | null> {
   const r = await scanOf(fs, transcript).catch(() => null)
-  if (!r || r.entry.from > 0 || r.entry.s.size < r.size) return null
+  if (!r || r.entry.from > 0 || r.entry.s.size < r.size || r.entry.s.rest.length) return null
   return r.entry.s.scan.running().filter(j => !j.startedAt || j.startedAt >= since).length
 }
 

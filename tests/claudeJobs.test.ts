@@ -131,6 +131,14 @@ describe('Jobs a woken coordinator still waits for', () => {
     expect(await openClaudeJobs(fs, '/t.jsonl', since)).toBeNull()
   })
 
+  it('is not known while its last line is still being written', async () => {
+    const files = { '/cut.jsonl': shell('b1', 'npm run build').join('\n') }
+    const fs = machine(files)
+    expect(await openClaudeJobs(fs, '/cut.jsonl', since)).toBeNull()
+    files['/cut.jsonl'] += '\n'
+    expect(await openClaudeJobs(fs, '/cut.jsonl', since)).toBe(1)
+  })
+
   it('is not known while the history before the tail is being read', async () => {
     const filler = `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'x'.repeat(2000) }] } })}\n`
     const rows = (l: string[]) => `${l.join('\n')}\n`

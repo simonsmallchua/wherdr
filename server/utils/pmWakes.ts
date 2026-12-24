@@ -21,7 +21,7 @@ import type { Template } from '../../shared/pm/workflow'
 import type { CoreAdminDeps } from './coreCreate'
 import type { PmStore } from './pmStore'
 import { noteTurn } from './pmCoordinator'
-import { hearsWakes, restCoordinators, startForWake } from './pmCoordinatorRest'
+import { hearsWakes, isGone, noteStopped, restCoordinators, startForWake } from './pmCoordinatorRest'
 import { pushSend } from './push'
 import { projectNotificationAllowed } from './notificationRules'
 import { HerdrError } from './herdr'
@@ -44,7 +44,7 @@ async function statusOf(deps: WakeDeps, terminal: string | undefined): Promise<C
     if (st?.state === 'finished') return 'gone'
     const s = typeof st?.status === 'string' ? st.status : st?.status?.state
     return s === 'idle' || s === 'done' ? 'idle' : 'working'
-  } catch (e) { return /not.?found|unknown terminal/i.test(`${(e as { kind?: string }).kind} ${(e as Error).message}`) ? 'gone' : null }
+  } catch (e) { return isGone(e) ? 'gone' : null }
 }
 
 // The project's machines online with no agent at work, by name: the health lines'.
@@ -59,13 +59,13 @@ const idleMachines = (deps: WakeDeps, p: Project, runs: Run[]) => {
 // Reasons of this tick, per project.
 async function gather(deps: WakeDeps, now: number) {
   const { store } = deps
-  // One entry per project and source: a step check is its own wake, per task and step.
-  const reasons: { key: string, reasons: string[], from: WakeFrom }[] = []
-  const add = (key: string, r: string[], from: WakeFrom = { kind: 'autopilot' }) => {
+  // One entry per coordinator, source and project they are about: a step check is its own wake, per task and step.
+  const reasons: { key: string, about: string, reasons: string[], from: WakeFrom }[] = []
+  const add = (key: string, r: string[], from: Omit<WakeFrom, 'projects'>, about = key) => {
     if (!r.length) return
-    const e = reasons.find(x => x.key === key && x.from.kind === from.kind && x.from.about === from.about)
-    if (!e) return void reasons.push({ key, reasons: [...r], from })
-    e.from = { ...e.from, ...from, projects: [...new Set([...e.from.projects ?? [key], ...from.projects ?? [key]])] }
+    const e = reasons.find(x => x.key === key && x.about === about && x.from.kind === from.kind && x.from.about === from.about)
+    if (!e) return void reasons.push({ key, about, reasons: [...r], from: { ...from, projects: [about] } })
+    e.from = { ...e.from, ...from }
     e.reasons.push(...r)
   }
   const projects = await store.projects(), tasks = await store.tasks(), runs = await store.runs()
@@ -96,7 +96,7 @@ async function gather(deps: WakeDeps, now: number) {
     const saved = await store.updateTask(task.id, cur => JSON.stringify(cur.step) === step0 ? { ...cur, step: has ? w.state : { ...w.state, told: task.step!.told } } : null)
     if (!saved) continue
     const step = currentStep(plan, task.step)
-    if (has) add(ck, w.texts.map(x => `${task.id} (${task.title}): ${x}`), { kind: 'step', about: `${task.id} (${step?.id ?? 'step'})`, projects: [task.project] })
+    if (has) add(ck, w.texts.map(x => `${task.id} (${task.title}): ${x}`), { kind: 'step', about: `${task.id} (${step?.id ?? 'step'})` }, task.project)
   }
   // The main coordinator (Alfred) has no autopilot: one saved before is turned off.
   const main = await store.coordinator(MAIN)
@@ -113,12 +113,13 @@ async function gather(deps: WakeDeps, now: number) {
     // A workspace's: its members' tasks too (their events, health lines and limits).
     const held = handledBy(p.key, projects), ap = c.autopilot, mine = tasks.filter(x => held.some(y => y.key === x.project))
     const ev = autopilotEvents(ap ?? { on: false, goal: '', events: [], perDay: 0, atOnce: 0 }, mine, c.seen ?? {}, { key: p.key, by: coordinatorBy(p.key) })
-    const hears = await hearsWakes(store, p.key), on = !!ap?.on && hears && inHours(ap.hours, new Date(now))
+    // Its schedule is its own; an event, its task's project's (a member may have its own choice).
+    const hears = await hearsWakes(store, p.key), awake = !!ap?.on && inHours(ap.hours, new Date(now)), on = awake && hears
     // The first look only notes where tasks stand. Each wake not sent is noted (autopilot show).
     const skips: WakeSkip[] = []
-    if (on && c.seen) {
-      add(p.key, ev.reasons, { kind: 'autopilot', projects: ev.projects })
-      skips.push(...ev.skipped.map(why => ({ at: now, what: 'question' as const, why })))
+    if (awake && c.seen) {
+      for (const [i, r] of ev.reasons.entries()) if (hears || await hearsWakes(store, p.key, ev.projects[i])) add(p.key, [r], { kind: 'autopilot' }, ev.projects[i])
+      if (hears) skips.push(...ev.skipped.map(why => ({ at: now, what: 'question' as const, why })))
     }
     const due = on && ap!.every && now - (c.ranAt ?? 0) >= durationMs(ap!.every)
     // Routines: a slot missed while the coordinator was not running wakes it once.
@@ -175,10 +176,16 @@ export async function runNow(deps: WakeDeps, key: string, now = Date.now()) {
 export async function wakeTick(deps: WakeDeps, now = Date.now()) {
   const { store } = deps
   if (!(await store.enabled())) return []
+  await noteStopped(deps, now)
   const reasons = await gather(deps, now)
-  const before = await store.wakes()
-  const fresh = reasons.map(r => enqueue(before, r.key, r.reasons, now, newId(), false, r.from))
-  if (fresh.length) await store.saveWakes(fresh)
+  // Those of several projects join one wake: each reads the queue the one before left.
+  const queue = new Map((await store.wakes()).map(w => [w.id, w])), fresh = new Set<string>()
+  for (const r of reasons) {
+    const w = enqueue([...queue.values()], r.key, r.reasons, now, newId(), false, r.from)
+    queue.set(w.id, w)
+    fresh.add(w.id)
+  }
+  if (fresh.size) await store.saveWakes([...fresh].map(id => queue.get(id)!))
   const sent: string[] = [], projects = await store.projects()
   const shown = (k: string) => { const p = projectOf(projects, k); return p ? shownKey(p) : k }
   for (const key of new Set((await store.wakes()).filter(w => !w.ackedAt && w.ended !== 'unanswered' && w.ended !== 'merged').map(w => w.coordinator))) {

@@ -4,6 +4,7 @@ import { getState, heldMessages, poll, transcripts } from './state'
 import { staleCoreDocs } from './readCoreState'
 import { recentDirs, rememberDir } from './actions'
 import type { CoreAdminDeps } from './coreCreate'
+import { chatSince } from './chatSince'
 
 // Real dependencies of the creation and machine routes in core mode.
 export function coreAdminDeps(): CoreAdminDeps {
@@ -19,7 +20,7 @@ export function coreAdminDeps(): CoreAdminDeps {
     settle: () => { staleCoreDocs(); return poll() },
     recent: m => recentDirs({ local: m.local, key: m.key, profileId: null }),
     remember: (dir, m) => rememberDir(dir, { local: m.local, key: m.key, profileId: null }),
-    chat: async pane => (await transcripts.chat(pane)).items ?? null,
+    chat: async (pane, since) => since === undefined ? (await transcripts.chat(pane)).items ?? null : chatSince(o => transcripts.chat(pane, o), since),
     openJobs: (pane, since) => transcripts.openJobs(pane, since),
     hold: (pane, text, byHolder) => heldMessages.hold(pane, text, undefined, byHolder),
     handOver: (address, id, typed) => heldMessages.handOver(address, id, typed),

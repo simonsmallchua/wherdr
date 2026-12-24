@@ -13,7 +13,7 @@
 // be quoted the same way, to discuss it: a small "↳" after a question, a grey
 // one after a point (on hover on a computer), drawn by main.css.
 import { type Reference, type TextRef, decisionRef, pointRef, isRefLine, refLine, refsIn, sameRef, tableId } from '../../shared/reference'
-import { isQuestion, oneLine, questionsIn, words } from '../../shared/questions'
+import { type DecisionRow, decisionRows, isQuestion, oneLine, questionsIn, words } from '../../shared/questions'
 import { createRenderCache } from './renderCache'
 
 // References of a draft (see shared/reference.ts): one line each.
@@ -137,8 +137,7 @@ export function addAnswer(draft: string, ref: Reference, word: string): string |
   return `${head}${head.endsWith('\n') ? '' : '\n'}${word}\n${base.slice(at.end)}`
 }
 
-// Decision table: a Markdown table whose rows are numbered questions, as a
-// coordinator writes them ("# | Question | My advice"). Under it, each row is
+// Under a decision table (decisionRows, shared/questions.ts), each row is
 // answered in one tap or quoted for an answer in words, and the whole table
 // accepted, each time under a reference that names the message, the row and
 // the table (the code after "~", see shared/reference.ts):
@@ -148,38 +147,7 @@ export function addAnswer(draft: string, ref: Reference, word: string): string |
 //   OK to all
 // The reference is always written, even for the agent's last message: the
 // agent may write another one before the answer is sent, and "3: yes" alone
-// would then be read against that one. The table must have:
-// - a number column: a header that says so ("#", "N°", "No", "Num", "ID",
-//   "Q") over cells that all hold a short number ("1", "2.", "Q3"), each once;
-// - a question column, by one of three signs: a header that names it
-//   ("Question", "Decision", "Choix"…); or cells that all end with "?"; or an
-//   advice column next to it ("Avis", "Recommendation", "Suggestion"…), the
-//   question then being the first column left.
-// Any other table (a list of files, a comparison) gets nothing.
-const NUM_HEAD = /^(?:#|n[°º]|no\.?|num(?:[ée]ro)?\.?|id|q)$/i
-const NUM_CELL = /^(?:[#qd]|n[°º])?\s*\d{1,3}[.)]?$/i
-const QUESTION_HEAD = /question|d[ée]cision|choix|choice|to decide|à décider|à trancher/i
-const ADVICE_HEAD = /avis|recomm|suggestion|proposition|proposal|opinion|my take|my pick|conseil|advice/i
-// `all`: the whole table the row belongs to (its rows, their questions), when it has several rows.
-// `table`: rank of that table among the decision tables of its message, from 1.
-export interface DecisionRow { n: string, text: string, all?: { n: string, text: string } | null, table?: number }
-export function decisionRows(header: string[], rows: string[][]): DecisionRow[] | null {
-  const head = header.map(oneLine)
-  const body = rows.map(r => r.map(oneLine))
-  if (head.length < 2 || !body.length || body.some(r => r.length < head.length)) return null
-  const column = (i: number) => body.map(r => r[i]!)
-  const label = (cell: string) => cell.replace(/[.)]$/, '')
-  const num = head.findIndex((h, i) => NUM_HEAD.test(h) && column(i).every(c => NUM_CELL.test(c))
-    && new Set(column(i).map(c => label(c).toLowerCase())).size === body.length)
-  if (num < 0) return null
-  const others = head.map((_, i) => i).filter(i => i !== num)
-  const advice = others.filter(i => ADVICE_HEAD.test(head[i]!))
-  let question = others.find(i => QUESTION_HEAD.test(head[i]!) && !advice.includes(i))
-  question ??= others.find(i => column(i).every(isQuestion))
-  if (question === undefined && advice.length) question = others.find(i => !advice.includes(i))
-  if (question === undefined || column(question).some(c => !words(c))) return null
-  return body.map(r => ({ n: label(r[num]!), text: r[question]! }))
-}
+// would then be read against that one.
 
 // Row numbers as a reference names them: the numbers that are there, a run
 // of consecutive ones as a range ("1-4", "1-2,4", "Q1,Q3").

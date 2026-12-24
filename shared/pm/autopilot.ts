@@ -311,9 +311,10 @@ export const addedBySelf = (t: Pick<Task, 'addedBy' | 'log'>, key: string, by: s
 // A block the engine fixes itself (selfFix.ts) is stuck too, once, as it starts: with the
 // event on, the coordinator acts before the engine's failed fixes (its give-up still wakes it, as Engine);
 // nor a task stopped again right after the engine resumed it: the engine woke the coordinator for it (recovery.ts).
+// projects: each reason's own, in the same order.
 // skipped: questions not woken for, already answered by a tell (Task.answered).
 export function autopilotEvents(ap: Autopilot, tasks: Task[], seen: Record<string, TaskStatus>, self?: { key: string, by: string }) {
-  const now: Record<string, TaskStatus> = {}, reasons: string[] = [], skipped: string[] = [], projects = new Set<string>() // the reasons' projects
+  const now: Record<string, TaskStatus> = {}, reasons: string[] = [], skipped: string[] = [], projects: string[] = []
   for (const t of tasks) {
     const s = now[t.id] = taskStatus(t)
     const failed = s === 'ready' && t.step?.yourTurn?.reason === 'action'
@@ -329,10 +330,10 @@ export function autopilotEvents(ap: Autopilot, tasks: Task[], seen: Record<strin
     const kind = judgment ?? (ev && ap.events.includes(ev) ? ev : undefined)
     if (kind) {
       reasons.push(`${t.id} (${t.title}): ${kind}${kind !== 'added' && kind !== 'done' && kind !== 'ready' && why ? `: ${why.split('\n')[0]}` : ''}`)
-      projects.add(t.project)
+      projects.push(t.project)
     }
   }
-  return { seen: now, reasons, skipped, projects: [...projects] }
+  return { seen: now, reasons, skipped, projects }
 }
 
 // Commands that are the user's only, whatever the turn: the coordinator's
