@@ -347,16 +347,18 @@ function onKey(e: KeyboardEvent) {
     <template #footer>
       <div v-if="card" class="review-foot">
         <p v-if="done === 'fixing'" class="muted review-fixing" role="status" data-testid="review-fixing">{{ tl('The agent is fixing it') }}</p>
-        <div class="review-choices" aria-live="polite">
-          <template v-if="acts">
-            <UButton color="primary" size="xl" :icon="done === 'approved' ? 'i-lucide-check-check' : 'i-lucide-check'" :class="{ confirmed: done === 'approved' }" :loading="busy && !rejecting && !ending" :disabled="rejecting || !!ending || done === 'sent'" data-testid="review-approve" @click="approve">{{ done === 'approved' ? tl('Approved') : tl('Approve') }}</UButton>
-            <UButton color="error" variant="outline" size="xl" :icon="done === 'sent' ? 'i-lucide-check' : 'i-lucide-undo-2'" :class="{ confirmed: done === 'sent' }" :disabled="busy || rejecting || !!ending || done === 'approved'" data-testid="review-reject-open" @click="!done && (rejecting = true)">{{ done === 'sent' ? tl('Sent back') : tl('Reject') }}</UButton>
-          </template>
-          <template v-else>
-            <UButton v-if="kind === 'refused' && !gone" :color="fixes ? 'neutral' : 'primary'" :variant="fixes ? 'outline' : 'solid'" size="xl" icon="i-lucide-rotate-ccw" :loading="pressing" :disabled="busy" data-testid="review-retry" @click="press">{{ tl('Try again') }}</UButton>
-            <UButton color="neutral" variant="outline" size="xl" icon="i-lucide-square-arrow-out-up-right" data-testid="review-answer" @click="answer()">{{ tl('Open the task') }}</UButton>
-          </template>
-          <AgentButton :card="card" @opened="open = false" />
+        <div class="review-buttons">
+          <div class="review-choices" aria-live="polite">
+            <template v-if="acts">
+              <UButton color="primary" size="xl" :icon="done === 'approved' ? 'i-lucide-check-check' : 'i-lucide-check'" :class="{ confirmed: done === 'approved' }" :loading="busy && !rejecting && !ending" :disabled="rejecting || !!ending || done === 'sent'" data-testid="review-approve" @click="approve">{{ done === 'approved' ? tl('Approved') : tl('Approve') }}</UButton>
+              <UButton color="error" variant="outline" size="xl" :icon="done === 'sent' ? 'i-lucide-check' : 'i-lucide-undo-2'" :class="{ confirmed: done === 'sent' }" :disabled="busy || rejecting || !!ending || done === 'approved'" data-testid="review-reject-open" @click="!done && (rejecting = true)">{{ done === 'sent' ? tl('Sent back') : tl('Reject') }}</UButton>
+            </template>
+            <template v-else>
+              <UButton v-if="kind === 'refused' && !gone" :color="fixes ? 'neutral' : 'primary'" :variant="fixes ? 'outline' : 'solid'" size="xl" icon="i-lucide-rotate-ccw" :loading="pressing" :disabled="busy" data-testid="review-retry" @click="press">{{ tl('Try again') }}</UButton>
+              <UButton color="neutral" variant="outline" size="xl" icon="i-lucide-square-arrow-out-up-right" data-testid="review-answer" @click="answer()">{{ tl('Open the task') }}</UButton>
+            </template>
+            <AgentButton :card="card" @opened="open = false" />
+          </div>
           <span class="review-more" data-testid="review-more"><SpaceMenu :items="more" :title="card.title" :label="tl('More actions')" size="lg" /></span>
         </div>
         <nav class="review-nav" :aria-label="tl('Progress')">
@@ -412,12 +414,14 @@ function onKey(e: KeyboardEvent) {
 .review-done .review-restart { margin-top: 4px; }
 .review-done-icon { width: 32px; height: 32px; color: var(--done); }
 .review-foot { display: grid; gap: 8px; padding: 12px 16px 0; border-top: 1px solid var(--line-soft); }
-.review-choices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+/* The ⋯ menu beside the buttons, never alone on a line of its own when they wrap (phone). */
+.review-buttons { display: flex; align-items: flex-start; gap: 8px; }
+.review-choices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; min-width: 0; }
 .review-fixing { margin: 0; }
 .review-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 @media (max-width: 699px) {
   .review-choices > * { flex: 1 1 auto; justify-content: center; }
-  .review-choices > .review-more { flex: none; }
+  .review-buttons > .review-choices { flex: 1; }
   /* A field typed in (Reject's note, AppSheet `.typing`): the pinned choices
      hide, so they never cover the text; Send back stays under its field. */
   :global(.hw-sheet:has(> .typing) > [data-slot="footer"]:has(.review-foot)) { display: none; }
