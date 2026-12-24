@@ -85,6 +85,7 @@ export async function updateProject(store: PmStore, key: unknown, body: Record<s
   if (body.releaseIdleMinutes !== undefined && bearer(authorization)) throw new HerdrError('forbidden', 'Only the user sets when idle agents are released, in the project\'s settings')
   if (body.throttlePercent !== undefined && bearer(authorization)) throw new HerdrError('forbidden', 'Only the user sets the start throttle, in the project\'s settings')
   if ((body.onStateChange !== undefined || body.follow === 'onStateChange') && bearer(authorization)) throw new HerdrError('forbidden', 'Only the user sets the On state change command, in the project\'s settings')
+  if (body.stopWoken !== undefined && bearer(authorization)) throw new HerdrError('forbidden', 'Only the user sets whether a wake starts a stopped coordinator, in the project\'s settings')
   // { follow: <field> }: a member takes its workspace's value of that field again.
   if (body.follow !== undefined) {
     const project = await store.followWorkspace(key, body.follow)
@@ -93,6 +94,8 @@ export async function updateProject(store: PmStore, key: unknown, body: Record<s
   }
   const { update, errors } = cleanProjectUpdate(body)
   if (!update) throw new HerdrError('bad_input', errors.map(e => `${e.path}: ${e.message}`).join('; '))
+  // Any other project has its own coordinator: the choice is in that one's autopilot.
+  if (update.stopWoken !== undefined && !(await store.project(key))?.workspace) throw new HerdrError('refused', 'Only a workspace\'s project chooses this here: set it in the project\'s coordinator autopilot')
   // A member without a workflow of its own: its agents and worktree setup are
   // kept on it (overrides), never a copy of its workspace's workflow.
   if (body.prefs !== undefined) await store.setWorkflowSetup(key, { prefs: cleanPrefs(body.prefs) })

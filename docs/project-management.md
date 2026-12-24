@@ -992,24 +992,30 @@ weight that differs from the task type's.
 A wake never starts a coordinator you stopped: it waits, and is dropped after
 an hour. *Wake stopped coordinators* (Settings › Projects, off by default)
 changes that for every project: any wake (scheduled, a routine, a step check,
-an event, a reply, an incident, *Wake now*) starts the stopped coordinator with
+an event, a reply, an incident, *Wake now*) that comes while it is stopped
+starts the coordinator with
 its last conversation, whether its autopilot is on or not, then stops it again
-once there is nothing to coordinate. Each start uses tokens to read the
+once there is nothing to coordinate. A wake that was already waiting when you
+stopped it does not start it again. One never started is started too, with its
+own agent, once you have chosen that agent or turned its autopilot on. Each
+start uses tokens to read the
 conversation again. *When it is stopped, wake it*, in the project's Autopilot
 settings, is that project's own choice: *Default*, *On* or *Off*. A workspace's
-choice covers its members, which have no coordinator, so no choice, of their own.
+choice covers its members; a member's own choice, in its Autopilot tab, decides
+for the wakes about its tasks.
 
 It stops, as with *Stop the coordinator*, after about 2 minutes at rest: its
-wakes acked, no turn, background job or wait of its own, no question or
-proposal waiting for you. The project's log says *started the stopped
+wakes acked, no turn, background job or wait of its own (a pull request it
+watches with omp's `pr_monitor` counts), no question, card or
+proposal waiting for you. A question anywhere in its messages since the wake
+counts, as those the conversation gives a Reply button. The project's log says *started the stopped
 coordinator for wake* and *stopped again after wake … : nothing to coordinate*.
 It stays up once you open its conversation or write to it (through Alfred
-too), and one you started is never stopped. A coordinator your report or
-*Ask the coordinator* started stops again the same way, and one a restart ended
-in between resumes first. A start that fails is logged and not tried again for
-that wake. Not covered: Alfred, a coordinator never started, and Antigravity,
-which cannot resume its conversation. A pull request a coordinator only watches
-from inside its own program is not seen as a wait.
+too), and one you started is never stopped, by your report or
+*Ask the coordinator* included. One a restart ended
+in between resumes first. A start that fails is logged and not tried again
+until something new wakes it. Not covered: Alfred, and Antigravity,
+which cannot resume its conversation.
 
 ### Who sends a wake
 

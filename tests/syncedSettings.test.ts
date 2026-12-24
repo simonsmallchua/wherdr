@@ -182,6 +182,23 @@ describe('settings kept on the server', () => {
   })
 })
 
+describe('the server\'s settings applied once', () => {
+  it('is said after a successful load, not after a failed one or another device\'s change', async () => {
+    let down = true, applied = 0
+    const sync = createSettingsSync({
+      local: { get: () => null, set: () => {}, remove: () => {} },
+      transport: { get: async () => { if (down) throw new Error('offline'); return {} }, post: async () => ({}) },
+      onServer: () => { applied++ },
+    })
+    await sync.load()
+    sync.receive({ theme: 'nord' })
+    expect(applied).toBe(0)
+    down = false
+    await sync.load()
+    expect(applied).toBe(1)
+  })
+})
+
 describe('changes left by the previous page', () => {
   it('a change made just before a reload goes out on the next load, and wins', async () => {
     const { server, device } = fakeServer({ theme: 'nord' })

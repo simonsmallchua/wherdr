@@ -20,3 +20,26 @@ it('closes from the close cross, shown beside the options menu', async () => {
     await vi.waitFor(() => expect(w.emitted('close')).toHaveLength(1))
   } finally { w.unmount() }
 })
+
+it('a workspace member chooses for its own wakes, and Default clears its choice', async () => {
+  const posts: Record<string, unknown>[] = []
+  const member = { ...project, workspace: 'CO', stopWoken: true } as Project
+  vi.stubGlobal('fetch', vi.fn(async (_: unknown, init?: RequestInit) => {
+    if (init?.body) posts.push(JSON.parse(String(init.body)))
+    return new Response(JSON.stringify({ project: member, workflow: null, log: [] }), { headers: { 'content-type': 'application/json' } })
+  }))
+  const w = await mountSuspended(ProjectSheet, { props: { project: member, tab: 'autopilot' }, global: { stubs: { ProjectMachines: true, ProjectShownIn: true } }, attachTo: document.body })
+  try {
+    const picker = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-testid="member-stop-woken"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    const choices = [...picker.querySelectorAll<HTMLElement>('button, input')]
+    expect(choices).toHaveLength(3)
+    choices[2]!.click()
+    await vi.waitFor(() => expect(posts.some(x => x.stopWoken === false)).toBe(true), { timeout: 4000 })
+    choices[0]!.click()
+    await vi.waitFor(() => expect(posts.some(x => x.stopWoken === null)).toBe(true), { timeout: 4000 })
+  } finally { w.unmount() }
+})

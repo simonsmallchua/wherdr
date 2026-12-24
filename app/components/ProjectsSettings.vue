@@ -136,7 +136,8 @@ const noneText = (what: 'project' | 'workspace') => (searching.value ? tl(`No ${
           <b>{{ tl('Wake stopped coordinators') }}</b>
           <small>{{ tl('A wake starts a stopped coordinator with its last conversation, then stops it again once there is nothing to coordinate, unless you opened it. Each start uses tokens to read the conversation again. Off, its wakes do not start it. A project can choose otherwise in its Autopilot tab.') }}</small>
         </span>
-        <USwitch :model-value="stopWokenCoordinators" size="xl" data-testid="pm-stop-woken" @update:model-value="setStopWoken" />
+        <SettingsSkeleton v-if="!settingsLoaded" kind="switch" />
+        <USwitch v-else :model-value="stopWokenCoordinators" size="xl" data-testid="pm-stop-woken" @update:model-value="setStopWoken" />
       </label>
       <div v-if="data.projects.length && (barTabs.length || searchable)" class="pm-filter">
         <SettingsChoice v-if="barTabs.length" v-model="tabPick" :items="tabItems" class="pm-tab" :label="tl('Tab')" data-testid="pm-tab" />

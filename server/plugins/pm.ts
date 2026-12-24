@@ -22,6 +22,8 @@ import { repairDoneTasks } from '../utils/pmStop'
 import { wakeTick } from '../utils/pmWakes'
 import { mechanicTick } from '../utils/pmMechanic'
 import { resumeCoordinators } from '../utils/pmCoordinatorResume'
+import { visitedWoken } from '../utils/pmCoordinatorRest'
+import { onFirstVisit } from '../utils/pmTalk'
 import { pmStore } from '../utils/pmStore'
 import { decisionsTick } from '../utils/pmDecisions'
 import { needsHumanTick } from '../utils/pmNeedsHuman'
@@ -57,6 +59,7 @@ const every = (name: string, ms: number, fn: (doing: (what: string) => void) => 
 export default defineNitroPlugin((nitroApp) => {
   // A project's On state change command, in the background (pmOnState.ts).
   pmStore().onStateChanges((t, states) => { void runOnState({ ...coreAdminDeps(), store: pmStore() }, t, states).catch(() => {}) })
+  onFirstVisit((terminal) => { void visitedWoken(pmStore(), terminal).catch(() => {}) })
   void repairDoneTasks(pmStore()).catch(() => {})
   // Every 10 s for 5 min, then once a minute until herdr-core answers (said once in the log).
   let tries = 0

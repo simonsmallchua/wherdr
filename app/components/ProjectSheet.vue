@@ -9,7 +9,8 @@
 // removes the project. Guards: ProjectGuards. Automations: ProjectAutomations,
 // this project's only. Autopilot: CoordinatorAutopilot, the one in the
 // coordinator window (both read the shared coordinators, so a save in one
-// shows in the other), and a link to the pace of every account. A
+// shows in the other), and a link to the pace of every account. A workspace's
+// member has no coordinator: only whether its wakes start the workspace's. A
 // coordinator's proposed workflow change: a badge on Workflow, its first row
 // there with Accept / Refuse (as the chat's card) and See all changes, the
 // review (ProposalReview), opened at once when the URL asks (`review=1`).
@@ -51,7 +52,7 @@ const ready = ref<Record<string, string>>({}) // each other machine's last readi
 const loaded = ref(false)
 const error = ref('')
 const busy = ref('')
-const form = reactive({ name: '', coordinatorName: '', key: '', color: '', base: '', branchName: '', commitMessage: '', onStateCommand: '', onStateEvents: ['done'] as string[], onStateRepeat: false, archiveAfter: '', releaseIdle: String(DEFAULT_RELEASE_IDLE_MIN), throttle: 'off', deleteBranch: true, agent: '', model: '', reviewAgent: '', reviewModel: '', reviewFallbackAgent: '', reviewFallbackModel: '', reach: {} as Record<string, string> })
+const form = reactive({ name: '', coordinatorName: '', key: '', color: '', base: '', branchName: '', commitMessage: '', onStateCommand: '', onStateEvents: ['done'] as string[], onStateRepeat: false, archiveAfter: '', releaseIdle: String(DEFAULT_RELEASE_IDLE_MIN), throttle: 'off', deleteBranch: true, agent: '', model: '', reviewAgent: '', reviewModel: '', reviewFallbackAgent: '', reviewFallbackModel: '', reach: {} as Record<string, string>, stopWoken: 'default' as 'default' | 'on' | 'off' })
 // A new non-Antigravity fallback needs its own model before replacing Antigravity.
 let fallbackFromAgy = false
 const others = computed(() => (props.projects ?? []).filter(x => x.key !== p.value.key))
@@ -79,7 +80,7 @@ async function load(x = p.value) {
   loaded.value = true
 }
 // A workspace's base, branch name, archive delay and delete-branch are in its shared settings (liftShared).
-const fill = (raw: Project, prefs: Prefs, x = liftShared(raw)) => Object.assign(form, { name: x.name, coordinatorName: x.coordinatorName ?? '', key: shownKey(x), color: x.color ?? '', base: x.base ?? '', branchName: x.branchName ?? '', commitMessage: (x.kind === 'workspace' ? x.shared?.commitMessage : x.commitMessage) ?? '', ...onStateForm(x.kind === 'workspace' ? x.shared?.onStateChange : x.onStateChange), archiveAfter: String(archiveDays(x)), releaseIdle: String(x.releaseIdleMinutes ?? DEFAULT_RELEASE_IDLE_MIN), throttle: String(throttleOf(x) ?? 'off'), deleteBranch: x.deleteBranch !== false, agent: prefs.agent ?? '', model: prefs.model ?? '', reviewAgent: prefs.reviewAgent ?? '', reviewModel: prefs.reviewModel ?? '', reviewFallbackAgent: prefs.reviewFallbackAgent ?? '', reviewFallbackModel: prefs.reviewFallbackModel ?? '', reach: Object.fromEntries((x.reach ?? []).map(r => [r.project, r.level])) })
+const fill = (raw: Project, prefs: Prefs, x = liftShared(raw)) => Object.assign(form, { name: x.name, coordinatorName: x.coordinatorName ?? '', key: shownKey(x), color: x.color ?? '', base: x.base ?? '', branchName: x.branchName ?? '', commitMessage: (x.kind === 'workspace' ? x.shared?.commitMessage : x.commitMessage) ?? '', ...onStateForm(x.kind === 'workspace' ? x.shared?.onStateChange : x.onStateChange), archiveAfter: String(archiveDays(x)), releaseIdle: String(x.releaseIdleMinutes ?? DEFAULT_RELEASE_IDLE_MIN), throttle: String(throttleOf(x) ?? 'off'), stopWoken: x.stopWoken === undefined ? 'default' : x.stopWoken ? 'on' : 'off', deleteBranch: x.deleteBranch !== false, agent: prefs.agent ?? '', model: prefs.model ?? '', reviewAgent: prefs.reviewAgent ?? '', reviewModel: prefs.reviewModel ?? '', reviewFallbackAgent: prefs.reviewFallbackAgent ?? '', reviewFallbackModel: prefs.reviewFallbackModel ?? '', reach: Object.fromEntries((x.reach ?? []).map(r => [r.project, r.level])) })
 // The On state change command and its events (none set: done ticked, for a first command).
 const onStateForm = (o?: OnStateChange) => ({ onStateCommand: o?.command ?? '', onStateEvents: o ? [...o.events] : ['done'], onStateRepeat: o?.repeatWaits === true })
 const onStateBody = () => ({ command: form.onStateCommand, events: form.onStateEvents, ...(form.onStateRepeat && form.onStateEvents.includes('waits') ? { repeatWaits: true } : {}) })
@@ -135,8 +136,8 @@ const followed = (x: Project) => {
 // following its workspace (its working branch, agents, worktree setup...),
 // and an unchanged agent never writes a workflow.
 const fields = () => {
-  const { name, coordinatorName, key: _k, color: _c, base, branchName, commitMessage, onStateCommand: _oc, onStateEvents: _oe, onStateRepeat: _or, archiveAfter, releaseIdle, throttle, deleteBranch, reach, ...prefs } = form
-  return { name, coordinatorName, base, branchName, commitMessage, onStateChange: onStateBody(), archiveAfter: Number(archiveAfter), releaseIdleMinutes: releaseIdle === 'never' ? 'never' : Number(releaseIdle), throttlePercent: throttle === 'off' ? null : Number(throttle), deleteBranch, reach: Object.entries(reach).map(([project, level]) => ({ project, level })), ...(workflow.value ? { prefs, worktree: setupBody() } : {}), ...(wsKind.value ? { instructionsFiles: instrBody() } : {}), ...(wsKind.value === 'workspace' ? { rootSkills: instr.rootSkills !== 'off' } : {}) } as Record<string, unknown>
+  const { name, coordinatorName, key: _k, color: _c, base, branchName, commitMessage, onStateCommand: _oc, onStateEvents: _oe, onStateRepeat: _or, archiveAfter, releaseIdle, throttle, deleteBranch, reach, stopWoken, ...prefs } = form
+  return { name, coordinatorName, base, branchName, commitMessage, onStateChange: onStateBody(), archiveAfter: Number(archiveAfter), releaseIdleMinutes: releaseIdle === 'never' ? 'never' : Number(releaseIdle), throttlePercent: throttle === 'off' ? null : Number(throttle), deleteBranch, reach: Object.entries(reach).map(([project, level]) => ({ project, level })), ...(workflow.value ? { prefs, worktree: setupBody() } : {}), ...(wsKind.value ? { instructionsFiles: instrBody() } : {}), ...(wsKind.value === 'workspace' ? { rootSkills: instr.rootSkills !== 'off' } : {}), ...(wsKind.value === 'member' ? { stopWoken: stopWoken === 'default' ? null : stopWoken === 'on' } : {}) } as Record<string, unknown>
 }
 const snap = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, JSON.stringify(v)]))
 let sentWas: Record<string, string> = {}
@@ -311,6 +312,17 @@ const workflowChanged = () => { load().catch((e) => { error.value = (e as Error)
 const workflowTab = ref<InstanceType<typeof ProjectWorkflow>>()
 
 const coordinator = computed(() => projectCoordinators.value.find(c => c.project === p.value.key))
+// A member's wakes start its workspace's coordinator: Default follows that one's
+// choice, else wherdr's setting; no value until both are read.
+const stopWokenItems = computed(() => {
+  const own = projectCoordinators.value.find(c => c.project === p.value.workspace)?.autopilot?.stopWoken
+  const on = coordinatorsLoaded.value && (own !== undefined || settingsLoaded.value) ? own ?? stopWokenCoordinators.value : undefined
+  return [
+    { value: 'default' as const, label: tl(on === undefined ? 'Default' : `Default (${on ? 'On' : 'Off'})`), description: tl('As in its workspace.') },
+    { value: 'on' as const, label: tl('On'), description: tl('Wakes about this project\'s tasks start the workspace\'s stopped coordinator, then it stops again.') },
+    { value: 'off' as const, label: tl('Off'), description: tl('Wakes about this project\'s tasks do not start it.') },
+  ]
+})
 // A member's own saved workflow can be renamed without giving the member a coordinator.
 const proposalOwner = computed(() => coordinator.value ?? (loadedRename.value && { project: p.value.key, name: p.value.name, proposal: loadedRename.value }))
 const reviewOpen = ref(!!props.review)
@@ -610,7 +622,14 @@ async function remove() {
         <ProjectAutomations v-else-if="tab === 'automations'" :project="p.key" :name="p.name" />
         <template v-else-if="tab === 'autopilot'">
           <PartHead part="autopilot" :project="p.key" class="pm-part" />
-          <CoordinatorAutopilot v-if="coordinator" ref="autopilot" data-ui-target="project.autopilot" :c="coordinator" />
+          <div v-if="wsKind === 'member'" class="pm-field pm-member-autopilot" data-ui-target="project.autopilot">
+            <p class="muted settings-hint">{{ tl(`${wsName}'s coordinator handles this project's tasks.`) }}</p>
+            <span class="field-label">{{ tl('When it is stopped, wake it') }}<SavedMark :s="auto.state.stopWoken" /></span>
+            <SettingsChoice v-if="loaded" v-model="form.stopWoken" :items="stopWokenItems" :label="tl('When it is stopped, wake it')" data-testid="member-stop-woken" />
+            <span v-else-if="!error" class="skel h-11" aria-hidden="true" />
+            <small v-if="auto.errors.stopWoken" class="form-error pm-field-error" role="alert">{{ t(auto.errors.stopWoken) }}</small>
+          </div>
+          <CoordinatorAutopilot v-else-if="coordinator" ref="autopilot" data-ui-target="project.autopilot" :c="coordinator" />
           <p v-else-if="coordinatorsLoaded" class="muted settings-hint">{{ tl('This project has no coordinator yet.') }}</p>
           <UButton to="/settings?section=pacing" color="neutral" variant="ghost" size="lg" icon="i-lucide-gauge">{{ tl('Pace of every account') }}</UButton>
         </template>
@@ -630,6 +649,7 @@ async function remove() {
 .pm-id { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .pm-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .pm-base-pick { width: min(100%, 320px); }
+.pm-member-autopilot { margin-bottom: 14px; }
 .pm-key { width: min(100%, 160px); }
 .pm-key-row { display: flex; align-items: center; gap: 10px; }
 /* The palette: small squares, each in a 44 px button; the picked one framed.

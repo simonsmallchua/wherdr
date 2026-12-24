@@ -39,7 +39,8 @@ function readPending(raw: string | null): Map<SyncedSetting, string | null> {
   return out
 }
 
-export function createSettingsSync(opts: { local: LocalStore, transport?: SettingsTransport, delay?: number }) {
+// onServer: the server's whole map was applied (a load or a flush succeeded).
+export function createSettingsSync(opts: { local: LocalStore, transport?: SettingsTransport, delay?: number, onServer?: () => void }) {
   const { local } = opts
   let transport = opts.transport
   const delay = opts.delay ?? 300
@@ -73,6 +74,7 @@ export function createSettingsSync(opts: { local: LocalStore, transport?: Settin
   function applyServer(map: SettingsPatch, full: boolean) {
     const keys = full ? SYNCED_SETTINGS : Object.keys(map).filter(isSyncedSetting)
     for (const key of keys) applyIncoming(key, map[key] ?? null, true)
+    if (full) opts.onServer?.()
   }
 
   async function flush(): Promise<boolean> {

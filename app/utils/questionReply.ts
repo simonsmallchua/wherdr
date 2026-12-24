@@ -13,64 +13,8 @@
 // be quoted the same way, to discuss it: a small "↳" after a question, a grey
 // one after a point (on hover on a computer), drawn by main.css.
 import { type Reference, type TextRef, decisionRef, pointRef, isRefLine, refLine, refsIn, sameRef, tableId } from '../../shared/reference'
+import { isQuestion, oneLine, questionsIn, words } from '../../shared/questions'
 import { createRenderCache } from './renderCache'
-
-const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim()
-// What may close a question after its "?": quotes, brackets, emphasis, spaces.
-const QUESTION_END = /\?[\s"'»”’)\]*_~]*$/
-// A "?" closed by a quote mark belongs to quoted words (what the user asked,
-// a label): 'You asked "can it be faster?"' is a statement.
-const QUOTED_END = /\?\s*["'»”’][\s"'»”’)\]*_~]*$/
-// Sentence boundary: end punctuation (and its closers) followed by a space,
-// so that "v1.2" or "?x=1" never cuts a sentence; never before a French
-// spaced "?", "!", ":" or ";" ("en Ethernet… ?"), nor before a lowercase
-// letter ('"Why?" you asked', "e.g. this").
-const SENTENCE_BREAK = /(?<=[.!?…]["'»”’)\]*_~]*)\s+(?=[^?!:;»\p{Ll}])/gu
-// A statement that answers the question before it: the agent was not asking.
-const SELF_ANSWER = /^[\s"'«“‘(*_~]*(?:yes|yep|no|nope|because|oui|non|si|parce\s+qu|car)(?![\p{L}\p{N}])/iu
-const words = (s: string) => s.match(/[\p{L}\p{N}]+/gu)?.length || 0
-const isQuestion = (s: string) => QUESTION_END.test(s) && !QUOTED_END.test(s) && words(s) > 0
-
-// A question of a block of text: its words on one line, and where it sits in
-// the block (`end` is right after its "?" and what closes it).
-export interface Question { text: string, start: number, end: number }
-
-// Questions asked by a block of text, in order. Consecutive question
-// sentences are one question to answer ("Shall I push? Or wait?"); sentences
-// that are not questions separate them, wherever they are in the block:
-//   "Done. Shall I start step 1 now? A slot is free." → "Shall I start step 1 now?"
-// A question the block answers itself ("Is it done? Yes.") or a one-word
-// lead-in to a statement ("Why? Because…") is not one to reply to.
-export function questionsIn(text: string): Question[] {
-  if (!text.includes('?')) return []
-  const sentences: { start: number, end: number, q: boolean }[] = []
-  let from = 0
-  const push = (to: number) => {
-    const raw = text.slice(from, to)
-    const start = from + raw.length - raw.trimStart().length
-    const end = from + raw.trimEnd().length
-    if (end > start) sentences.push({ start, end, q: isQuestion(text.slice(start, end)) })
-  }
-  for (const m of text.matchAll(SENTENCE_BREAK)) {
-    push(m.index)
-    from = m.index + m[0].length
-  }
-  push(text.length)
-  const out: Question[] = []
-  for (let i = 0; i < sentences.length; i++) {
-    if (!sentences[i]!.q) continue
-    let j = i
-    while (j + 1 < sentences.length && sentences[j + 1]!.q) j++
-    const start = sentences[i]!.start
-    const end = sentences[j]!.end
-    const next = sentences[j + 1]
-    const q = oneLine(text.slice(start, end))
-    const rhetorical = next && (SELF_ANSWER.test(text.slice(next.start, next.end)) || (i === j && words(q) < 2))
-    if (!rhetorical) out.push({ text: q, start, end })
-    i = j
-  }
-  return out
-}
 
 // References of a draft (see shared/reference.ts): one line each.
 export const quotesIn = refsIn

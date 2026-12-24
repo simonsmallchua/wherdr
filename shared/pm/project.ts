@@ -47,6 +47,7 @@ export interface Project {
   releaseIdleMinutes?: ReleaseIdle // minutes its tasks' idle agents are kept while the task waits for the user or in the merge queue before they are released, or 'never'; missing: 10 (release.ts). Its own, never a workspace's shared value
   throttlePercent?: number // no task of it starts on a machine whose memory use or load per core is at or above this % (throttle.ts); missing: off. Its own, never a workspace's shared value
   reach?: Reach[] // other projects its coordinator may read or act on (reach.ts); missing: none
+  stopWoken?: boolean // a member's own choice: its wakes start its workspace's stopped coordinator (stopsWoken); missing: its workspace's
   // A workspace (workspace.ts): git false, path its root folder, in tab group
   // `group`, its members take `shared`. A member names its workspace's key and
   // the shared fields it sets itself; read it through effectiveProject.
@@ -62,7 +63,7 @@ export interface Project {
 }
 
 // template: a library template id or example:<id>, copied into the project's workflow.
-export type ProjectInput = Omit<Project, 'addedAt' | 'from' | 'label' | 'aliases' | 'kind' | 'group' | 'shared' | 'workspace' | 'overrides' | 'preferredMachine' | 'offlineFallback'> & { template?: string }
+export type ProjectInput = Omit<Project, 'addedAt' | 'from' | 'label' | 'aliases' | 'kind' | 'group' | 'shared' | 'workspace' | 'overrides' | 'preferredMachine' | 'offlineFallback' | 'stopWoken'> & { template?: string }
 export interface TemplateInfo { id: string, version?: number }
 // GET /api/pm/overview: the switch, projects and templates, never the tasks (the board reads those).
 export interface PmOverview { enabled: boolean, projects: Project[], templates: TemplateInfo[] }
@@ -80,7 +81,7 @@ export const isGitBranch = (b: string) => b !== '' && b !== '@' && !/[\x00-\x20\
 export const isTemplateId = (id: unknown): id is string => typeof id === 'string' && ID_RE.test(id)
 
 const KEY_HINT = '2 to 10 letters or digits, starting with a letter'
-export interface ProjectUpdate { name?: string, coordinatorName?: string, base?: string, key?: string, color?: ProjectColor, machines?: string[], clones?: Record<string, string>, paused?: string[], preferredMachine?: string, offlineFallback?: boolean, placement?: Strategy, branchName?: string, commitMessage?: string, onStateChange?: OnStateChange | '', archiveAfter?: number, deleteBranch?: boolean, releaseIdleMinutes?: ReleaseIdle, throttlePercent?: number | null, reach?: Reach[], instructionsFiles?: string[] | null, rootSkills?: boolean }
+export interface ProjectUpdate { name?: string, coordinatorName?: string, base?: string, key?: string, color?: ProjectColor, machines?: string[], clones?: Record<string, string>, paused?: string[], preferredMachine?: string, offlineFallback?: boolean, placement?: Strategy, branchName?: string, commitMessage?: string, onStateChange?: OnStateChange | '', archiveAfter?: number, deleteBranch?: boolean, releaseIdleMinutes?: ReleaseIdle, throttlePercent?: number | null, reach?: Reach[], instructionsFiles?: string[] | null, rootSkills?: boolean, stopWoken?: boolean | null }
 
 // A project's coordinator is named after the project unless the user named it.
 export const projectCoordinatorName = (p: { name: string, coordinatorName?: string }) => p.coordinatorName || p.name
@@ -223,6 +224,10 @@ export function cleanProjectUpdate(raw: unknown): { update?: ProjectUpdate, erro
   if (o.throttlePercent !== undefined) {
     if (o.throttlePercent !== null && !isThrottlePercent(o.throttlePercent)) errors.push({ path: 'throttlePercent', message: THROTTLE_ERROR })
     else update.throttlePercent = o.throttlePercent
+  }
+  if (o.stopWoken !== undefined) {
+    if (o.stopWoken !== null && typeof o.stopWoken !== 'boolean') errors.push({ path: 'stopWoken', message: 'true, false or null' })
+    else update.stopWoken = o.stopWoken
   }
   if (o.deleteBranch !== undefined) {
     if (typeof o.deleteBranch !== 'boolean') errors.push({ path: 'deleteBranch', message: 'true or false' })

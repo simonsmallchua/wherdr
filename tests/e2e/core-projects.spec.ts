@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { startCore, type Call } from './core'
+import { fixture, startCore, type Call } from './core'
 
 // A project's settings on the built server: a project added from an example
 // gets its own workflow, a branch protected in the Guards tab is saved, and a
@@ -77,6 +77,55 @@ test('project settings: added from an example, a branch protected, a proposal ac
     await expect(page.getByTestId('workflow-proposal')).toHaveCount(0)
     const after = (await api(page, '/api/pm/project?key=WEB')).workflow
     expect(after).toMatchObject({ instructions: 'Run the tests first.', version: workflow.version + 1, guards: { protected: ['main', 'release'] } })
+  } finally {
+    await core.stop()
+  }
+})
+
+// The stop after 2 min at rest is covered lower (tests/pmCoordinatorRest.test.ts).
+test('a wake starts a stopped coordinator, and opening its conversation makes it the user\'s', async ({ page }) => {
+  let data = ''
+  const old = 'host-a/t1', woken = { ...fixture.inventory.terminals[0]!, name: 'web-coordinator', template: 'claude', argv: ['claude'], status: { state: 'idle', app: 'claude' } }
+  const record = () => join(data, 'projects', 'coordinators', 'WEB.json')
+  const saved = async () => JSON.parse(await readFile(record(), 'utf8'))
+  let up = false
+  const core = await startCore((call) => {
+    const gone = call.params?.terminal === old
+    if (call.method === 'machine.exec') return exec(call)
+    if (call.method === 'terminal.list') return { ...fixture.inventory, terminals: up ? [woken] : [] }
+    if (call.method === 'terminal.run') { up = true; return { address: woken.address } }
+    if (call.method === 'terminal.get') return gone ? { state: 'finished', reason: 'killed', finished_ms: 1000 } : { state: 'live', status: { state: 'idle' } }
+    if (call.method === 'terminal.read') return { text: '' }
+    return undefined
+  }, async (dir) => {
+    data = dir
+    await mkdir(join(dir, 'projects', 'coordinators'), { recursive: true })
+    await writeFile(join(dir, 'projects', 'pm.json'), JSON.stringify({ v: 1, enabled: true }))
+    await writeFile(join(dir, 'projects', 'projects.json'), JSON.stringify({ v: 1, projects: [{ key: 'WEB', name: 'Web', machine: '', path: '/workspace/web', git: false, addedAt: 1 }] }))
+    await writeFile(join(dir, 'projects', 'coordinators', 'WEB.json'), JSON.stringify({ project: 'WEB', tokenHash: '', terminal: old, ran: { program: 'claude' } }))
+  })
+  const runs = () => core.calls.filter(c => c.method === 'terminal.run')
+  try {
+    await core.open(page, '/#/settings?section=projects')
+    const setting = page.getByTestId('pm-stop-woken')
+    await expect(setting).toHaveAttribute('aria-checked', 'false')
+    await setting.click()
+    await expect(setting).toHaveAttribute('aria-checked', 'true')
+    await expect.poll(async () => JSON.stringify(await api(page, '/api/settings'))).toContain('"stopWokenCoordinators":"1"')
+
+    await page.goto(`${core.url}/#/settings?section=projects&project=WEB&tab=autopilot`)
+    await page.getByTestId('autopilot-tab-activity').click()
+    await page.getByTestId('autopilot-run-now').click()
+    await expect.poll(() => runs().length).toBe(1)
+    expect(runs()[0]!.params.line).toContain('--continue')
+    await expect.poll(async () => (await saved()).wokenBy?.terminal).toBe(woken.address)
+
+    await page.goto(core.url)
+    await page.reload()
+    await page.getByRole('button', { name: /web-coordinator|Web/ }).first().click()
+    await expect.poll(async () => (await saved()).wokenBy).toBeUndefined()
+    expect((await saved()).terminal).toBe(woken.address)
+    expect(core.calls.filter(c => c.method === 'terminal.kill' && c.params.terminal === woken.address)).toEqual([])
   } finally {
     await core.stop()
   }

@@ -10,7 +10,10 @@ const local: LocalStore = {
   set(k, v) { try { localStorage.setItem(k, v) } catch { /* storage unavailable */ } },
   remove(k) { try { localStorage.removeItem(k) } catch { /* storage unavailable */ } },
 }
-export const settingsSync = createSettingsSync({ local })
+// False until the server's settings were applied once since the page loaded: a
+// fresh device's defaults are not the user's values.
+export const settingsLoaded = ref(false)
+export const settingsSync = createSettingsSync({ local, onServer: () => { settingsLoaded.value = true } })
 // The server side (`api`) is plugged in by useHerdr.ts, which imports this file.
 if (import.meta.client) {
   window.addEventListener('storage', (event) => {

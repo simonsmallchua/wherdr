@@ -20,6 +20,7 @@ import { isSlashCommand } from '../../shared/queuedMatch'
 import { coordinatorKey } from '../../shared/pm/workspace'
 import { enqueue, replyAfter } from '../../shared/pm/wakes'
 import type { Run, Task } from '../../shared/pm/run'
+import { hearsWakes } from './pmCoordinatorRest'
 import type { PmStore } from './pmStore'
 
 export const SAID_CHARS = 80, WAKE_CHARS = 120, ANSWER_CHARS = 400
@@ -72,13 +73,13 @@ const newId = () => randomUUID().replace(/-/g, '').slice(0, 8)
 // One at a time: replies made together join one wake instead of each making its own.
 let waking: Promise<unknown> = Promise.resolve()
 
-// Wakes the task's coordinator (when it runs) with `reason`: joins its pending reply wake for the task,
+// Wakes the task's coordinator (when it has run, or a wake may start it) with `reason`: joins its pending reply wake for the task,
 // whose delivery waits for more replies (replyAfter). Returns whether a wake carries it.
 function wakeReply(store: PmStore, task: Pick<Task, 'id' | 'project'>, reason: string, now: number): Promise<boolean> {
   const woke = waking.then(async () => {
     const projects = await store.projects(), key = coordinatorKey(task.project, projects)
-    if (!(await store.coordinator(key))?.terminal) return false
-    const w = enqueue(await store.wakes(), key, [reason], now, newId(), false, { kind: 'reply', about: `${task.id} (reply)` })
+    if (!(await hearsWakes(store, key, task.project))) return false
+    const w = enqueue(await store.wakes(), key, [reason], now, newId(), false, { kind: 'reply', about: `${task.id} (reply)`, projects: [task.project] })
     await store.saveWakes([{ ...w, after: replyAfter(w.createdAt, now) }])
     return true
   })

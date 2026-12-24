@@ -62,7 +62,7 @@ const EVENT_LINE: Record<AutopilotEvent, [string, string]> = {
 }
 // What a wake does when this coordinator is stopped: wherdr's setting, or its own choice.
 const STOP_WOKEN = computed(() => [
-  { value: 'default' as const, label: tl(`Default (${stopWokenCoordinators.value ? 'On' : 'Off'})`), description: tl('As in Settings › Projects.') },
+  { value: 'default' as const, label: tl(settingsLoaded.value ? `Default (${stopWokenCoordinators.value ? 'On' : 'Off'})` : 'Default'), description: tl('As in Settings › Projects.') },
   { value: 'on' as const, label: tl('On'), description: tl('A wake starts it, then it stops again once there is nothing to coordinate, unless you opened it. Each start uses tokens to read its conversation again.') },
   { value: 'off' as const, label: tl('Off'), description: tl('Its wakes do not start it.') },
 ])
@@ -168,10 +168,10 @@ const counters = computed(() => props.c.limits
     <slot name="activity" />
     <div class="ap-head">
       <span class="ap-count mono-label" data-testid="autopilot-counters">{{ counters }}</span>
-      <UButton type="button" color="neutral" variant="outline" size="lg" icon="i-lucide-play" :disabled="busy || !c.terminal" data-testid="autopilot-run-now" @click="runNow">{{ tl('Wake now') }}</UButton>
+      <UButton type="button" color="neutral" variant="outline" size="lg" icon="i-lucide-play" :disabled="busy || !(c.terminal || c.startable)" data-testid="autopilot-run-now" @click="runNow">{{ tl('Wake now') }}</UButton>
     </div>
     <p class="muted" data-testid="autopilot-run-now-hint">{{ tl('Wakes the coordinator now with its goal, without waiting for a timed wake.') }}</p>
-    <p v-if="!c.terminal" class="muted">{{ tl('Start the coordinator to wake it.', 'Lance le coordinateur pour le réveiller.') }}</p>
+    <p v-if="!(c.terminal || c.startable)" class="muted">{{ tl('Start the coordinator to wake it.', 'Lance le coordinateur pour le réveiller.') }}</p>
     <p v-else-if="sent" class="muted" role="status">{{ tl('Queued: it goes as soon as the coordinator is idle.', 'En file : il part dès que le coordinateur est inactif.') }}</p>
     <AutopilotTimeline :c="c" />
     </div>

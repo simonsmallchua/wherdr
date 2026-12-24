@@ -8,9 +8,8 @@ import { taskPlan } from '../../shared/pm/run'
 import { currentStep, durationMs, initialState } from '../../shared/pm/steps'
 import { shotUrl } from '../../shared/pm/shots'
 import { shownTaskId } from '../../shared/pm/projectKey'
-import { noteTurn, startCoordinator, type CoordinatorUrls } from './pmCoordinator'
+import { launchSettled, noteTurn, startCoordinator, type CoordinatorUrls } from './pmCoordinator'
 import { noteBack } from './pmStall'
-import { stopsAfterWake, wokenAgain } from './pmCoordinatorRest'
 import type { CoreAdminDeps } from './coreCreate'
 import type { PmStore } from './pmStore'
 import { HerdrError } from './herdr'
@@ -78,14 +77,13 @@ export async function withdrawReport(store: PmStore, id: unknown) {
 // run starts with it as its first message.
 async function toCoordinator(deps: Deps, project: string, msg: string, said: string, urls: CoordinatorUrls) {
   // A member's task: its workspace's coordinator.
-  const key = coordinatorKey(project, await deps.store.projects()), c = await deps.store.coordinator(key)
+  const key = coordinatorKey(project, await deps.store.projects())
+  // One a wake is starting now gets the message, rather than a second start in its place.
+  await launchSettled(key)
+  const c = await deps.store.coordinator(key)
   // A shell kept across a herdr-core restart is no coordinator: started again (the shell killed).
   const live = c?.terminal && await deps.call<CoreTerminal>('terminal.get', { terminal: c.terminal }, 3000).then(programRuns, () => false)
-  const at = Date.now()
-  let started: string | undefined
   if (live) await deps.call('terminal.send', { terminal: c!.terminal, text: msg }, 30000)
-  else started = (await startCoordinator(deps, key, {}, urls, [msg])).terminal
+  else await startCoordinator(deps, key, {}, urls, [msg])
   await noteTurn(deps.store, key, 'user', said)
-  // It ran only for this message: it stops again once handled, as after a wake.
-  if (started && await stopsAfterWake(deps.store, key)) await wokenAgain(deps.store, key, started, { what: 'your message about a task', at })
 }

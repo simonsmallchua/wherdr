@@ -1,6 +1,6 @@
 // Claude Code's background jobs (WHR-625): the list from its transcript, their output, Stop through its dialog.
 import { describe, expect, it } from 'vitest'
-import { TAIL_BYTES, agentTail, namesJob, parseClaudeJobs, publicJob, readDialog, readParsedJobs, rowOf, shellTail, stopClaudeJob } from '../server/utils/claudeJobs'
+import { TAIL_BYTES, agentTail, namesJob, openClaudeJobs, parseClaudeJobs, publicJob, readDialog, readParsedJobs, rowOf, shellTail, stopClaudeJob } from '../server/utils/claudeJobs'
 import type { MachineFs } from '../server/utils/fsx'
 
 const DIR = '/home/user/project/.tmp/session-1/tasks'
@@ -120,6 +120,28 @@ describe('A long transcript', () => {
     buf = Buffer.from(text)
     expect((await readParsedJobs(fs, '/long.jsonl')).map(j => j.id)).toEqual(['b0'])
     expect(read - whole).toBe(buf.length - before)
+  })
+})
+
+describe('Jobs a woken coordinator still waits for', () => {
+  const since = Date.parse(at(2))
+
+  it('is not known when the file cannot be read', async () => {
+    const fs = { stat: () => Promise.reject(new Error('gone')) } as unknown as MachineFs
+    expect(await openClaudeJobs(fs, '/t.jsonl', since)).toBeNull()
+  })
+
+  it('is not known while the history before the tail is being read', async () => {
+    const filler = `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'x'.repeat(2000) }] } })}\n`
+    const rows = (l: string[]) => `${l.join('\n')}\n`
+    const text = Buffer.from(rows(shell('b0', 'old job')) + filler.repeat(Math.ceil(TAIL_BYTES / filler.length) + 3) + rows(shell('b1', 'new job')))
+    const fs = {
+      stat: async () => ({ size: text.length, mtimeMs: 0, isFile: true, isDir: false, ino: 1 }),
+      read: async (_: string, start: number, len: number) => text.subarray(start, start + len),
+    } as unknown as MachineFs
+    expect(await openClaudeJobs(fs, '/big.jsonl', since)).toBeNull()
+    await expect.poll(() => openClaudeJobs(fs, '/big.jsonl', since)).toBe(2)
+    expect(await openClaudeJobs(fs, '/big.jsonl', since + 1000)).toBe(0)
   })
 })
 

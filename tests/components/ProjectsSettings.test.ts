@@ -5,6 +5,7 @@ import { nextTick } from 'vue'
 import ProjectsSettings from '~/components/ProjectsSettings.vue'
 import { appConfig, hiddenAgents } from '~/composables/useHerdr'
 import { loadCoordinators, stopWokenCoordinators } from '~/composables/useCoordinators'
+import { settingsLoaded } from '~/composables/useSyncedSettings'
 import { NONE } from '~/utils/selectNone'
 import type { CoordinatorView } from '#shared/pm/coordinator'
 import type { PmOverview, Project } from '#shared/pm/project'
@@ -71,7 +72,7 @@ registerEndpoint('/api/pm/project-update', { method: 'POST', handler: async (eve
   calls.push({ url: '/api/pm/project-update', body: b })
   if (!refuse) {
     if (b.prefs) savedPrefs.set(b.key, b.prefs)
-    return edit(b, { ...own(b), ...(b.name !== undefined ? { name: b.name as string } : {}), ...(b.base !== undefined ? { base: b.base as string } : {}), ...(b.releaseIdleMinutes !== undefined ? { releaseIdleMinutes: b.releaseIdleMinutes as number } : {}), ...(b.throttlePercent !== undefined ? { throttlePercent: b.throttlePercent ?? undefined } : {}), ...(b.branchName !== undefined ? { branchName: b.branchName as string } : {}), ...(b.newKey ? { label: b.newKey as string } : {}) })
+    return edit(b, { ...own(b), ...(b.name !== undefined ? { name: b.name as string } : {}), ...(b.base !== undefined ? { base: b.base as string } : {}), ...(b.releaseIdleMinutes !== undefined ? { releaseIdleMinutes: b.releaseIdleMinutes as number } : {}), ...(b.throttlePercent !== undefined ? { throttlePercent: b.throttlePercent ?? undefined } : {}), ...(b.branchName !== undefined ? { branchName: b.branchName as string } : {}), ...(b.newKey ? { label: b.newKey as string } : {}), ...(b.stopWoken !== undefined ? { stopWoken: b.stopWoken as boolean ?? undefined } : {}) })
   }
   setResponseStatus(event, 400)
   return { error: refuse }
@@ -635,8 +636,38 @@ it('turns waking stopped coordinators on for every project, off by default, once
   state = { ...state, enabled: true }
   const w = await mountSuspended(ProjectsSettings, { props: { active: true } })
   mounted = w
+  // Before the server's settings are applied: a skeleton, never an off switch.
+  settingsLoaded.value = false
+  await vi.waitFor(() => expect(w.find('[data-testid="skeleton-switch"]').exists()).toBe(true))
+  expect(w.find('[data-testid="pm-stop-woken"]').exists()).toBe(false)
+  settingsLoaded.value = true
   await vi.waitFor(() => expect(w.get('[data-testid="pm-stop-woken"]').attributes('aria-checked')).toBe('false'))
   await w.get('[data-testid="pm-stop-woken"]').trigger('click')
   expect(stopWokenCoordinators.value).toBe(true)
   stopWokenCoordinators.value = false
+})
+
+it('a workspace member chooses whether its wakes start the stopped coordinator; Default names what it follows', async () => {
+  const ws: Project = { key: 'WS', name: 'Work', machine: '', path: '/home/u/src/work', kind: 'workspace', addedAt: 1 }
+  state = { ...state, enabled: true, projects: [ws, { ...web(), workspace: 'WS' }] }
+  coordinators = [{ project: 'WS', name: 'Work', autopilot: { on: false, goal: '', every: null, events: [], perDay: null, atOnce: null, stopWoken: true } }]
+  settingsLoaded.value = true
+  const w = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=autopilot' })
+  mounted = w
+  await vi.waitFor(() => expect(inSheet('member-stop-woken')?.textContent).toContain('Default (On)'), { timeout: 5000 })
+  expect(inSheet('project-panel')!.textContent).toContain("Work's coordinator handles this project's tasks.")
+  expect(inSheet('project-panel')!.textContent).not.toContain('no coordinator yet')
+  const pickValue = (v: string) => inSheet('member-stop-woken')!.querySelector<HTMLElement>(`[data-value="${v}"]`)!.click()
+  pickValue('off')
+  await vi.waitFor(() => expect(calls.at(-1)).toEqual({ url: '/api/pm/project-update', body: { key: 'WEB', stopWoken: false } }))
+  pickValue('default')
+  await vi.waitFor(() => expect(calls.at(-1)!.body).toEqual({ key: 'WEB', stopWoken: null }))
+  // The workspace's coordinator has no choice of its own: wherdr's setting, once it is read.
+  coordinators = [{ project: 'WS', name: 'Work' }]
+  settingsLoaded.value = false
+  await loadCoordinators()
+  await vi.waitFor(() => expect(inSheet('member-stop-woken')!.textContent).not.toContain('Default ('))
+  settingsLoaded.value = true
+  await vi.waitFor(() => expect(inSheet('member-stop-woken')!.textContent).toContain('Default (Off)'))
+  coordinators = []
 })

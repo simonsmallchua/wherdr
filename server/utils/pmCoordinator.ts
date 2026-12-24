@@ -10,6 +10,7 @@ import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { projectPlace } from '../../shared/pm/places'
 import { notesStore, runNotes, type NotesStore } from './notesStore'
+import type { WokenBy } from './pmCoordinatorRest'
 import { FIRST_REPLY, MAIN, PREF_WORDS, canResume, canRunCoordinator, coordinatorBy, commandList, coordinatorArgs, updateNotice, isCoordinatorProgram, promptAsArg, withFirstMessage, mainRoleFiles, OWN_ROLE_FILES, parseCommand, roleFiles, ROOT_RULE_FILES, isPlainFolder, citedSpecChange, specChangeRefusal, specChangedText, specDiff, tellTarget, stepBackRefusal, stepDoneEvent, templateDiff, templateEditRefusal, type CoordinatorAgent, type CoordinatorProgram, type CoordinatorView, type Proposal, type ProposalAnswer, type ProposalOutcome, type Turn, type NotedTurn, PROPOSAL_ANSWERS, workCounts, workspaceView, type WorkCounts } from '../../shared/pm/coordinator'
 import { FEATURE, WORKSPACE_FIRST, coordinatorKey, handledBy, isWorkspace, membersOf, ownWorkflow } from '../../shared/pm/workspace'
 import { initialState, onEvent, planSteps, currentStep, durationMs, waitStep } from '../../shared/pm/steps'
@@ -1133,16 +1134,25 @@ export async function prepareCoordinator(deps: Deps, key: string, program: Coord
 // first: messages it gets once ready, after its own start prompt.
 // resume: its last conversation again (after its machine restarted, say), with
 // the agent that ran it, instead of a new one.
+// woken: a wake starts it, so it stops again after it (pmCoordinatorRest.ts).
 type StartAgent = { program?: unknown, model?: unknown, resume?: unknown }
-const starting = new Set<unknown>()
-export const isStarting = (key: string) => starting.has(key)
-export async function startCoordinator(deps: Deps, key: unknown, agent: StartAgent, urls: CoordinatorUrls, first: string[] = []) {
-  starting.add(key)
-  try { return await launchCoordinator(deps, key, agent, urls, first) }
-  finally { starting.delete(key) }
+type Woken = Omit<WokenBy, 'terminal' | 'userAt'>
+export const startCoordinator = (deps: Deps, key: unknown, agent: StartAgent, urls: CoordinatorUrls, first: string[] = [], woken?: Woken) =>
+  launchAlone(key, () => launchCoordinator(deps, key, agent, urls, first, woken))
+
+// One start of a coordinator at a time, the user's and a wake's: the next one reads what the one before left.
+const launching = new Map<unknown, Promise<unknown>>()
+export const isStarting = (key: string) => launching.has(key)
+export const launchSettled = async (key: string) => { await launching.get(key)?.catch(() => {}) }
+export async function launchAlone<T>(key: unknown, run: () => Promise<T>): Promise<T> {
+  const mine = (launching.get(key) ?? Promise.resolve()).catch(() => {}).then(run)
+  launching.set(key, mine)
+  try { return await mine }
+  finally { if (launching.get(key) === mine) launching.delete(key) }
 }
 
-async function launchCoordinator(deps: Deps, key: unknown, agent: StartAgent, urls: CoordinatorUrls, first: string[]) {
+// In launchAlone only.
+export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAgent, urls: CoordinatorUrls, first: string[], woken?: Woken) {
   if (typeof key !== 'string') throw new HerdrError('not_found', 'Unknown project')
   const projects = await deps.store.projects()
   const ws = coordinatorKey(key, projects)
@@ -1207,12 +1217,14 @@ async function launchCoordinator(deps: Deps, key: unknown, agent: StartAgent, ur
   // version: what this session knows (takeUpdateNotice tells it of an update).
   // Typed messages stay queued on its record until each is sent (a restart delivers the rest).
   const current: CoordinatorRecord = (await deps.store.coordinator(key)) ?? { project: key, tokenHash: '' }
-  const { told: _told, cardNotes: _said, undelivered: _lost, wokenBy: _woken, ...rec } = current
+  const { told: _told, cardNotes: _said, undelivered: _lost, wokenBy: _woken, rested: _rested, ...rec } = current
   await deps.store.saveCoordinator({
     ...rec, terminal: address, ran: a, version: wherdrVersion(),
     ...(agy ? { tokenHash: sha(c.env.WHERDR_PM_TOKEN).toString('hex'), turn: undefined } : {}),
     ...(key === MAIN || agy ? { agent: a } : {}),
     ...(!asArg && prompt.length ? { undelivered: queuedFirst(prompt) } : {}),
+    // userAt as before this start: the user who wrote meanwhile keeps it up.
+    ...(woken ? { wokenBy: { ...woken, terminal: address, ...(before?.userAt !== undefined ? { userAt: before.userAt } : {}) } } : {}),
   })
   // Its turn follows the user's clicks (the new token cleared it): it may propose the next card.
   // Its first reply's workflow proposal follows the user's start. A replayed message
@@ -1221,7 +1233,12 @@ async function launchCoordinator(deps: Deps, key: unknown, agent: StartAgent, ur
   const said = [...proposes, ...pending, ...notes]
   const startProposal = (x: string) => x === FIRST_REPLY || x === WORKSPACE_FIRST
   const kind = [...proposes, ...pending].some(startProposal) ? 'user' : pending.every(x => cardNoteOf(x) !== null) ? 'card' : 'relay'
-  if (said.length) await noteTurn(deps.store, key, kind, said.join('\n\n'))
+  if (said.length) {
+    const came = (await deps.store.coordinator(key))?.userAt !== before?.userAt
+    await noteTurn(deps.store, key, kind, said.join('\n\n'))
+    // That turn is the start's own, not the user coming to it.
+    if (woken && !came) await deps.store.updateCoordinator(key, f => (f?.wokenBy?.terminal === address ? { ...f, wokenBy: { ...f.wokenBy, userAt: f.userAt } } : null))
+  }
   // Typed one after another once the program is ready (in the background: it may wait
   // on a dialog), each outcome logged; saved first, so that a failure stays on its record.
   // The start queue (startTurn) moves on once its session is up.

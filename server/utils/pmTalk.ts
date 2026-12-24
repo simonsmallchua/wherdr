@@ -11,13 +11,21 @@ const said = new Map<string, number>()
 const polled = new Map<string, number>()
 const streams = new Map<string, number>()
 const visited = new Set<string>() // written to or opened, at any time
+// Told of each terminal's first visit: what must outlive a restart is saved then (visitedWoken in pmCoordinatorRest.ts).
+let onVisit: (terminal: string) => void = () => {}
+export const onFirstVisit = (fn: typeof onVisit) => { onVisit = fn }
+const visit = (terminal: string) => {
+  if (visited.has(terminal)) return
+  visited.add(terminal)
+  onVisit(terminal)
+}
 
-export const userWrote = (terminal?: string, now = Date.now()) => { if (terminal) { said.set(terminal, now); visited.add(terminal) } }
-export const chatPolled = (terminal?: string, now = Date.now()) => { if (terminal) { polled.set(terminal, now); visited.add(terminal) } }
+export const userWrote = (terminal?: string, now = Date.now()) => { if (terminal) { said.set(terminal, now); visit(terminal) } }
+export const chatPolled = (terminal?: string, now = Date.now()) => { if (terminal) { polled.set(terminal, now); visit(terminal) } }
 // A terminal stream opened (+1) or closed (-1).
 export function streamOpen(terminal: string | undefined, d: 1 | -1) {
   if (!terminal) return
-  if (d > 0) visited.add(terminal)
+  if (d > 0) visit(terminal)
   const n = (streams.get(terminal) ?? 0) + d
   if (n > 0) streams.set(terminal, n)
   else streams.delete(terminal)

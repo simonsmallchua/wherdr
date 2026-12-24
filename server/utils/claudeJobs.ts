@@ -248,7 +248,7 @@ function fill(fs: MachineFs, file: string, e: Entry) {
   })().catch(() => {}).finally(() => { e.filling = null })
 }
 
-async function scanOf(fs: MachineFs, file: string): Promise<JobScan | null> {
+async function scanOf(fs: MachineFs, file: string): Promise<{ entry: Entry, size: number } | null> {
   const st = await fs.stat(file).catch(() => null)
   if (!st?.isFile) return null
   let files = scanned.get(fs)
@@ -265,7 +265,7 @@ async function scanOf(fs: MachineFs, file: string): Promise<JobScan | null> {
   const entry = e
   await serial(entry, () => advance(fs, file, entry.s, st.size))
   fill(fs, file, entry)
-  return entry.s.scan
+  return { entry, size: st.size }
 }
 
 // A teammate in its own pane writes its own session in the lead's project folder: the newest
@@ -304,7 +304,7 @@ export const publicJob = (j: ParsedJob & { lines: string[] }): BackgroundJob =>
   ({ id: j.id, kind: j.kind, command: j.command, ...(j.title ? { title: j.title } : {}), lines: j.lines, startedAt: j.startedAt })
 /** The running jobs of a Claude Code conversation file, with their latest output (all of them, newest first). */
 export async function readParsedJobs(fs: MachineFs, transcript: string): Promise<(ParsedJob & { lines: string[] })[]> {
-  const jobs = (await scanOf(fs, transcript))?.running() ?? []
+  const jobs = (await scanOf(fs, transcript))?.entry.s.scan.running() ?? []
   const out: (ParsedJob & { lines: string[] })[] = []
   // Four output files at a time.
   for (let i = 0; i < jobs.length; i += 4) {
@@ -320,6 +320,17 @@ export async function readParsedJobs(fs: MachineFs, transcript: string): Promise
     })))
   }
   return out
+}
+
+/**
+ * How many jobs started since `since` still run (their output is not read). null: not known,
+ * the file cannot be read, the scan stopped short of its end, or the history before the
+ * tail's window is still being read (a later call has it).
+ */
+export async function openClaudeJobs(fs: MachineFs, transcript: string, since: number): Promise<number | null> {
+  const r = await scanOf(fs, transcript).catch(() => null)
+  if (!r || r.entry.from > 0 || r.entry.s.size < r.size) return null
+  return r.entry.s.scan.running().filter(j => !j.startedAt || j.startedAt >= since).length
 }
 
 // ---------------------------------------------------------------- Stop
