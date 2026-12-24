@@ -6,7 +6,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPmStore } from '../server/utils/pmStore'
 import { runNow, wakeTick, type WakeDeps } from '../server/utils/pmWakes'
-import { coordinatorStopped, leftOpen, visitedWoken } from '../server/utils/pmCoordinatorRest'
+import { coordinatorStopped, leftOpen, stopTerminal, visitedWoken } from '../server/utils/pmCoordinatorRest'
 import { resumeCoordinators } from '../server/utils/pmCoordinatorResume'
 import { wakeIncidents } from '../server/utils/pmRecovery'
 import { askCoordinator } from '../server/utils/pmReport'
@@ -16,7 +16,7 @@ import { chatPolled, forgetTalk, onFirstVisit, userWrote } from '../server/utils
 import { HerdrError } from '../server/utils/herdr'
 import { DEFAULT_AUTOPILOT } from '../shared/pm/autopilot'
 import { MAIN } from '../shared/pm/coordinator'
-import { ackWakes, enqueue } from '../shared/pm/wakes'
+import { ackWakes, enqueue, startingWake } from '../shared/pm/wakes'
 import { company as example } from '../shared/pm/examples'
 import type { ChatItem, Pane } from '../shared/types'
 
@@ -189,7 +189,7 @@ describe('a wake of a stopped coordinator', () => {
     await wakeTick(deps(), now + 4 * SEC)
     expect(runs).toEqual([])
     // Forgotten at once: no older than the look that found it gone.
-    await store.saveCoordinator({ ...(await rec()), rested: undefined })
+    await store.updateCoordinator('CO', f => f && { ...f, rested: undefined })
     await wakeTick(deps(), now + 5 * SEC)
     expect(runs).toEqual([])
   })
@@ -216,6 +216,81 @@ describe('a wake of a stopped coordinator', () => {
     await store.saveWakes([enqueue(await store.wakes(), 'CO', ['CO-2 (Next): done'], now + 200, 'w2')])
     await wakeTick(deps(), now + 250)
     expect(runs).toHaveLength(1)
+  })
+
+  it('Stop in wherdr replaces a time only guessed from seeing the terminal ended', async () => {
+    const now = Date.now() - MIN
+    for (const end of [undefined, { state: 'finished', reason: 'killed' }]) {
+      await store.updateCoordinator('CO', f => f && { ...f, rested: undefined })
+      terminals = end ? { 'host/t1': end } : {}
+      await wakeTick(deps(), now)
+      expect((await rec()).rested).toEqual({ terminal: 'host/t1', at: now, guessed: true })
+      await coordinatorStopped(store, 'host/t1', now + 100)
+      expect((await rec()).rested).toEqual({ terminal: 'host/t1', at: now + 100 })
+    }
+    await wake('w1', now)
+    await wakeTick(deps(), now + SEC)
+    expect(runs).toEqual([])
+  })
+
+  it('no tick starts it for an earlier wake while Stop runs', async () => {
+    const now = Date.now()
+    await wake('w1', now)
+    await stopTerminal(store, 'host/t1', async () => {
+      terminals = {}
+      await wakeTick(deps(), now)
+      expect(await rec()).not.toHaveProperty('rested')
+    })
+    await wakeTick(deps(), now)
+    expect(runs).toEqual([])
+    expect((await rec()).rested).toEqual({ terminal: 'host/t1', at: expect.any(Number) })
+    // One that failed leaves nothing.
+    await expect(stopTerminal(store, 'host/t1', async () => { throw new Error('unreachable') })).rejects.toThrow('unreachable')
+  })
+
+  it('a second Stop that ends first leaves the one still running guarded', async () => {
+    const now = Date.now()
+    await wake('w1', now)
+    const failed = () => expect(stopTerminal(store, 'host/t1', async () => { throw new Error('unreachable') })).rejects.toThrow('unreachable')
+    await stopTerminal(store, 'host/t1', async () => {
+      await failed()
+      terminals = {}
+      await wakeTick(deps(), now)
+      expect(await rec()).not.toHaveProperty('rested')
+    })
+    await wakeTick(deps(), now)
+    expect(runs).toEqual([])
+    // Once none runs, a tick sees the end by itself again.
+    await store.updateCoordinator('CO', f => f && { ...f, rested: undefined })
+    await failed()
+    await wakeTick(deps(), now + SEC)
+    expect((await rec()).rested).toEqual({ terminal: 'host/t1', at: now + SEC, guessed: true })
+  })
+
+  it('Stop during a tick\'s reads is kept when the tick, or an older copy, is saved', async () => {
+    terminals['host/t1'] = { state: 'live' }
+    pane = { status: 'idle' }
+    const now = Date.now(), older = await rec(), d = deps()
+    let reads = 0
+    d.store = { ...store, coordinator: async (key: string) => {
+      if (key === 'CO' && ++reads === 2) await coordinatorStopped(store, 'host/t1', now + 100)
+      return store.coordinator(key)
+    } }
+    await wakeTick(d, now)
+    expect(await rec()).toMatchObject({ seen: {}, rested: { terminal: 'host/t1', at: now + 100 } })
+    await store.saveCoordinator(older)
+    expect((await rec()).rested).toEqual({ terminal: 'host/t1', at: now + 100 })
+    // Not once it runs in another terminal.
+    await store.saveCoordinator({ ...older, terminal: 'host/t2' })
+    expect(await rec()).not.toHaveProperty('rested')
+  })
+
+  it('an older wake about one project counts from its last reason, about several from its first', () => {
+    const old = { id: 'old', coordinator: 'CO', reasons: ['a', 'b'], createdAt: 500, askedAt: 2000, tries: 0 }
+    const starts = (projects?: string[]) => startingWake([{ ...old, ...(projects ? { projects } : {}) }], 'CO', 3000, 1000, k => k === (projects?.[0] ?? 'CO'))?.projects
+    expect(starts(['API'])).toEqual(['API'])
+    expect(starts()).toEqual(['CO'])
+    expect(starts(['API', 'CO'])).toBeUndefined()
   })
 
   it('a wake queued by an older version keeps the member it is about', async () => {

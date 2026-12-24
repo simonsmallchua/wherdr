@@ -63,12 +63,25 @@ export async function visitedWoken(store: PmStore, terminal: string) {
 // herdr-core no longer knows the terminal.
 export const isGone = (e: unknown) => /not.?found|unknown terminal/i.test(`${(e as { kind?: string }).kind} ${(e as Error).message}`)
 
-// `terminal` ended at `at`: kept on its coordinator's record, the first time known.
-const noteEnd = (store: PmStore, key: string, terminal: string, at: number) =>
-  store.updateCoordinator(key, f => (f?.terminal === terminal && f.rested?.terminal !== terminal ? { ...f, rested: { terminal, at } } : null))
+// `terminal` ended at `at`: kept on its coordinator's record, the first time known (it replaces a guessed one).
+const noteEnd = (store: PmStore, key: string, { guessed, ...end }: NonNullable<Coord['rested']>) =>
+  store.updateCoordinator(key, f => (f?.terminal === end.terminal && (f.rested?.terminal !== end.terminal || (f.rested.guessed && !guessed)) ? { ...f, rested: { ...end, ...(guessed ? { guessed } : {}) } } : null))
 // The user's Stop in wherdr, once its terminal is ended: saved at once, before herdr-core may forget it.
 export async function coordinatorStopped(store: PmStore, terminal: string, at = Date.now()) {
-  for (const c of await store.coordinators()) if (c.terminal === terminal) await noteEnd(store, c.project, terminal, at)
+  for (const c of await store.coordinators()) if (c.terminal === terminal) await noteEnd(store, c.project, { terminal, at })
+}
+// While that Stop runs, no tick guesses when the terminal ended (a wake from before it would start it again).
+// Terminal → how many run: two at once may close the same one.
+const stopping = new Map<string, number>()
+export async function stopTerminal(store: PmStore, terminal: string, kill: () => Promise<unknown>) {
+  stopping.set(terminal, (stopping.get(terminal) ?? 0) + 1)
+  try {
+    await kill()
+    await coordinatorStopped(store, terminal).catch(() => {})
+  } finally {
+    const left = stopping.get(terminal)! - 1
+    left ? stopping.set(terminal, left) : stopping.delete(terminal)
+  }
 }
 
 // Every tick, before its reasons: each coordinator whose terminal ended since the last one, and when (`rested`), saved
@@ -79,14 +92,15 @@ export async function noteStopped(deps: Deps, now: number) {
   await Promise.all((await store.coordinators()).map(async (c) => {
     const terminal = c.terminal
     if (!terminal || c.rested?.terminal === terminal || live.has(terminal) || isStarting(c.project)) return
-    let at = now
+    let at = now, guessed: true | undefined = true
     try {
       const t = await deps.call<EndedTerminal>('terminal.get', { terminal }, 3000)
       if (t?.state !== 'finished' || resumesAfterRestart(c, t)) return
       // May be after `now`, read before what the tick awaited; never in the future (another machine's clock).
       at = Math.min(Math.max(now, Date.now()), t.finished_ms ?? now)
+      if (t.finished_ms !== undefined) guessed = undefined
     } catch (e) { if (!isGone(e)) return }
-    await noteEnd(store, c.project, terminal, at)
+    if (!stopping.has(terminal)) await noteEnd(store, c.project, { terminal, at, guessed })
   }))
 }
 

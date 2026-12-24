@@ -353,13 +353,13 @@ it('gives the time in UTC, whatever the server\'s zone', () => {
   expect(hhmm(Date.UTC(2026, 0, 2, 14, 32))).toBe('14:32')
 })
 
-it('keeps a reply recorded while another save writes the coordinator\'s record from an older copy', async () => {
+it('keeps a reply recorded while the tick writes the coordinator\'s record', async () => {
   const id = await working()
-  const save = store.saveCoordinator
+  const update = store.updateCoordinator
   let once = true
-  store.saveCoordinator = async (c) => {
-    if (once && c.project === 'CO') { once = false; await userRepliedTo(store, 'host/t1', 'during gather', NOW) }
-    return save(c)
+  store.updateCoordinator = async (key, change) => {
+    if (once && key === 'CO') { once = false; await userRepliedTo(store, 'host/t1', 'during gather', NOW) }
+    return update(key, change)
   }
   const { wake } = wakes()
   const said = [await wake(MAIN), await wake(MAIN)].join('\n')

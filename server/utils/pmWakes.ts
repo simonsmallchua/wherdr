@@ -106,10 +106,10 @@ async function gather(deps: WakeDeps, now: number) {
     let c = await store.coordinator(p.key)
     if (!c) continue
     // Routine events off by default: an autopilot saved with the old default events drops them, once.
-    if (!c.quiet) await store.saveCoordinator(c = { ...c, quiet: true, ...(c.autopilot ? { autopilot: quietEvents(c.autopilot) } : {}) })
+    if (!c.quiet) c = await store.updateCoordinator(p.key, f => f && { ...f, quiet: true, ...(f.autopilot ? { autopilot: quietEvents(f.autopilot) } : {}) }) ?? c
     // The health check's own interval joins Every, once (oneSchedule).
     // Its first interval counts from the last health check.
-    if (!c.oneWake) await store.saveCoordinator(c = { ...c, oneWake: true, ranAt: c.ranAt ?? c.health?.at ?? now, ...(c.autopilot ? { autopilot: oneSchedule(c.autopilot) } : {}) })
+    if (!c.oneWake) c = await store.updateCoordinator(p.key, f => f && { ...f, oneWake: true, ranAt: f.ranAt ?? f.health?.at ?? now, ...(f.autopilot ? { autopilot: oneSchedule(f.autopilot) } : {}) }) ?? c
     // A workspace's: its members' tasks too (their events, health lines and limits).
     const held = handledBy(p.key, projects), ap = c.autopilot, mine = tasks.filter(x => held.some(y => y.key === x.project))
     const ev = autopilotEvents(ap ?? { on: false, goal: '', events: [], perDay: 0, atOnce: 0 }, mine, c.seen ?? {}, { key: p.key, by: coordinatorBy(p.key) })
@@ -148,13 +148,14 @@ async function gather(deps: WakeDeps, now: number) {
     const sent = ((kind && !skip) || routineSent) && lines.length ? { lines, at: now } : c.health?.sent
     const health = on && (!c.health || slot) ? { health: { at: now, seen: ev.seen, ...(sent ? { sent } : {}) } } : !on && c.health ? { health: undefined } : null
     const woke = reasons.some(x => x.key === p.key)
-    const noted = skips.reduce<WakeSkip[] | undefined>((list, x) => addSkip(list, x) ?? list, c.skips)
-    if (due || ranChanged || woke || health || noted !== c.skips || JSON.stringify(ev.seen) !== JSON.stringify(c.seen ?? null)) {
-      await store.saveCoordinator({
-        ...c, seen: ev.seen, ...(due ? { ranAt: now } : {}), ...(ranChanged ? { routineRan: routines.ran, atRan: undefined } : {}), ...health,
+    const noted = (old: WakeSkip[] | undefined) => skips.reduce((list, x) => addSkip(list, x) ?? list, old)
+    if (due || ranChanged || woke || health || noted(c.skips) !== c.skips || JSON.stringify(ev.seen) !== JSON.stringify(c.seen ?? null)) {
+      // On the record as it is now: the user may have stopped it or written to it since this read.
+      await store.updateCoordinator(p.key, f => f && {
+        ...f, seen: ev.seen, ...(due ? { ranAt: now } : {}), ...(ranChanged ? { routineRan: routines.ran, atRan: undefined } : {}), ...health,
         ...(woke ? { woke: { at: now, seen: ev.seen } } : {}),
-        ...(skip ? { skipped: bump(c.skipped, now) } : {}),
-        ...(noted !== c.skips ? { skips: noted } : {}),
+        ...(skip ? { skipped: bump(f.skipped, now) } : {}),
+        ...(skips.length ? { skips: noted(f.skips) } : {}),
       })
     }
   }

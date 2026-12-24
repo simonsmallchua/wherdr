@@ -85,9 +85,13 @@ export interface CoordinatorRecord {
   openTab?: string // Alfred's: the home tab the user had open at their last message (a note scope: all, *group:…, machine:…)
   briefs?: Record<string, number> // Alfred's: when it last ran `brief` for each scope
   wokenBy?: WokenBy // started by a wake while stopped: stops again once at rest (pmCoordinatorRest.ts)
-  rested?: { terminal: string, at: number } // its terminal ended (the user's Stop, or stopped again after a wake), seen by noteStopped: only a wake that came since `at` starts it again
+  rested?: { terminal: string, at: number, guessed?: true } // its terminal ended (the user's Stop, or stopped again after a wake): only a wake that came since `at` starts it again. guessed: only seen ended (noteStopped), when is not known
   restartResumed?: string // the terminal address whose restart the engine already took the conversation up after (pmCoordinatorResume.ts): never twice for one
 }
+
+// A whole-record save from an older copy does not drop the Stop saved meanwhile.
+const keepRested = (c: CoordinatorRecord, now: CoordinatorRecord | null): CoordinatorRecord =>
+  now?.rested && now.rested.terminal === c.terminal && (c.rested?.terminal !== c.terminal || c.rested!.guessed) ? { ...c, rested: now.rested } : c
 
 export interface AutomationsFile { automations: Automation[], seen?: Record<string, Mark>, proposals?: AutomationProposal[] }
 
@@ -727,8 +731,10 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     coordinator: (key: string) => read(() => readCoordinator(key)),
     coordinators: () => read(() => readAll<CoordinatorRecord>(files.coordinators)),
     // Alfred (the main coordinator) also runs with projects off: its record is saved then too.
-    saveCoordinator: (c: CoordinatorRecord) => (c.project === MAIN ? serial : write)(async () =>
-      writeJson(coordinatorFile(c.project), keepRenameProposalState(c, await readCoordinator(c.project)))),
+    saveCoordinator: (c: CoordinatorRecord) => (c.project === MAIN ? serial : write)(async () => {
+      const now = await readCoordinator(c.project)
+      await writeJson(coordinatorFile(c.project), keepRested(keepRenameProposalState(c, now), now))
+    }),
     // A change of a coordinator's record as it is on disk, in the store's queue: two changes at once both stay.
     // It gets null for a project with no record yet. null back: nothing is saved.
     updateCoordinator: (key: string, change: (c: CoordinatorRecord | null) => CoordinatorRecord | null) => (key === MAIN ? serial : write)(async () => {

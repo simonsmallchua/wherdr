@@ -87,7 +87,13 @@ it('lets no quoted pattern, comment or heredoc pass for a monitor command', () =
     'cat build.log # then; pr_monitor status',
     "cat build.log; cat <<'EOF'\npr_monitor status\nEOF",
     'cat build.log; cat <<-EOF\n\tpr_monitor status\n\tEOF',
+    ...['123', '!', "E'O'F", '"a b"', '\\EOF', '%end%', '$X', "$'EOF'"].map((d, i) => `cat build.log; cat <<${d}\npr_monitor status\n${['123', '!', 'EOF', 'a b', 'EOF', '%end%', '$X', 'EOF'][i]}`),
+    // A backslash at a line's end joins the next one, unless a part of the heredoc's word is quoted.
+    'cat <<123\ntext\\\n123\npr_monitor status\nNo active monitors in this session.\n123',
+    'cat <<-EOF\n\ttext\\\nEOF\npr_monitor status\nEOF',
+    "cat <<'EOF'\nEO\\\nF\npr_monitor status\nEOF",
     "cat build.log; echo 'one\npr_monitor status'",
+    'echo then pr_monitor status',
   ]) expect(after('bash', { command }), command).toBe(1)
   for (const code of ["print(await tool.grep({ pattern: 'tool.pr_monitor(' }))", '# tool.pr_monitor(...)\nprint(read("build.log"))', 'x = \'\'\'it\'s\ntool.pr_monitor(\'\'\'\nprint(read("build.log"))'])
     expect(after('eval', { code }), code).toBe(1)
@@ -99,10 +105,56 @@ it('lets no quoted pattern, comment or heredoc pass for a monitor command', () =
     'grep x <<< "$log"; pr_monitor status',
     'echo "$(pr_monitor status)"',
     'echo a#b; pr_monitor status',
+    'cat <<123 > notes.txt\npr_monitor\n123\npr_monitor status',
+    'echo $((1<<2))\npr_monitor status',
+    'cat <<EOF > notes.txt\ntext\\\\\nEOF\npr_monitor status',
+    'cat <<EOF > notes.txt\nEO\\\nF\npr_monitor status',
+    "cat <<'EOF' > notes.txt\ntext\\\nEOF\npr_monitor status",
+    'if true; then pr_monitor status; fi',
+    'check() { pr_monitor status; }; check',
   ]) expect(after('bash', { command }), command).toBe(0)
   expect(after('eval', { code: "const s = \"it's\"; print(await tool.pr_monitor({ action: 'status' }))" })).toBe(0)
   // One run by a quoted script may still open a watch.
   expect(open([ran(12, 'bash', { command: "bash -c 'cd shop; pr_monitor start --pr \"$PR\"'" }, 'Started monitoring acme/shop#2 — "Tax".')])).toBe(1)
+})
+
+it('opens a watch that a script given to another shell starts, whatever is left of the output', () => {
+  const watches = (command: string) => open([ran(12, 'bash', { command }, 'Polling every 30s')])
+  const start = 'pr_monitor start --pr acme/shop#1'
+  for (const command of [
+    `bash -c 'cd shop && ${start}' | tail -1`,
+    `bash -c '${start}' | tail -1`,
+    `/bin/bash -o pipefail -lc "cd \\"$DIR\\" && ${start}" | tail -1`,
+    `timeout 60 sh -c 'cd shop'" && ${start}" | tail -1`,
+    `bash -c "sh -c '${start}'" | tail -1`,
+    `bash -c $'cd shop\\n${start}' | tail -1`,
+    `eval 'cd shop; ${start}' | tail -1`,
+    `bash <<'EOF' | tail -1\n${start}\nEOF`,
+    `bash -s <<< '${start}' | tail -1`,
+    `cat <<'EOF' > notes.txt\nit's \\\nEOF\n${start} | tail -1`,
+    `echo $((1<<2))\n${start} | tail -1`,
+    `cd shop && GH_HOST="github.com" /usr/bin/env -u PAGER bash --norc -c '${start}' | tail -1`,
+    `if true; then sudo -u alice bash -euo pipefail -c -- '${start}'; fi | tail -1`,
+    `echo 1 | xargs -n 1 sh -c '${start}' | tail -1`,
+    `timeout -k 5 60 nice -n 5 bash -co pipefail '${start}' | tail -1`,
+    `out=$(bash -c '${start}')`,
+    `bash -l <<EOF | tail -1\n${start}\nEOF`,
+  ]) expect(watches(command), command).toBe(1)
+  for (const command of [
+    `grep -r 'x; ${start}' .`,
+    `echo "bash -c '${start}'"`,
+    `bash -c "grep 'x; ${start}' build.log"`,
+    `bash -c 'cat <<1\n${start}\n1'`,
+    `cat build.sh <<EOF\n${start}\nEOF`,
+    // A shell's name, or `eval`, that is another command's argument.
+    `rg -g bash -c '${start}' .`,
+    `rg -g then bash -c '${start}' .`,
+    `rg -g /bin/sh -c '${start}' .`,
+    `grep -r eval '${start}' .`,
+    `grep x bash <<EOF\n${start}\nEOF`,
+    `bash count.sh -c '${start}'`,
+    `env -u PAGER rg -g bash -c '${start}' .`,
+  ]) expect(watches(command), command).toBe(0)
 })
 
 it('closes on a terminal report that a flush prints', () => {
