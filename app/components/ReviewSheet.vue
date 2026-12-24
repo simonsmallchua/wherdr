@@ -169,12 +169,16 @@ async function reject(note: string, shots: string[]) {
   if (!error.value) rejecting.value = false
   await leave(c, 'sent')
 }
+// How the one on screen may end now: read again with the board, so a question whose
+// task was stopped or finished meanwhile goes away, and its answer is never sent.
+const endings = computed(() => (card.value && !gone.value ? taskEndings(card.value) : []))
+watch(endings, (e) => { if (ending.value && !e.includes(ending.value)) ending.value = undefined })
 // The task's other actions: none while one runs, or once it was handled elsewhere (but its sheet).
 const more = (): MenuItem[] => {
   const c = card.value
   if (!c) return []
-  const can = gone.value || busy.value || done.value || answering.value ? [] : taskEndings(c)
-  const ask = (how: TaskEnding) => () => { if (card.value?.id === c.id) { rejecting.value = false; ending.value = how } }
+  const can = busy.value || done.value || answering.value ? [] : endings.value
+  const ask = (how: TaskEnding) => () => { if (card.value?.id === c.id && endings.value.includes(how)) { rejecting.value = false; ending.value = how } }
   return [
     ...(can.includes('done') ? [{ label: tl('Mark done'), icon: 'i-lucide-check', run: ask('done') }] : []),
     ...(can.length && c.parked?.room ? [{ label: tl('Resume now'), icon: 'i-lucide-play', run: () => resume('continue') }] : []),
@@ -183,7 +187,7 @@ const more = (): MenuItem[] => {
   ]
 }
 async function end(act: () => Promise<void>) {
-  if (!card.value || busy.value || done.value || gone.value) return
+  if (!ending.value || !endings.value.includes(ending.value) || busy.value || done.value) return
   await act()
   if (!error.value) ending.value = undefined
 }
@@ -328,7 +332,7 @@ function onKey(e: KeyboardEvent) {
         <TaskTodo v-else-if="kind && !asked && !gone" :card="card" :kind="kind" :pane="pane" :busy="busy" :pressing="pressing" :refused="refused" :failed="!!error || !!refused"
           @press="press" @start="start" @resume="resume" @decide="decide" @back="reject($event, [])" @review="restartReview" @worker="startWorker" @ask="askCoordinator" @fix="fix" @comments="answer()" />
         <ReviewReject v-if="acts && rejecting" :card="card" :busy="busy" @send="reject" @cancel="rejecting = false" />
-        <TaskEnd v-if="ending && !gone" :key="ending" :card="card" :how="ending" :busy="busy" :cards="data?.cards" @stop="why => end(() => stop(why))" @done="end(markDone)" @cancel="ending = undefined" />
+        <TaskEnd v-if="ending && endings.includes(ending)" :key="ending" :card="card" :how="ending" :busy="busy" :cards="data?.cards" @stop="why => end(() => stop(why))" @done="end(markDone)" @cancel="ending = undefined" />
         <p v-if="error && !gone" class="error" role="alert" data-testid="review-error">{{ error }}</p>
         <p v-if="approves && refused && !gone" class="error" role="alert" data-testid="review-refused">{{ stepRefusalText(refused) }}</p>
         </div>
