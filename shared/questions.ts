@@ -96,6 +96,9 @@ export function decisionRows(header: string[], rows: string[][]): DecisionRow[] 
 
 // A Markdown table: its header, the line of dashes under it, then rows up to a blank line or another block.
 const DASHES = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
+// What ends its rows, as the conversation's Markdown (marked) does: a blank line, a rule, a heading, a quote,
+// indented code, a fence, a list (numbered: only from 1) or HTML.
+const ROWS_END = /^\s*$|^ {0,3}(?:(?:-[\t ]*){3,}$|(?:_[\t ]*){3,}$|(?:\*[\t ]*){3,}$|#{1,6}(?:\s|$)|>|`{3,}|~{3,}|(?:[*+-]|1[.)]) )|^(?: {4}| {0,3}\t)|^<(?:\/?(?:details|summary|div|p|ul|ol|li|table|h[1-6]|hr|pre)\b|!--)/i
 // A row's cells as the reader sees them, without the marks of bold, code or links.
 const cellsOf = (line: string) => line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/)
   .map(c => c.replace(/\]\([^)\s]*\)/g, ']').replace(/[*_`~[\]\\]/g, '').trim())
@@ -118,7 +121,7 @@ export function asksIn(message: string): { card: boolean, question: boolean } {
       const head = cellsOf(line)
       if (head.length === cellsOf(lines[i + 1]!).length) {
         const rows: string[][] = []
-        for (i += 2; i < lines.length && lines[i]!.trim() && !FENCE.test(lines[i]!) && !/^\s*(?:>|#{1,6}\s)/.test(lines[i]!); i++) {
+        for (i += 2; i < lines.length && !ROWS_END.test(lines[i]!); i++) {
           const row = cellsOf(lines[i]!)
           rows.push(head.map((_, n) => row[n] ?? ''))
         }

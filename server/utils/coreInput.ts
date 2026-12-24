@@ -27,6 +27,8 @@ export interface CoreInputDeps {
   screen?: (p: Pane) => Promise<string | undefined>
   /** Notes a message to Claude being submitted, for a restart to resume it (submitting.ts); returns what forgets it. */
   submitting?: (terminal: string, text: string) => () => void
+  /** A terminal was ended by Close (a coordinator's Stop). */
+  ended?: (terminal: string) => Promise<unknown>
   settleMs?: number
   /** Longest wait for a message's photos to show, from its paste (PHOTO_WAIT_MS). */
   photoWaitMs?: number
@@ -606,7 +608,10 @@ export async function coreKill(deps: CoreInputDeps, b: { pane_id?: unknown, clos
   const p = target(deps, b.pane_id)
   const list = b.close_group === true ? deps.panes().filter(x => x.workspace === p.workspace && x.coreAddress) : [p]
   try {
-    for (const x of list) await deps.call('terminal.kill', { terminal: x.coreAddress }, 15000)
+    for (const x of list) {
+      await deps.call('terminal.kill', { terminal: x.coreAddress }, 15000)
+      await deps.ended?.(x.coreAddress!).catch(() => {})
+    }
     return { ok: true }
   } catch (e) { failure(e) } finally { deps.refresh() }
 }

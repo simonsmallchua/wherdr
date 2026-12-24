@@ -6,7 +6,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPmStore } from '../server/utils/pmStore'
 import { runNow, wakeTick, type WakeDeps } from '../server/utils/pmWakes'
-import { leftOpen, visitedWoken } from '../server/utils/pmCoordinatorRest'
+import { coordinatorStopped, leftOpen, visitedWoken } from '../server/utils/pmCoordinatorRest'
 import { resumeCoordinators } from '../server/utils/pmCoordinatorResume'
 import { wakeIncidents } from '../server/utils/pmRecovery'
 import { askCoordinator } from '../server/utils/pmReport'
@@ -194,6 +194,45 @@ describe('a wake of a stopped coordinator', () => {
     expect(runs).toEqual([])
   })
 
+  it('Stop during the reads of a Wake now counts from when it ended, not from the Wake now', async () => {
+    const now = Date.now() - MIN
+    terminals['host/t1'] = { state: 'finished', reason: 'killed', finished_ms: now + 100 }
+    await runNow(deps(), 'CO', now)
+    expect(runs).toEqual([])
+    expect((await rec()).rested).toEqual({ terminal: 'host/t1', at: now + 100 })
+  })
+
+  it('Stop in wherdr is saved at once: a wake from before it stays, whatever herdr-core forgets', async () => {
+    const now = Date.now() - MIN
+    await wake('w1', now)
+    await coordinatorStopped(store, 'host/t1', now + 100)
+    terminals = {}
+    await wakeTick(deps(), now + 50)
+    expect(runs).toEqual([])
+    // The first time known is kept; another terminal's end is not its own.
+    await coordinatorStopped(store, 'host/t1', now + 300)
+    await coordinatorStopped(store, 'host/t2', now + 400)
+    expect((await rec()).rested).toEqual({ terminal: 'host/t1', at: now + 100 })
+    await store.saveWakes([enqueue(await store.wakes(), 'CO', ['CO-2 (Next): done'], now + 200, 'w2')])
+    await wakeTick(deps(), now + 250)
+    expect(runs).toHaveLength(1)
+  })
+
+  it('a wake queued by an older version keeps the member it is about', async () => {
+    const createdAt = Date.now()
+    await member(false)
+    await store.saveWakes([{ id: 'old', coordinator: 'CO', kind: 'autopilot', reasons: ['API-1 (Fix): done'], createdAt, tries: 0, projects: ['API'] }])
+    await wakeTick(deps())
+    expect(runs).toEqual([])
+    // Joined by the workspace's own reason, each still counts for itself.
+    await choose(false)
+    await member(true)
+    await store.saveWakes([enqueue(await store.wakes(), 'CO', ['CO-1 (Fix): done'], createdAt + 1, 'x')])
+    await wakeTick(deps())
+    expect(runs).toHaveLength(1)
+    expect((await rec()).wokenBy).toMatchObject({ what: 'wake old', projects: ['API'] })
+  })
+
   it('one project\'s reason from before Stop and another\'s, off, from after it do not add up to a start', async () => {
     const now = Date.now()
     await member(true)
@@ -268,6 +307,24 @@ describe('a wake of a stopped coordinator', () => {
     await store.saveCoordinator({ project: 'CO', tokenHash: '', quiet: true, oneWake: true, autopilot: { ...DEFAULT_AUTOPILOT, on: true } })
     await runNow(deps(), 'CO')
     expect(runs[0]).toContain('codex')
+    expect(await rec()).toMatchObject({ ran: { program: 'codex' } })
+  })
+
+  it('one never started takes no agent of a machine whose home is not known, as its row', async () => {
+    const real = Date.now
+    // Past the installed agents read by the tests before.
+    vi.spyOn(Date, 'now').mockImplementation(() => real() + MIN)
+    const d = deps(), call = d.call
+    d.machines = () => [{ key: '', label: 'here', local: true, status: 'online' }, { key: 'b', label: 'host-b', local: false, status: 'online' }] as never
+    d.recent = async () => []
+    d.call = (async (method: string, p: { argv: string[], on?: string }, ms?: number) => {
+      if (method !== 'machine.exec') return call(method, p, ms as number)
+      if (p.argv[2]!.includes('$HOME"')) return p.on ? { code: 1, stdout: '' } : call(method, p, ms as number)
+      return { code: 0, stdout: Buffer.from(p.on ? 'claude\n' : 'codex\n').toString('base64') }
+    }) as typeof call
+    await store.saveCoordinator({ project: 'CO', tokenHash: '', quiet: true, oneWake: true, autopilot: { ...DEFAULT_AUTOPILOT, on: true } })
+    settings.value = { ...settings.value, agentOrder: '["claude","codex"]' }
+    await runNow(d, 'CO')
     expect(await rec()).toMatchObject({ ran: { program: 'codex' } })
   })
 
@@ -517,6 +574,12 @@ it('leftOpen: no answer yet, or a question', () => {
   expect(leftOpen([said('No. | Topic | My advice\n:-- | --- | ---\n**1** | [Merge it](https://example.com) | Yes', 2000)], 1000)).toBe(true)
   expect(leftOpen([said('| File | Size |\n|---|---|\n| a.ts | 3 kB |', 2000)], 1000)).toBe(false)
   expect(leftOpen([said('```\n| # | Question |\n|---|---|\n| 1 | Deploy? |\n```', 2000)], 1000)).toBe(false)
+  // What starts another block ends the table, no blank line needed.
+  for (const after of ['- Waiting on you.', '* Waiting.', '1. Waiting.', '---', '    code', '<details>'])
+    expect(leftOpen([said(`| # | Question |\n|---|---|\n| 1 | Shall I deploy now? |\n${after}`, 2000)], 1000), after).toBe(true)
+  expect(leftOpen([said('| File | Size |\n|---|---|\n| a.ts | 3 kB |\n- Shall I merge it?', 2000)], 1000)).toBe(true)
+  expect(leftOpen([said('| File | Size |\n|---|---|\n| a.ts | 3 kB |\n- Merged.', 2000)], 1000)).toBe(false)
+  expect(leftOpen([said('# | Question\n---|---\n2. | Shall I deploy now?\n3. | Tag it?', 2000)], 1000)).toBe(true)
   // It only acked: over, nothing said.
   expect(leftOpen([{ role: 'user', text: 'wake', ts: new Date(1500).toISOString() }, tool()], 1000)).toBe(false)
   expect(leftOpen([{ role: 'user', text: 'wake', ts: new Date(1500).toISOString() }], 1000)).toBe(true)

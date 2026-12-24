@@ -18,6 +18,7 @@ import { createActivity } from '../../shared/integrations'
 import { createDevinTranscripts } from './devinTranscripts'
 import { devinSession } from './devinSessions'
 import { codexDaemonReplyKey, type CodexHistory } from './codexDaemon'
+import { startsBefore } from './chatSince'
 import { clip, isNoise } from './transcriptText'
 import { ANCHOR_BYTES, anchorHash, createBoundedReads, MAX_READ_BYTES, PAGE_ITEMS, WINDOW_BYTES, type BottomRead } from './boundedRead'
 import { createAgyTranscripts } from './agyTranscripts'
@@ -262,10 +263,25 @@ function assistantText(part: Json): string | null {
   return typeof t === 'string' && t.trim() ? t : null
 }
 
-export function parseClaude(lines: Lines, home = ''): Parsed {
-  const p = claudeParser(home)
+export function parseClaude(lines: Lines, home = '', split?: SplitTools<ChatItem>): Parsed {
+  const p = claudeParser(home, split)
   p.feed(lines)
   return p.result()
+}
+
+// A window's agent tool calls by id, and the results whose call is not in it: a walk
+// gives each to its call in an older window (see windowReader). `line`: a result with images.
+interface SplitTools<T> { calls: Map<string, T>, late: { id: string, apply: (call: T) => void, line?: number }[] }
+const splitTools = <T>(): SplitTools<T> => ({ calls: new Map(), late: [] })
+function matchSplit<T>(windows: SplitTools<T>[]) {
+  const calls = new Map<string, T>()
+  for (const w of windows) {
+    for (const { id, apply } of w.late) {
+      const call = calls.get(id)
+      if (call) apply(call)
+    }
+    for (const [id, call] of w.calls) calls.set(id, call)
+  }
 }
 
 // Claude's parser, fed line by line: a transcript only grows, so the bottom
@@ -276,7 +292,7 @@ export function parseClaude(lines: Lines, home = ''): Parsed {
 // of an item is made once and handed out again until the item changes
 // (touch): chatDelta signs each copy once.
 export type ClaudeParser = ReturnType<typeof claudeParser>
-export function claudeParser(home = '') {
+export function claudeParser(home = '', split?: SplitTools<ChatItem>) {
   const items: ChatItem[] = []
   const copies = new WeakMap<ChatItem, ChatItem>()
   const touch = (it: ChatItem) => { copies.delete(it) }
@@ -527,18 +543,22 @@ export function claudeParser(home = '') {
         let toolImages = content.filter((p: Json) => p && p.type === 'image').length
         for (const part of content) {
           if (part.type === 'tool_result') {
+            const n = Array.isArray(part.content) ? part.content.filter((p: Json) => p && p.type === 'image').length : 0
+            const at = toolImages, failed = Boolean(part.is_error)
+            const apply = (t: ChatItem) => {
+              t.toolPending = false
+              if (failed) t.error = true
+              if (n && ref) {
+                t.images = n
+                t.ref = ref
+                if (at) t.imageAt = at
+              }
+            }
             const t = tools.get(part.tool_use_id)
             if (t) {
               touch(t)
-              t.toolPending = false
-              if (part.is_error) t.error = true
-            }
-            const n = Array.isArray(part.content) ? part.content.filter((p: Json) => p && p.type === 'image').length : 0
-            if (t && n && ref) {
-              t.images = n
-              t.ref = ref
-              if (toolImages) t.imageAt = toolImages
-            }
+              apply(t)
+            } else if (split && typeof part.tool_use_id === 'string') split.late.push({ id: part.tool_use_id, apply, ...(n && ref ? { line: li } : {}) })
             toolImages += n
           } else if (part.type === 'text') {
             const sched = scheduledText(part.text) || (fire && sameMsg(fire, String(part.text || '')) ? String(part.text) : null)
@@ -600,6 +620,7 @@ export function claudeParser(home = '') {
       }
       return it
     })
+    if (split) for (const [id, t] of tools) split.calls.set(id, copies.get(t) ?? t)
     // Queued task notifications: not user messages.
     out.queue = queue.filter(q => !isNoise(q.text))
     out.popped = [...popped]
@@ -848,9 +869,10 @@ function ompToolSummary(args: Json, home: string): string {
 // instructions): `synthetic` or `attribution: 'agent'`. Images are
 // stored separately (`data: "blob:sha256:<hash>"`, see extractImage). `templates`:
 // omp's file commands, whose text it sends instead of "/name args".
-export function parseOmp(lines: Lines, home = '', templates: readonly CommandTemplate[] = [], sessionCwd = ''): Parsed {
+interface OmpCall { item: ChatItem, name: string, at: number | null }
+export function parseOmp(lines: Lines, home = '', templates: readonly CommandTemplate[] = [], sessionCwd = '', split?: SplitTools<OmpCall>): Parsed {
   const items: Parsed = []
-  const tools = new Map<string, { item: ChatItem, name: string, at: number | null }>()
+  const tools = split?.calls ?? new Map<string, OmpCall>()
   let previousTs: string | null = null
   // Session folder (the file's first line, or `sessionCwd` for a slice
   // that does not include it): paths are shown relative to it, like omp does.
@@ -939,18 +961,21 @@ export function parseOmp(lines: Lines, home = '', templates: readonly CommandTem
       const v = ompUserRun(m)
       if (v) items.push({ role: 'bash', text: v.target!, ts, error: Boolean(v.exit || v.cancelled), omp: v })
     } else if (m.role === 'toolResult') {
-      const t = tools.get(m.toolCallId)
-      if (!t) continue
-      t.item.toolPending = false
-      if (m.isError) t.item.error = true
       // Images the tool returned (read of a PNG, screenshot…): re-read on
       // demand from this line, like the user's.
       const images = Array.isArray(m.content) ? m.content.filter((p: Json) => p && p.type === 'image').length : 0
-      if (images && ref) {
-        t.item.images = images
-        t.item.ref = ref
+      const apply = (t: OmpCall) => {
+        t.item.toolPending = false
+        if (m.isError) t.item.error = true
+        if (images && ref) {
+          t.item.images = images
+          t.item.ref = ref
+        }
+        if (t.item.omp) ompToolResult(t.item.omp, t.name, m, t.at, cwd, home)
       }
-      if (t.item.omp) ompToolResult(t.item.omp, t.name, m, t.at, cwd, home)
+      const t = tools.get(m.toolCallId)
+      if (t) apply(t)
+      else if (split && typeof m.toolCallId === 'string') split.late.push({ id: m.toolCallId, apply, ...(images && ref ? { line: li } : {}) })
     }
   }
   return items
@@ -1360,10 +1385,10 @@ export function parseLines(text: string, kind: string | null, base = 0, home = '
   return parseWindow(text, kind, base, home, templates, cwd, cmdResults, memoPrefix)
 }
 
-// What one window of a backwards walk keeps of its Codex tool calls (see windowReader).
-interface CodexToolWindow { events: CodexToolEvent[], imageLines: Map<string, string> }
+// What one window of a backwards walk keeps of its tool calls (see windowReader).
+interface ToolWindow { events: CodexToolEvent[], omp: SplitTools<OmpCall>, claude: SplitTools<ChatItem>, imageLines: Map<string, string> }
 
-function parseWindow(text: string, kind: string | null, base: number, home: string, templates: readonly CommandTemplate[] | undefined, cwd: string, cmdResults?: Map<string, CommandCodeResult>, memoPrefix?: string, codex?: CodexToolWindow): Parsed {
+function parseWindow(text: string, kind: string | null, base: number, home: string, templates: readonly CommandTemplate[] | undefined, cwd: string, cmdResults?: Map<string, CommandCodeResult>, memoPrefix?: string, tools?: ToolWindow): Parsed {
   const raw = text.split('\n')
   const refs: string[] = []
   let off = base
@@ -1375,13 +1400,14 @@ function parseWindow(text: string, kind: string | null, base: number, home: stri
   const lines: Lines = raw.map(l => (kind === 'cmd' ? stripCmdBlobs(l) : stripBlobs(l)))
   lines.refs = refs
   const cmdUpdates: ToolUpdate[] = []
-  const items = kind === 'omp' ? parseOmp(lines, home, templates, cwd)
+  const items = kind === 'omp' ? parseOmp(lines, home, templates, cwd, tools?.omp)
     : kind === 'cmd' ? parseCommandCode(lines, cmdResults, cmdUpdates)
-    : kind === 'codex' ? parseCodex(lines, codex && ((event, i) => {
-      codex.events.push(event)
-      if (event.type === 'output' && event.ref && event.images) codex.imageLines.set(event.ref, raw[i]!)
+    : kind === 'codex' ? parseCodex(lines, tools && ((event, i) => {
+      tools.events.push(event)
+      if (event.type === 'output' && event.ref && event.images) tools.imageLines.set(event.ref, raw[i]!)
     }))
-    : parseClaude(lines, home)
+    : parseClaude(lines, home, tools?.claude)
+  if (tools) for (const { line } of [...tools.omp.late, ...tools.claude.late]) if (line !== undefined) tools.imageLines.set(refs[line]!, raw[line]!)
   if (cmdUpdates.length) items.updates = cmdUpdates
   // Content hash of each image, to spot one shown twice (see shared/imageDupes.ts).
   const byRef = new Map<string, number>()
@@ -2012,31 +2038,34 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   // its file commands re-read every 5 min (see refreshOmpTemplates).
   async function windowReader(file: string, kind: string | null, gen?: string) {
     const cwd = kind === 'omp' ? await ompCwd(file) : ''
-    // A Codex call and its output can fall in different windows of one walk
-    // (each parsed alone): every window keeps its tool events, and the lines of
-    // the images a tool returned, to match them in file order once joined.
-    const codexEvents = new WeakMap<Parsed, CodexToolEvent[]>()
-    const codexImageLines = new Map<string, string>()
+    // A call and its result can fall in different windows of one walk (each
+    // parsed alone): every window keeps its tool events (Codex) or its calls and
+    // the results without one, and the lines of the images a tool returned, to
+    // match them by call id, in file order, once joined.
+    const toolWindows = new WeakMap<Parsed, ToolWindow>()
+    const imageLines = new Map<string, string>()
     return {
       label: String(kind),
       parse: (text: string, base: number) => {
-        const codex = kind === 'codex' ? { events: [] as CodexToolEvent[], imageLines: codexImageLines } : undefined
-        const parsed = parseWindow(text, kind, base, home, ompTemplates.list, cwd, undefined, gen, codex)
-        if (codex) codexEvents.set(parsed, codex.events)
+        const tools: ToolWindow = { events: [], omp: splitTools(), claude: splitTools(), imageLines }
+        const parsed = parseWindow(text, kind, base, home, ompTemplates.list, cwd, undefined, gen, tools)
+        toolWindows.set(parsed, tools)
         return parsed
       },
       join: (windows: Parsed[]) => {
         const last = windows.at(-1)
         const items = Object.assign(windows.flat(), { queue: last?.queue || [], popped: last?.popped || [] }) as Parsed
+        const kept = windows.flatMap(w => toolWindows.get(w) ?? [])
         if (kind === 'codex') {
           const match = codexToolMatcher()
-          for (const w of windows) for (const event of codexEvents.get(w) ?? []) match(event)
-          if (codexImageLines.size) {
-            for (const item of items) {
-              if (!item.ref || !item.images) continue
-              const line = codexImageLines.get(item.ref)
-              if (line) hashItemImages(item, item.images, line)
-            }
+          for (const w of kept) for (const event of w.events) match(event)
+        } else if (kind === 'omp') matchSplit(kept.map(w => w.omp))
+        else matchSplit(kept.map(w => w.claude))
+        if (imageLines.size) {
+          for (const item of items) {
+            if (!item.ref || !item.images) continue
+            const line = imageLines.get(item.ref)
+            if (line) hashItemImages(item, item.images, line)
           }
         }
         return items
@@ -2086,8 +2115,9 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
 
   // Goes back from `end` by windows up to PAGE_ITEMS messages (or the start).
   // `gen`: the file generation, so image digests memoise per (generation, line).
-  async function readBackwards(file: string, end: number, kind: string | null, gen?: string): Promise<TailResult> {
-    return toTail(await reads.readBackwards(file, end, await windowReader(file, kind, gen)))
+  // `until`: back to the last item before that moment instead, whatever its length.
+  async function readBackwards(file: string, end: number, kind: string | null, gen?: string, until?: number): Promise<TailResult> {
+    return toTail(await reads.readBackwards(file, end, await windowReader(file, kind, gen), until === undefined ? undefined : items => startsBefore(items, until)))
   }
 
   // Bottom of the conversation: from `from` (already shown on the phone) or,
@@ -2405,10 +2435,12 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   // opts.since : token of the last state seen ("unchanged" reply if it has not moved)
   // opts.from  : re-read the bottom from this byte (continuity with older pages)
   // opts.before: load the older slice ending at this byte
+  // opts.until : back to this moment (ms) in one read, each result matched with its call; a program whose
+  //              calls say themselves whether they run ignores it and pages (chatSince.ts)
   // opts.fresh : look for the file again if none was found lately (see locate)
   // opts.anchor: token as the client sent it, for the join check (anchorOf),
   //              when `since` was dropped (list the server no longer knows)
-  async function chatOnce(pane: TranscriptPane, opts: { since?: string, from?: number | null, before?: number | null, fresh?: boolean, anchor?: string } = {}): Promise<ChatResponse> {
+  async function chatOnce(pane: TranscriptPane, opts: { since?: string, from?: number | null, before?: number | null, until?: number, fresh?: boolean, anchor?: string } = {}): Promise<ChatResponse> {
     if (!hasTranscript(pane.agent)) return { available: false, reason: 'unsupported' }
     if (pane.agent === 'codex' && codexHistory) {
       const history = await codexHistory.chat(pane, opts)
@@ -2478,10 +2510,11 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     const tok = kind === 'cmd' ? tokenStamp(sent) : null
     const noProof = kind === 'cmd' && (tok === null || tok.stamp !== h!.stamp || tok.reader !== cmd.reader)
     const stale = noProof && (sent != null || opts.before != null)
-    if (opts.before !== null && opts.before !== undefined && !noProof) {
+    const before = opts.before ?? (opts.until !== undefined && !ctx ? st.size : null)
+    if (before !== null && !noProof) {
       const r = ctx
-        ? await cmdReadBackwards(loc.file, Math.min(opts.before, st.size), ctx)
-        : await readBackwards(loc.file, Math.min(opts.before, st.size), kind, gen)
+        ? await cmdReadBackwards(loc.file, Math.min(before, st.size), ctx)
+        : await readBackwards(loc.file, Math.min(before, st.size), kind, gen, opts.until)
       if (h && !cmd.io.live(loc.file, h.stamp)) throw new Error('command code transcript generation changed')
       return withGen({ ...base, older: true, items: r.items, start: r.start, ...(r.updates?.length ? { toolUpdates: r.updates } : {}) })
     }
@@ -2523,7 +2556,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
 
   // Command Code post-read currency & generation check: at most one internal
   // re-attempt if the generation detached mid-read, or not_found when gone.
-  async function chat(pane: TranscriptPane, opts: { since?: string, from?: number | null, before?: number | null, fresh?: boolean, anchor?: string } = {}): Promise<ChatResponse> {
+  async function chat(pane: TranscriptPane, opts: { since?: string, from?: number | null, before?: number | null, until?: number, fresh?: boolean, anchor?: string } = {}): Promise<ChatResponse> {
     if (pane.agent !== 'cmd') return await chatOnce(pane, opts)
     for (let attempt = 0; ; attempt++) {
       const r = await chatOnce(pane, opts)

@@ -6,7 +6,7 @@
 // record): one the user started, wrote to or opened since stays up. Alfred is never
 // one, nor a coordinator whose program cannot take its conversation up again.
 import { GUARDED_PROGRAMS, MAIN, TOOL_GUARDED_PROGRAMS, canResume, defaultProjectProgram, type CoordinatorAgent } from '../../shared/pm/coordinator'
-import { offeredAgents, readAgentOrder, readHiddenAgents } from '../../shared/agentList'
+import { offeredAgents, offersAgents, readAgentOrder, readHiddenAgents } from '../../shared/agentList'
 import { stopsWoken } from '../../shared/pm/autopilot'
 import { resumesAfterRestart, type EndedTerminal } from '../../shared/pm/coordinatorResume'
 import { answeredElsewhere, type Elsewhere } from '../../shared/pm/elsewhere'
@@ -14,7 +14,7 @@ import type { Project } from '../../shared/pm/project'
 import { WAKE, startingWake, wakesSettled } from '../../shared/pm/wakes'
 import { asksIn } from '../../shared/questions'
 import type { ChatItem, Pane } from '../../shared/types'
-import { kindsOf, type CoreAdminDeps } from './coreCreate'
+import { coreMachineConfigs, kindsOf, type CoreAdminDeps } from './coreCreate'
 import type { CoordinatorRecord, PmStore } from './pmStore'
 import { coordinatorUrls, isStarting, launchAlone, launchCoordinator, serverPort } from './pmCoordinator'
 import { HerdrError } from './herdr'
@@ -63,6 +63,14 @@ export async function visitedWoken(store: PmStore, terminal: string) {
 // herdr-core no longer knows the terminal.
 export const isGone = (e: unknown) => /not.?found|unknown terminal/i.test(`${(e as { kind?: string }).kind} ${(e as Error).message}`)
 
+// `terminal` ended at `at`: kept on its coordinator's record, the first time known.
+const noteEnd = (store: PmStore, key: string, terminal: string, at: number) =>
+  store.updateCoordinator(key, f => (f?.terminal === terminal && f.rested?.terminal !== terminal ? { ...f, rested: { terminal, at } } : null))
+// The user's Stop in wherdr, once its terminal is ended: saved at once, before herdr-core may forget it.
+export async function coordinatorStopped(store: PmStore, terminal: string, at = Date.now()) {
+  for (const c of await store.coordinators()) if (c.terminal === terminal) await noteEnd(store, c.project, terminal, at)
+}
+
 // Every tick, before its reasons: each coordinator whose terminal ended since the last one, and when (`rested`), saved
 // so that what waited before never starts it again, whatever herdr-core still says of that terminal later.
 // Not one a restart ended: it resumes by itself (pmCoordinatorResume.ts).
@@ -75,9 +83,10 @@ export async function noteStopped(deps: Deps, now: number) {
     try {
       const t = await deps.call<EndedTerminal>('terminal.get', { terminal }, 3000)
       if (t?.state !== 'finished' || resumesAfterRestart(c, t)) return
-      at = Math.min(now, t.finished_ms ?? now)
+      // May be after `now`, read before what the tick awaited; never in the future (another machine's clock).
+      at = Math.min(Math.max(now, Date.now()), t.finished_ms ?? now)
     } catch (e) { if (!isGone(e)) return }
-    await store.updateCoordinator(c.project, f => (f?.terminal === terminal ? { ...f, rested: { terminal, at } } : null))
+    await noteEnd(store, c.project, terminal, at)
   }))
 }
 
@@ -87,9 +96,9 @@ export const keepStopped = (store: PmStore, was: Coord) => store.updateCoordinat
 // The agent its first start takes: the one its row shows (coordinatorAgent, app/composables/useAgentList.ts), the
 // chosen one while offered, else the default among those installed on the reachable machines and not unchecked.
 async function shownAgent(deps: Deps, own: CoordinatorAgent | undefined): Promise<CoordinatorAgent> {
-  const machines = deps.machines().filter(m => m.local || m.status === 'online')
-  const [s, kinds] = await Promise.all([readSettings(), Promise.all(machines.map(m => kindsOf(deps, m.local ? undefined : m.label).catch(() => [])))])
-  const installed = kinds.flat()
+  // The machines as the app gets them (config.get.ts): none listed, this one alone.
+  const [s, machines] = await Promise.all([readSettings(), coreMachineConfigs(deps).catch(() => undefined)])
+  const installed = machines ? machines.filter(m => offersAgents(m, !!m.online)).flatMap(m => m.kinds ?? []) : await kindsOf(deps).catch(() => [])
   const offered = offeredAgents(installed.length ? installed : [...GUARDED_PROGRAMS, ...TOOL_GUARDED_PROGRAMS], readHiddenAgents(s.hiddenAgents ?? null), readAgentOrder(s.agentOrder ?? null))
   if (own && offered.includes(own.program)) return own
   const program = defaultProjectProgram(offered)

@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { chatSince } from '../server/utils/chatSince'
 import { claudeParser, createTranscripts, extractImage, ompTerminalName, parseLines, stripBlobs } from '../server/utils/transcripts'
 
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')
@@ -447,6 +448,43 @@ describe('omp', () => {
     writeFileSync(withCmd, msg({ role: 'user', content: [{ type: 'text', text: '# Aside\n\nRéponds vite.\n\nquelle heure ?' }], attribution: 'user' }, '2026-01-02T00:00:00Z') + '\n')
     const t2 = createTranscripts({ home, herdr: async () => { throw new Error('pas de Herdr') } })
     expect((await t2.chat({ ...omp, id: 'wO:p5', agentSession: withCmd }, {})).items!.map(i => i.text)).toEqual(['/aside quelle heure ?'])
+  })
+
+  // Calls a (its result fails, with a photo), b and c, their results past a read window; c has none.
+  const split = {
+    omp: {
+      call: (id: string, ts: string) => ({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'toolCall', id, name: 'bash', arguments: { command: id } }] } }),
+      result: (id: string, ts: string, isError = false) => ({ type: 'message', timestamp: ts, message: { role: 'toolResult', toolCallId: id, isError, content: [{ type: 'text', text: 'out' }, ...(isError ? [{ type: 'image', data: 'AQID', mimeType: 'image/png' }] : [])] } }),
+      reply: (ts: string) => ({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'Reply' }] } }),
+    },
+    claude: {
+      call: (id: string, ts: string) => ({ type: 'assistant', timestamp: ts, message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: id } }] } }),
+      result: (id: string, ts: string, is_error = false) => ({ type: 'user', timestamp: ts, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error, content: is_error ? [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AQID' } }] : 'out' }] } }),
+      reply: (ts: string) => ({ type: 'assistant', timestamp: ts, message: { content: [{ type: 'text', text: 'Reply' }] } }),
+    },
+  }
+  it.each(['omp', 'claude'] as const)('matches %s results with their calls across read windows and pages', async (agent) => {
+    const home = mkdtempSync(path.join(tmpdir(), 'hw-split-')), id = '00000000-0000-4000-8000-0000000000c3'
+    const dir = path.join(home, agent === 'omp' ? '.omp/agent/sessions/-x' : '.claude/projects/-x'), file = path.join(dir, `${id}.jsonl`)
+    mkdirSync(dir, { recursive: true })
+    const k = split[agent], at = (s: number) => new Date(Date.UTC(2026, 0, 1) + s * 1000).toISOString()
+    const text = (lines: object[]) => lines.map(l => `${JSON.stringify(l)}\n`).join('')
+    const gap = text(Array.from({ length: 3 }, () => ({ type: 'custom', padding: 'x'.repeat(1024 * 1024) })))
+    const calls = text([k.call('a', at(10)), k.call('b', at(11)), k.call('c', at(12))])
+    const results = text([k.result('a', at(20), true), k.result('b', at(21)), k.result('unknown', at(22))])
+    const t = createTranscripts({ home, herdr: async () => ({}) })
+    const pane = { id: 'wS:p1', agent, cwd: '/x', agentSession: agent === 'omp' ? file : id }
+    writeFileSync(file, calls + gap + results)
+    const tools = (list: { role: string }[] | null | undefined) => list?.filter(i => i.role === 'tool')
+    const known = [{ toolPending: false, error: true, images: 1, hashes: [expect.any(String)] }, { toolPending: false }, { toolPending: true }]
+    const near = await t.chat(pane, {})
+    expect(tools(near.items)).toMatchObject(known)
+    const shown = near.items!.find(i => i.images)!
+    expect((await t.image(pane, near.file!, shown.ref!, shown.imageAt ?? 0))?.body).toEqual(Buffer.from([1, 2, 3]))
+    // More than a page of replies since the calls.
+    writeFileSync(file, text([k.reply(at(1))]) + gap + calls + gap + text(Array.from({ length: 130 }, () => k.reply(at(15)))) + results + gap + text(Array.from({ length: 130 }, () => k.reply(at(30)))))
+    expect(tools((await t.chat(pane, {})).items)).toEqual([])
+    expect(tools(await chatSince(o => t.chat(pane, o), Date.parse(at(5))))).toMatchObject(known)
   })
 
   it('names omp terminals like omp does', () => {

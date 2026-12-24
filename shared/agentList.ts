@@ -11,6 +11,9 @@ export function readHiddenAgents(raw: string | null): string[] {
 // The order is read like the hidden list: a JSON list of program names.
 export const readAgentOrder = readHiddenAgents
 
+// Does a machine offer its agents? This one, or one online whose home folder is known (nothing can start there without it).
+export const offersAgents = (m: { local: boolean, home: string }, online: boolean) => m.local || (online && !!m.home)
+
 // The installed programs (Terminal aside), those the user ordered first.
 export function orderAgents(installed: readonly string[], order: readonly string[]): string[] {
   const list = [...new Set(installed.filter(kind => kind !== 'shell'))]

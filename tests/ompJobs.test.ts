@@ -75,6 +75,36 @@ it('lets no other call, and no result without its call, close a watch', () => {
   expect(open([...watched, output(12, quoted), asyncResult(13, quoted, 'bg_9')])).toBe(1)
 })
 
+it('lets no quoted pattern, comment or heredoc pass for a monitor command', () => {
+  const none = 'No active monitors in this session.'
+  const after = (name: string, args: object) => open([report(11, 'acme/shop#1'), ran(12, name, args, none)])
+  for (const command of [
+    "grep -E 'No active monitors|pr_monitor' build.log",
+    'grep -E "No active monitors|pr_monitor" build.log',
+    'grep "say \\"No|pr_monitor" build.log',
+    "grep -E $'it\\'s|pr_monitor' build.log",
+    'grep No\\|pr_monitor build.log',
+    'cat build.log # then; pr_monitor status',
+    "cat build.log; cat <<'EOF'\npr_monitor status\nEOF",
+    'cat build.log; cat <<-EOF\n\tpr_monitor status\n\tEOF',
+    "cat build.log; echo 'one\npr_monitor status'",
+  ]) expect(after('bash', { command }), command).toBe(1)
+  for (const code of ["print(await tool.grep({ pattern: 'tool.pr_monitor(' }))", '# tool.pr_monitor(...)\nprint(read("build.log"))', 'x = \'\'\'it\'s\ntool.pr_monitor(\'\'\'\nprint(read("build.log"))'])
+    expect(after('eval', { code }), code).toBe(1)
+  // Real commands around quotes and heredocs still close it.
+  for (const command of [
+    `echo "it's fine" && pr_monitor status`,
+    "GH_HOST='github.com' pr_monitor status | grep -v '|'",
+    "cat <<'EOF' > notes.txt\nit's; done\nEOF\npr_monitor status",
+    'grep x <<< "$log"; pr_monitor status',
+    'echo "$(pr_monitor status)"',
+    'echo a#b; pr_monitor status',
+  ]) expect(after('bash', { command }), command).toBe(0)
+  expect(after('eval', { code: "const s = \"it's\"; print(await tool.pr_monitor({ action: 'status' }))" })).toBe(0)
+  // One run by a quoted script may still open a watch.
+  expect(open([ran(12, 'bash', { command: "bash -c 'cd shop; pr_monitor start --pr \"$PR\"'" }, 'Started monitoring acme/shop#2 — "Tax".')])).toBe(1)
+})
+
 it('closes on a terminal report that a flush prints', () => {
   const flush = ['[PR Monitor] [acme/shop#1](https://github.com/acme/shop/pull/1) — "Cart" — MERGED\n- CI: passed\n- Monitor stopped: PR merged',
     '[PR Monitor] [acme/shop#2](https://github.com/acme/shop/pull/2) — "Tax"\n- CI: running'].join('\n\n')

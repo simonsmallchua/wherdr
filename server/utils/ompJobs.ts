@@ -34,8 +34,8 @@ const REF = String.raw`(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)
 const RUN = String.raw`(?:^|[;&|\n({]|\b(?:do|then|else)\b)[ \t]*(?:(?:[A-Za-z_]\w*=(?:'[^']*'|"[^"]*"|[^\s;&|'"]*)|if|while|until|time|nohup|command|exec|env|!|timeout[ \t]+[\w.]+)[ \t]+)*pr_monitor`
 const CLI_RUN = new RegExp(String.raw`${RUN}(?![\w.-])`)
 // `pr_monitor start`, up to the end of that command.
-const CLI_START = new RegExp(String.raw`${RUN}[ \t]+start\b([^\n;&|]*)`, 'g')
-const EVAL_CALL = /\btool\.pr_monitor\(([^)]*)\)/g
+const CLI_START = new RegExp(String.raw`${RUN}[ \t]+start\b([^\n;&|]*)`, 'dg')
+const EVAL_CALL = /\btool\.pr_monitor\(([^)]*)\)/dg
 const ARG_START = /\baction['"]?\s*[:=]\s*['"]start['"]/
 const ARG_PR = new RegExp(String.raw`\bpr['"]?\s*[:=]\s*['"]${REF}`)
 const ANY_REF = new RegExp(REF)
@@ -76,10 +76,61 @@ function delivered(watched: Set<string>, jobs: Map<string, boolean>, text: strin
   said(watched, text, list.length === 1 ? jobs.get(list[0]?.jobId ?? '') : undefined)
 }
 
-function runsMonitor({ name, arguments: a }: Part): boolean {
+const blank = (s: string) => s.replace(/[^\n]/g, '_')
+
+// A shell command, the same length, with what is only text in it blanked: quoted words, escapes, comments and
+// heredocs. A `$(…)` in double quotes is code again.
+function shellCode(s: string): string {
+  let out = ''
+  // Where the reading is: in double quotes, or in code (its open parentheses, once inside a quoted `$(`).
+  const inside: ('"' | { depth: number })[] = [{ depth: 0 }]
+  const docs: { end: string, tabs: boolean }[] = []
+  const at = (re: RegExp) => { re.lastIndex = out.length; return re.exec(s) }
+  while (out.length < s.length) {
+    const i = out.length, c = s[i]!, top = inside.at(-1)!
+    if (c === '\\') out += blank(s.slice(i, i + 2))
+    else if (top === '"') {
+      if (c === '"') { inside.pop(); out += c }
+      else if (c === '$' && s[i + 1] === '(') { inside.push({ depth: 1 }); out += '$(' }
+      else out += '_'
+    } else if (c === '"') { inside.push('"'); out += c }
+    else if (c === '\'') out += blank(at(s[i - 1] === '$' ? /'(?:\\[^]|[^'\\])*'?/y : /'[^']*'?/y)![0])
+    else if (c === '#' && (i === 0 || /[\s;&|(]/.test(s[i - 1]!))) out += blank(at(/[^\n]*/y)![0])
+    else if (c === '<' && s[i + 1] === '<') {
+      const doc = s[i + 2] === '<' ? null : at(/<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([A-Za-z_][\w.-]*))/y)
+      if (doc) docs.push({ end: doc[2] ?? doc[3] ?? doc[4]!, tabs: !!doc[1] })
+      out += blank(doc?.[0] ?? s.slice(i, i + 3))
+    } else if (c === '\n' && docs.length) {
+      out += c
+      for (const { end, tabs } of docs.splice(0)) {
+        for (let line = ''; out.length < s.length;) {
+          line = at(/[^\n]*\n?/y)![0]
+          out += blank(line)
+          if ((tabs ? line.replace(/^\t+/, '') : line).replace(/\n$/, '') === end) break
+        }
+      }
+    } else {
+      if (c === '(') top.depth++
+      else if (c === ')' && --top.depth === 0 && inside.length > 1) inside.pop()
+      out += c
+    }
+  }
+  return out
+}
+// The same for eval code, JavaScript or Python: its strings and comments.
+const evalCode = (s: string) => s.replace(/'''[^]*?'''|"""[^]*?"""|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\[^]|[^`\\])*`|\/\*[^]*?\*\/|(?:#|\/\/)[^\n]*/g, blank)
+const oneCommand = (s: string) => s.replaceAll('\\\n', '  ')
+
+// undefined: only quoted there (a search pattern, or a script given to another shell).
+function runsMonitor({ name, arguments: a }: Part): boolean | undefined {
   if (name === 'pr_monitor') return true
-  if (name === 'bash') return typeof a?.command === 'string' && a.command.includes('pr_monitor') && CLI_RUN.test(a.command.replaceAll('\\\n', ' '))
-  return name === 'eval' && typeof a?.code === 'string' && a.code.includes('tool.pr_monitor(')
+  if (name === 'bash') {
+    if (typeof a?.command !== 'string' || !a.command.includes('pr_monitor')) return false
+    const command = oneCommand(a.command)
+    return CLI_RUN.test(shellCode(command)) || (CLI_RUN.test(command) ? undefined : false)
+  }
+  if (name !== 'eval' || typeof a?.code !== 'string' || !a.code.includes('tool.pr_monitor(')) return false
+  return evalCode(a.code).includes('tool.pr_monitor(') || undefined
 }
 
 // The PRs a tool call starts watching, when they are written out in it.
@@ -87,12 +138,15 @@ function starts(watched: Set<string>, p: Part) {
   const a = p.arguments
   if (!a) return
   const add = (m: RegExpExecArray | null) => { const k = prKey(m); if (k) watched.add(k) }
+  // The arguments of its real calls (found in `code`), as written in `raw`.
+  const args = (re: RegExp, code: string, raw: string) => [...code.matchAll(re)].map(m => raw.slice(...m.indices![1]!))
   if (p.name === 'pr_monitor') {
     if (a.action === 'start' && typeof a.pr === 'string') add(ANY_REF.exec(a.pr))
   } else if (p.name === 'bash' && typeof a.command === 'string') {
-    for (const m of a.command.replaceAll('\\\n', ' ').matchAll(CLI_START)) if (!m[1]!.includes('--help')) add(ANY_REF.exec(m[1]!))
+    const command = oneCommand(a.command)
+    for (const x of args(CLI_START, shellCode(command), command)) if (!x.includes('--help')) add(ANY_REF.exec(x))
   } else if (p.name === 'eval' && typeof a.code === 'string') {
-    for (const m of a.code.matchAll(EVAL_CALL)) if (ARG_START.test(m[1]!)) add(ARG_PR.exec(m[1]!))
+    for (const x of args(EVAL_CALL, evalCode(a.code), a.code)) if (ARG_START.test(x)) add(ARG_PR.exec(x))
   }
 }
 
@@ -128,7 +182,7 @@ export function openOmpJobs(text: string, since: number, cut: boolean): number |
       if (Array.isArray(m.content)) for (const p of m.content) {
         if (p?.type !== 'toolCall') continue
         const runs = runsMonitor(p)
-        if (p.id) calls.set(p.id, runs)
+        if (p.id) runs === undefined ? calls.delete(p.id) : calls.set(p.id, runs)
         if (runs) starts(watched, p)
       }
     } else if (m?.role === 'toolResult') {

@@ -102,12 +102,14 @@ export function createBoundedReads<W>(fs: MachineFs, caps: { windowBytes?: numbe
 
   // Goes back from `end` by windows up to pageItems messages (or the start):
   // each window is parsed alone (a tool result in error whose call is in the
-  // previous window just loses its red mark), the parses joined in file order.
-  async function readBackwards(file: string, end: number, w: WindowReader<W>): Promise<{ start: number, parsed: W }> {
+  // previous window just loses its red mark, unless `join` matches them), the
+  // parses joined in file order. With `enough`, it goes on until a window's
+  // parse is, whatever the caps.
+  async function readBackwards(file: string, end: number, w: WindowReader<W>, enough?: (parsed: W) => boolean): Promise<{ start: number, parsed: W }> {
     let start = end
     const windows: W[] = []
     let total = 0
-    while (start > 0 && end - start < maxBytes) {
+    while (start > 0 && (enough || end - start < maxBytes)) {
       // Window widened as long as it contains no line start (a
       // multi-MB line: message with images), within the cap.
       let win = windowBytes
@@ -123,7 +125,7 @@ export function createBoundedReads<W>(fs: MachineFs, caps: { windowBytes?: numbe
       windows.unshift(parsed) // joined in file order, newest window last
       total += countOf(w, parsed)
       start = r.start
-      if (total >= pageItems) break
+      if (enough ? enough(parsed) : total >= pageItems) break
     }
     return { start, parsed: w.join(windows) }
   }
