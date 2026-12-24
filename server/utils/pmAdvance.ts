@@ -9,7 +9,7 @@ import { agentsMissing } from '../../shared/pm/namedAgents'
 import { randomUUID } from 'node:crypto'
 import { DONE_CMD, READ_SEP, appendLine, dueText, parseRead, reviewFile, runFiles, runsNow, signalEvent, signalKept, type SignalRead } from '../../shared/pm/advance'
 import { landed, onEvent, type PlannedStep } from '../../shared/pm/steps'
-import { followedBranch, reportedBranch } from '../../shared/pm/branchName'
+import { followedBranch } from '../../shared/pm/branchName'
 import { LABEL, agentEnv, agentLine, duplicateAgents, prefOf, programName, quotaOut, reviewerPlan, runLabels, startBase, taskPlan, tmpDirs, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { accountOut } from '../../shared/pm/pace'
 import { codexError } from '../../shared/codexError'
@@ -64,7 +64,7 @@ git -C "$wt" log --no-merges --format='%at %s' \${m:+"$m..HEAD"} 2>/dev/null | c
 git -C "$wt" diff --numstat \${m:+"$m"} HEAD 2>/dev/null; echo "$sep"
 cat "$6" 2>/dev/null; echo; echo "$sep"
 git -C "$wt" status --porcelain --untracked-files=no 2>/dev/null; :`
-// The commits the worker's branch has over its base ($3): its worktree's HEAD, the task's branch ($2) and one its note names ($4),
+// The commits the worker's branch has over its base ($3): its worktree's HEAD, the task's branch ($2) and the one a report would follow ($4),
 // here and on origin as it is now, less one base: origin's $3 (none set: its default branch); the local $3 when origin has none;
 // with no origin and no base, the branch's start. Fails when origin cannot be read or no base is known.
 export const AHEAD_SCRIPT = `cd "$1" || exit 1
@@ -177,7 +177,7 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number, noChange?: stri
   const claim = noChange === undefined ? undefined : await noChangeClaim(deps, c, run, read, noChange)
   if (claim && 'refused' in claim) return void await Promise.all([tell(claim.refused), deps.store.logTask(c.task, 'engine', `${step?.id ?? 'step'}: ${claim.refused}`)])
   const ev = signalEvent(step, run.role, read, claim)
-  const moved = !claim && ev && 'kind' in ev && ev.kind === 'report' ? followedBranch(run.branch, read, c.task.branchStart ?? `task/${c.task.id}`) : undefined
+  const moved = !claim && ev && 'kind' in ev && ev.kind === 'report' ? workerBranch(c, run, read) : undefined
   if (moved) await follow(deps, c, run, moved)
   // The worker reports the work the engine handed it (a catch-up, red CI): the step's Your turn, if any, comes back.
   const work = c.task.step!.agent
@@ -214,6 +214,9 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number, noChange?: stri
   }, { by: `${run.role} ${run.program} ${run.model}`, text: `${step!.id}: ${what}` }))
 }
 
+// The other branch a worker's report moves its task to: the one its note names, else the one it checked out.
+const workerBranch = (c: Ctx, run: Run, read: SignalRead) => followedBranch(run.branch, read, c.task.branchStart ?? `task/${c.task.id}`)
+
 // What a worker's "nothing to change" claims, with what its branch says; refused when it gives no reason
 // or its task is not at a step it reports on. The step's own rules are the step engine's (noChangeRefusal).
 async function noChangeClaim(deps: PmLaunchDeps, c: Ctx, run: Run, read: SignalRead, label: string): Promise<NoChangeClaim | { refused: string }> {
@@ -222,7 +225,7 @@ async function noChangeClaim(deps: PmLaunchDeps, c: Ctx, run: Run, read: SignalR
   const reason = parseNoChange(label)
   if (!reason) return { refused: `Refused: say why nothing needs to change, in one sentence: ${noChangeCmd()}` }
   if (!step.allowNoChange) return { reason }
-  const r = await exec(deps, c.on, AHEAD_SCRIPT, [run.worktree, run.branch, startBase(c.t, c.task, c.p).base ?? '', reportedBranch(read.note) ?? ''])
+  const r = await exec(deps, c.on, AHEAD_SCRIPT, [run.worktree, run.branch, startBase(c.t, c.task, c.p).base ?? '', workerBranch(c, run, read) ?? ''])
   const ahead = r.code === 0 && /^\d+$/.test(r.out) ? Number(r.out) : undefined
   return { reason, ...(ahead !== undefined ? { ahead } : {}) }
 }

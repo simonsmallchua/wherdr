@@ -247,7 +247,7 @@ describe('the commits ahead of the base (the real script)', () => {
 })
 
 describe('advanceTick', () => {
-  async function run(label: string, ahead: string, template = flow({}, [{ id: 'todo' }, { id: 'work', holder: 'worker', ends: 'report' }, { id: 'pr', ends: 'action', action: { kind: 'github.pr', base: 'dev' } }, merge, { id: 'done' }])) {
+  async function run(label: string, ahead: string | ((argv: string[]) => string), template = flow({}, [{ id: 'todo' }, { id: 'work', holder: 'worker', ends: 'report' }, { id: 'pr', ends: 'action', action: { kind: 'github.pr', base: 'dev' } }, merge, { id: 'done' }]), read = { note: 'npm test passes.', branch: 'task/CO-1' }) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-nochange-'))
     try {
       const store = createPmStore(dir)
@@ -266,7 +266,7 @@ describe('advanceTick', () => {
         if (method !== 'machine.exec') return {}
         const argv = p.argv as string[], script = argv[2]!
         scripts.push(script)
-        const out = script === SIGNAL_READ_SCRIPT ? ['abc1234', '0', 'npm test passes.', '', 'task/CO-1'].join(`\n${argv.at(-1)}\n`) : script === AHEAD_SCRIPT ? ahead : ''
+        const out = script === SIGNAL_READ_SCRIPT ? ['abc1234', '0', read.note, '', read.branch].join(`\n${argv.at(-1)}\n`) : script === AHEAD_SCRIPT ? typeof ahead === 'string' ? ahead : ahead(argv) : ''
         return { code: 0, stdout: Buffer.from(out).toString('base64') }
       }
       await advanceTick({ store, call, machines: () => [{ key: '', local: true, label: 'host' }], launchWatchMs: 0 } as unknown as Parameters<typeof advanceTick>[0])
@@ -314,6 +314,16 @@ describe('advanceTick', () => {
       expect(cardStatus(cardOf(task, plan, []))).toMatchObject({ text: 'nothing to change: Fixed in 1a2b3c4', tone: label ? 'ok' : 'wait' })
     }
     finally { await fs.rm(dir, { recursive: true, force: true }) }
+  })
+
+  it.each([
+    ['only checked out', { note: 'Already done.', branch: 'fix/other' }],
+    ['named in its note', { note: 'Branch: fix/other', branch: 'task/CO-1' }],
+  ])('commits on another branch, %s, refuse the claim; the task keeps its own branch', async (_, read) => {
+    const r = await run('no-change: Nothing', argv => argv.slice(4).includes('fix/other') ? '1' : '0', undefined, read)
+    expect(r.sent.join('\n')).toContain('1 commit ahead')
+    expect(r.task.step).toMatchObject({ at: 1 })
+    expect(r.task.branch).toBeUndefined()
   })
 
   it.each([
