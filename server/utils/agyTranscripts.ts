@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { ChatItem, ChatResponse, ModelInfo } from '../../shared/types'
 import { clip } from './transcriptText'
-import { saidItems } from './agentMessages'
+import { rawOf, saidItems } from './agentMessages'
 import { type TranscriptPane, isMissing } from './transcripts'
 import { excerpt, matchAt } from '../../shared/searchText'
 import { ompModelLabel } from './models'
@@ -1011,7 +1011,7 @@ export function createAgyTranscripts({
     if (!pane.agentSession || Date.now() >= deadline || !(await ready())) return { hits: [], limited: Date.now() >= deadline, kind: 'agy' }
     const got = await load(pane.agentSession).catch(e => { if (isMissing(e) || isSqliteUnsupported(e)) return null; throw e })
     if (!got) return { hits: [], limited: false, kind: 'agy' }
-    const hits: { role: ChatItem['role'], text: string, excerpt: string, ts: string | null, offset: number }[] = []
+    const hits: { role: ChatItem['role'], text: string, excerpt: string, ts: string | null, offset: number, raw?: string }[] = []
     const steps = got.doc.steps
     for (let i = steps.length - 1, scanned = 0; i >= 0; i--, scanned++) {
       if (scanned && scanned % 256 === 0) await new Promise<void>(resolve => setImmediate(resolve))
@@ -1020,10 +1020,10 @@ export function createAgyTranscripts({
       const user = s.role === 'user'
       if (!s.text || (!user && s.role !== 'agent')) continue
       const said: ChatItem = { role: user ? 'user' : 'assistant', text: clip(s.text), ts: s.ts }
-      const found = (user ? saidItems(said, s.text) : [said]).find(i => matchAt(i.text, text) >= 0)
+      const parts = user ? saidItems(said, s.text) : [said], found = parts.find(i => matchAt(i.text, text) >= 0)
       if (!found) continue
       const { role, text: message } = found, at = matchAt(message, text)
-      hits.push({ role, text: message.slice(0, 180), excerpt: excerpt(message, at, 120, text), ts: s.ts, offset: s.idx })
+      hits.push({ raw: rawOf(parts, found), role, text: message.slice(0, 180), excerpt: excerpt(message, at, 120, text), ts: s.ts, offset: s.idx })
       if (hits.length === 8) return { hits, limited: i > 0, kind: 'agy' }
     }
     return { hits, limited: false, kind: 'agy' }

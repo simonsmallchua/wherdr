@@ -311,24 +311,31 @@ export function claudeParser(home = '', split?: SplitTools<ChatItem>) {
   let started: ClaudeQueueEntry | null = null
   // A user message appears: it leaves the queue, even without
   // dequeue; otherwise, the head of the queue may be this message, modified.
-  // Photos alone have no text: the oldest photos-only entry leaves the queue
-  // when a message with images and no text appears.
+  // Photos alone have no text: the oldest photos-only entries leave the queue
+  // when a message appears with images that none of its texts' entries had
+  // (Claude may give a photo and a text queued apart in one message).
   const said = (text: string, ts: string | null, images = 0) => {
     const before = queue.length
+    let photos = images
     for (let i = queue.length - 1; i >= 0; i--) {
       const q = queue[i]!
-      if ((!q.ts || !ts || q.ts <= ts) && sameMsg(q.text, text)) queue.splice(i, 1)
+      if ((q.ts && ts && q.ts > ts) || !sameMsg(q.text, text)) continue
+      photos -= q.images || uploadNames(q.text).length
+      queue.splice(i, 1)
     }
-    if (images && !stripImageTags(text)) {
-      const i = queue.findIndex(q => !q.text && (q.images || 0) > 0 && (!q.ts || !ts || q.ts <= ts))
-      if (i >= 0) queue.splice(i, 1)
+    const alone = !stripImageTags(text)
+    for (let i = 0; photos > 0 && i < queue.length;) {
+      const q = queue[i]!, n = q.text ? 0 : q.images || 0
+      if (!n || (q.ts && ts && q.ts > ts) || (!alone && n > photos)) { i++; continue }
+      photos -= n
+      queue.splice(i, 1)
     }
     const head = queue.find(q => !isNoise(q.text))
     if (queue.length === before && head && (!head.ts || !ts || head.ts <= ts)) started = head
   }
   // Agent messages Claude queued, as typed: Claude may give several queued
   // messages in one text, where only the queue tells them from a quoted wrapper.
-  // Each only until it is given: the user may quote it later.
+  // Each only until it is given or taken back: the user may quote it later.
   let agentSent: { sent: string, entry: ClaudeQueueEntry }[] = []
   const splitSent = (raw: string): string[] => {
     for (const { sent } of agentSent) {
@@ -489,7 +496,8 @@ export function claudeParser(home = '', split?: SplitTools<ChatItem>) {
         } else {
           if (d.operation === 'popAll' && !isNoise(text)) popped.push({ text, ts: d.timestamp || null, ...(images ? { images } : {}) })
           const i = queue.findIndex(q => q.text === text)
-          queue.splice(i >= 0 ? i : 0, 1)
+          const [out] = queue.splice(i >= 0 ? i : 0, 1)
+          if (d.operation === 'popAll') agentSent = agentSent.filter(s => s.entry !== out)
           if (queue[0] !== started) started = null
         }
         continue

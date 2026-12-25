@@ -3,11 +3,13 @@
 // conversation. Pure: the link's checks and the event the server sends on
 // /ws/events (server/utils/uiOpen.ts; AgentView.vue shows it).
 // Opening is all it does: it never changes a setting.
+import { isAgentMessage } from './agentMessage'
 import { isAppLink, REVIEW_PATHS, SETTINGS_SECTIONS } from './appLinks'
 import { PROJECT_TABS, projectPlace as projectSheet, type ProjectTab } from './pm/places'
 import type { Turn } from './pm/coordinator'
 import { projectOf, shownKey, storedTaskId } from './pm/projectKey'
 import type { Project } from './pm/project'
+import type { ChatItem } from './types'
 import { linkTarget, projectTarget, UI_TARGETS, uiTarget as settingTarget, uiTargetLink } from './uiTargets'
 
 // The coordinator's project: its fixed key, the key it shows, its former keys.
@@ -60,12 +62,12 @@ export function parseOpenLine(line: string): string | null {
 }
 
 // The places the current turn's replies (the agent's messages after the
-// user's last one) keep as cards: an open whose card is there needs no bar
+// last one the user, or another agent, sent it) keep as cards: an open whose card is there needs no bar
 // above the message field (AgentView.vue).
 const WHERDR_BLOCK = /```wherdr\n([\s\S]*?)```/g
-export function turnOpens(items: readonly { role: string, text: string }[]): string[] {
+export function turnOpens(items: readonly Pick<ChatItem, 'role' | 'text' | 'name' | 'from'>[]): string[] {
   const out: string[] = []
-  for (let i = items.length - 1; i >= 0 && items[i]!.role !== 'user'; i--) {
+  for (let i = items.length - 1; i >= 0 && items[i]!.role !== 'user' && !isAgentMessage(items[i]!); i--) {
     if (items[i]!.role !== 'assistant') continue
     for (const m of items[i]!.text.matchAll(WHERDR_BLOCK)) {
       for (const line of m[1]!.split('\n')) {

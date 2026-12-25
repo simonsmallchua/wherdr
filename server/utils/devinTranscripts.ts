@@ -5,7 +5,7 @@ import { clearTimeout, setTimeout } from 'node:timers'
 import type { ChatItem, ChatResponse, ModelInfo } from '../../shared/types'
 import type { TranscriptPane } from './transcripts'
 import { excerpt, matchAt } from '../../shared/searchText'
-import { saidItems } from './agentMessages'
+import { rawOf, saidItems } from './agentMessages'
 import { ompModelLabel } from './models'
 import { HerdrError } from './herdr'
 import { type MachineFs, localFs } from './fsx'
@@ -503,7 +503,7 @@ export function createDevinTranscripts({
     if (!pane.agentSession || Date.now() >= deadline) return { hits: [], limited: Date.now() >= deadline, kind: 'devin' }
     const got = await load(pane.agentSession).catch(e => { if (isMissing(e)) return null; throw e })
     if (!got) return { hits: [], limited: false, kind: 'devin' }
-    const hits: { role: ChatItem['role'], text: string, excerpt: string, ts: string | null, offset: number }[] = []
+    const hits: { role: ChatItem['role'], text: string, excerpt: string, ts: string | null, offset: number, raw?: string }[] = []
     const steps = got.doc.steps
     for (let i = steps.length - 1, scanned = 0; i >= 0; i--, scanned++) {
       if (scanned && scanned % 256 === 0) await new Promise<void>(resolve => setImmediate(resolve))
@@ -515,12 +515,12 @@ export function createDevinTranscripts({
       if (!user && step.source !== 'agent' && step.source !== undefined) continue
       const raw = contentText(step.message) || (user ? contentText(extraBlocks(step)) : '')
       const said: ChatItem = { role: user ? 'user' : 'assistant', text: clip(raw), ts: null }
-      const found = (user ? saidItems(said, raw) : [said]).find(i => matchAt(i.text, text) >= 0)
+      const parts = user ? saidItems(said, raw) : [said], found = parts.find(i => matchAt(i.text, text) >= 0)
       if (!found) continue
       const { role, text: message } = found, at = matchAt(message, text)
       const ts = typeof step.timestamp === 'string' ? step.timestamp
         : typeof step.metadata?.created_at === 'string' ? step.metadata.created_at : null
-      hits.push({ role, text: message.slice(0, 180), excerpt: excerpt(message, at, 120, text), ts, offset: id })
+      hits.push({ raw: rawOf(parts, found), role, text: message.slice(0, 180), excerpt: excerpt(message, at, 120, text), ts, offset: id })
       if (hits.length === 8) return { hits, limited: i > 0, kind: 'devin' }
     }
     return { hits, limited: false, kind: 'devin' }

@@ -11,32 +11,37 @@ import type { CoordinatorRecord, PastTerminal, PmStore } from './pmStore'
 
 const bare = (host: string) => host.toLowerCase().split('.')[0]!
 
-// herdr-core can give an address out again. A message may arrive a little after
-// its sender ended; most ended runs record no end, so a week from their start stands in.
-const LATE_MS = 3_600_000, UNKNOWN_END_MS = 7 * 86_400_000
-const ranAt = (r: Run, at: number) => r.startedAt <= at && (r.state !== 'ended' || at <= (r.endedAt !== undefined ? r.endedAt + LATE_MS : r.startedAt + UNKNOWN_END_MS))
-const newest = (runs: Run[]): Run | undefined => runs.sort((a, b) => b.startedAt - a.startedAt)[0]
+// A message may arrive a little after its sender ended; most ended runs record
+// no end, so a week from their start stands in. A coordinator's terminal is
+// recorded a moment after it starts.
+const LATE_MS = 3_600_000, UNKNOWN_END_MS = 7 * 86_400_000, EARLY_MS = 60_000
+const newest = <T>(list: T[], at: (x: T) => number): T | undefined => list.sort((a, b) => at(b) - at(a))[0]
 
-// A coordinator's terminal is recorded a moment after it starts.
-const EARLY_MS = 60_000
-// The coordinator that held `address` then. Two may have, their times unknown
-// (kept before wherdr noted them): neither is named.
-function coordinatorAt(coordinators: CoordinatorRecord[], address: string, at: number): CoordinatorRecord | undefined {
-  const held = coordinators.flatMap((c) => {
-    const past = (c.past ?? []).map((p): Partial<PastTerminal> => (typeof p === 'string' ? { terminal: p } : p))
-    return [...past, { terminal: c.terminal, from: c.since }]
-      .filter(h => h.terminal === address && (h.from ?? 0) - EARLY_MS <= at && at <= (h.to ?? Infinity) + LATE_MS)
-      .map(h => ({ c, from: h.from }))
-  })
-  const known = held.filter(h => h.from !== undefined).sort((a, b) => b.from! - a.from!)[0]
-  return known?.c ?? (held.every(h => h.c.project === held[0]!.c.project) ? held[0]?.c : undefined)
+// Who had `address` then: herdr-core can give it out again, so the last to take
+// it before `at`, if still there. Else a coordinator whose start is not known
+// (kept before wherdr noted it) or only noted after; two that may be: neither.
+interface Held { from?: number, to?: number, run?: Run, c?: CoordinatorRecord }
+function holderAt(runs: Run[], coordinators: CoordinatorRecord[], address: string, at: number): Held | undefined {
+  const held: Held[] = [
+    ...runs.filter(r => r.terminal === address).map(run => ({ run, from: run.startedAt, to: run.state === 'ended' ? run.endedAt ?? run.startedAt + UNKNOWN_END_MS : undefined })),
+    ...coordinators.flatMap(c => [
+      ...(c.past ?? []).map((p): Partial<PastTerminal> => (typeof p === 'string' ? { terminal: p } : p)),
+      { terminal: c.terminal, from: c.since },
+    ].filter(h => h.terminal === address).map(({ from, to }: Partial<PastTerminal>) => ({ c, from, to }))),
+  ]
+  const there = (h: Held) => at <= (h.to ?? Infinity) + LATE_MS
+  const last = newest(held.filter(h => h.from !== undefined && h.from <= at), h => h.from!)
+  if (last && there(last)) return last
+  const unknown = held.filter(h => h.from === undefined && there(h))
+  const may = unknown.length ? unknown : held.filter(h => h.c && h.from! > at && h.from! - EARLY_MS <= at)
+  return may.every(h => h.c === may[0]!.c) ? may[0] : undefined
 }
 
 // Where the reader's conversation ran then: a move to another machine carries it
 // along (pmMove.ts), and a bare address in it stays one of the first machine.
 function readerAt(runs: Run[], reader: Pick<Pane, 'coreAddress'>, at: number): Pick<Pane, 'coreAddress'> {
-  const now = newest(runs.filter(r => r.terminal && r.terminal === reader.coreAddress))
-  const then = now && newest(runs.filter(r => r.terminal && r.task === now.task && r.role === now.role && r.startedAt <= at))
+  const now = newest(runs.filter(r => r.terminal && r.terminal === reader.coreAddress), r => r.startedAt)
+  const then = now && newest(runs.filter(r => r.terminal && r.task === now.task && r.role === now.role && r.startedAt <= at), r => r.startedAt)
   return then ? { coreAddress: then.terminal } : reader
 }
 
@@ -60,9 +65,8 @@ export async function nameSenders(items: ChatItem[], reader: Pick<Pane, 'coreAdd
   const alfred = coordinators.some(c => c.project === MAIN) ? (await alfredView({ store })).name : ''
   const nameOf = (from: string, ts: string | null): MessageSender => {
     const at = ts ? Date.parse(ts) : Date.now(), address = addressFrom(from, readerAt(runs, reader, at), host)
-    const run = newest(runs.filter(r => r.terminal === address && ranAt(r, at)))
+    const { run, c } = holderAt(runs, coordinators, address, at) ?? {}
     if (run) return { name: shownTaskId(projects, run.task), role: run.role }
-    const c = coordinatorAt(coordinators, address, at)
     if (c?.project === MAIN) return { name: alfred }
     const project = c && projects.find(p => p.key === c.project)
     if (project) return { name: projectCoordinatorName(project), role: 'coordinator' }

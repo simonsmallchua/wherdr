@@ -5,9 +5,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { agentMessages } from '../shared/agentMessage'
+import { turnOpens } from '../shared/uiOpen'
 import { landedIn, pendingQueue } from '../app/utils/pendingQueue'
 import { nameSenders } from '../server/utils/agentSenders'
-import { ownQueue, ownSends } from '../server/utils/agentMessages'
+import { ownHits, ownQueue, ownSends } from '../server/utils/agentMessages'
 import { hitsInLine, searchFile } from '../server/utils/conversationSearch'
 import { createDelivered } from '../server/utils/delivered'
 import { parseDevin } from '../server/utils/devinTranscripts'
@@ -88,6 +89,9 @@ describe('hc send in a conversation', () => {
   it('Claude: once given, the user may quote it in their own words', () => {
     const sent = '<hc from="t7">Ship.</hc>', quote = `Why did ${sent} appear?`
     for (const say of [claude(sent), claude(`Go on\n${sent}`)]) expect(shown('claude', queued(sent), say, claude(quote)).at(-1)).toEqual(['user', null, quote])
+    // Taken back into Claude's field, never given.
+    const back = line({ type: 'queue-operation', operation: 'popAll', content: sent, timestamp: ts })
+    expect(shown('claude', queued(sent), back, claude(quote))).toEqual([['user', null, quote]])
   })
 
   it('Claude: a photo the user queued stays theirs, next to an agent\'s message', () => {
@@ -95,6 +99,14 @@ describe('hc send in a conversation', () => {
     const items = parseLines([queued('[Image #1]'), queued(sent), claude([{ type: 'text', text: '[Image #1]' }, image, { type: 'text', text: sent }])].join('\n'), 'claude')
     expect(items.map(i => [i.role, i.text, i.images ?? 0])).toEqual([['user', '', 1], ['notice', 'CI is green.', 0]])
     expect(items.queue ?? []).toEqual([])
+    // With their text too, the photo queued apart: nothing is left waiting.
+    const texts = [{ type: 'text', text: '[Image #1]' }, image, { type: 'text', text: 'Ship it' }, { type: 'text', text: sent }]
+    const mixed = parseLines([queued('[Image #1]'), queued('Ship it'), queued(sent), claude(texts)].join('\n'), 'claude')
+    expect(mixed.map(i => [i.role, i.text, i.images ?? 0])).toEqual([['user', 'Ship it', 1], ['notice', 'CI is green.', 0]])
+    expect(mixed.queue ?? []).toEqual([])
+    // A photo that came with its own text says nothing of another one still waiting.
+    const waits = parseLines([queued('[Image #1]'), queued('[Image #2] Ship it'), claude([{ type: 'text', text: '[Image #2] Ship it' }, image])].join('\n'), 'claude')
+    expect(waits.queue).toMatchObject([{ text: '', images: 1 }])
   })
 
   it.each(['omp', 'claude'] as const)('%s: a wrapper the user sent from wherdr stays theirs, another agent\'s same words do not', (kind) => {
@@ -110,12 +122,41 @@ describe('hc send in a conversation', () => {
     const later = createDelivered(undefined, () => at + 60_000)
     later.record('t9', 'w-1', text)
     expect(ownSends(parseLines(say(text), kind), later.to('t9')).map(i => i.role)).toEqual(['notice'])
+    // A receipt from before wherdr noted such texts.
+    const old = mem.to('t9').map(({ hc: _, ...r }) => r)
+    expect(landedIn({ text, at }, ownSends(parseLines(say(text), kind), old), true)).toBe(true)
+    // Long after, once its receipt no longer answers a Retry, also after a restart.
+    let now = at, disk: unknown = null
+    const store = { load: () => disk, save: (l: unknown) => { disk = JSON.parse(JSON.stringify(l)) } }
+    const kept = createDelivered(store, () => now)
+    kept.record('t9', 'w-1', text)
+    for (let i = 0; i < 600; i++) kept.record('t9', `w-x${i}`, `Message ${i}`)
+    now += 30 * 86_400_000
+    kept.record('t9', 'w-y', 'Hello')
+    for (const m of [kept, createDelivered(store, () => now)]) {
+      expect(ownSends(parseLines(say(text), kind), m.to('t9')).map(i => i.role)).toEqual(['user'])
+      expect(m.ids('t9')).toEqual(['w-y'])
+    }
+    // The search says whose they are as the conversation does, newest first.
+    const hits = (raw: string, query: string, offset = 0) => hitsInLine(say(raw), kind, offset, query)
+    expect(ownHits([...hits(text, 'Ship', 200), ...hits(text, 'Ship')], mem.to('t9'))).toMatchObject([{ role: 'notice' }, { role: 'user' }])
+    const pair = `<hc from="t7">Go on.</hc>\n<hc from="t8">Go home.</hc>`
+    mem.record('t9', 'w-3', pair)
+    expect(ownHits(hits(pair, 'Go'), mem.to('t9')).map(h => h.role)).toEqual(['user', 'user'])
+    expect(ownHits(hits(pair, 'home'), mem.to('t9')).map(h => h.role)).toEqual(['user'])
+    expect(ownHits(hits(pair, 'home'), [])).toEqual([expect.not.objectContaining({ raw: expect.anything() })])
     // Several messages in one text, and one waiting in Claude's queue.
     const two = `${text}\n<hc from="t8">Wait.</hc>`
     mem.record('t9', 'w-2', two)
     expect(ownSends(parseLines(say(two), kind), mem.to('t9')).map(i => [i.role, i.text])).toEqual([['user', two]])
     const queue = ownQueue(parseLines(queued(text), 'claude').queue!, mem.to('t9'))
     expect(pendingQueue({ mine: [], claude: queue, items: [], screen: null }).map(q => q.raw)).toEqual([text])
+  })
+
+  it('starts a turn: a place opened before it is not one of this turn\'s', () => {
+    const items = parseLines([omp('Show me.'), line({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: '```wherdr\nopen #/tasks\n```' }] } })].join('\n'), 'omp')
+    expect(turnOpens(items)).toEqual(['#/tasks'])
+    expect(turnOpens([...items, ...parseLines(omp('<hc from="t7">Ship.</hc>'), 'omp')])).toEqual([])
   })
 
   it('omp: its own notice of that name, with no sender, stays a plain notice', async () => {
@@ -145,6 +186,12 @@ describe('hc send in a conversation', () => {
         await fs.writeFile(file, [queued('Ship it'), queued(sent), ...between, claude(`Ship it\n${sent}`), claude(`What is ${sent}?`)].join('\n') + '\n')
         const { hits } = await searchFile(localFs, file, 'claude', '', 'green', Date.now() + 5000)
         expect(hits.map(h => [h.role, h.text])).toEqual([['user', `What is ${sent}?`], ['notice', 'CI is green.']])
+      }
+      // Past what a user message shows, and queued long before it was given.
+      const long = 'Ship it '.repeat(2700), progress = Array.from({ length: 6 }, () => line({ type: 'progress', blob: 'y'.repeat(250 * 1024) }))
+      for (const [said, between] of [[long, []], ['Ship it', progress]] as const) {
+        await fs.writeFile(file, [queued(said), queued(sent), ...between, claude(`${said}\n${sent}`)].join('\n') + '\n')
+        expect((await searchFile(localFs, file, 'claude', '', 'green', Date.now() + 5000)).hits).toMatchObject([{ role: 'notice', text: 'CI is green.' }])
       }
     } finally { await fs.rm(dir, { recursive: true, force: true }) }
   })
@@ -188,6 +235,10 @@ describe('the sender\'s name', () => {
     expect(await pair({ past: ['t1'] }, { terminal: 't1' })).toBe('t1')
     expect(await pair({ past: [{ terminal: 't1', from: at - DAY, to: at + DAY }] }, { terminal: 't1', since: at + 2 * DAY })).toBe('Shop')
     expect(await pair({ past: [{ terminal: 't1', from: at - 3 * DAY, to: at - 2 * DAY }] }, { terminal: 't1', since: at - DAY })).toBe('Cart')
+    // Just after one left it and before the next took it, or before the next's start was noted.
+    expect(await pair({ past: [{ terminal: 't1', from: at - DAY, to: at + 10_000 }] }, { terminal: 't1', since: at + 30_000 })).toBe('Shop')
+    expect(await pair({ past: [{ terminal: 't1', from: at - DAY, to: at - 10_000 }] }, { terminal: 't1', since: at + 30_000 })).toBe('Shop')
+    expect(await pair({}, { terminal: 't1', since: at + 30_000 })).toBe('Cart')
     await record('CART', {})
     await record('SHOP', { terminal: 't2' })
     // Read on host-b: a bare address is a terminal there, host-a is the wherdr host.

@@ -12,6 +12,7 @@ import { notificationAllowed } from './notificationRules'
 import { DATA_DIR, HOME, NOTIFY_SETTLE_MS, POLL_MS, log } from './env'
 import { sleep } from './herdr'
 import { deliveredMemory } from './delivered'
+import { ownSends } from './agentMessages'
 import { takeBackInterrupted } from './interruptRestore'
 import { uploadNames } from '../../shared/queuedMatch'
 import { startingState } from '../../shared/stateReady'
@@ -172,7 +173,7 @@ export function takeBackFromClaude(p: Pane, io: { screen: () => Promise<string>,
   return takeBackInterrupted({
     screen: io.screen,
     keys: io.keys,
-    chat: async () => (await transcripts.chat(p, { fresh: true })).items || [],
+    chat: async () => ownSends((await transcripts.chat(p, { fresh: true })).items || [], p.coreAddress ? deliveredMemory().to(p.coreAddress) : []),
     sleep,
     pending: () => [],
   }).catch(() => null)
