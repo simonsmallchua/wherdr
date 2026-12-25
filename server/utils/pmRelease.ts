@@ -14,6 +14,7 @@ import { HerdrError } from './herdr'
 import { talkOf } from './pmTalk'
 import { errorText } from '../../shared/pm/actions'
 import { handoverText, revivedText } from '../../shared/pm/stop'
+import { movingNow, movingText } from '../../shared/pm/move'
 import { runOn, startTask, type PmLaunchDeps } from './pmLaunch'
 import { actionShell } from './pmActions'
 import { endAgents, load } from './pmStop'
@@ -97,7 +98,7 @@ export async function releaseIdle(deps: PmLaunchDeps, now = Date.now()) {
 
 // A Codex worker's conversation id, never pinned at launch: found in its
 // machine's Codex sessions (CODEX_SESSION_SCRIPT); undefined when not found.
-async function codexSession(deps: PmLaunchDeps, run: Run): Promise<string | undefined> {
+export async function codexSession(deps: PmLaunchDeps, run: Run): Promise<string | undefined> {
   const mins = String(Math.max(1, Math.ceil((Date.now() - run.startedAt) / 60_000) + 1))
   const r = await Promise.resolve().then(() => actionShell(deps, runOn(deps, run))(CODEX_SESSION_SCRIPT, [run.instructions, mins])).catch(() => ({ code: 1, out: '' }))
   const id = r.code === 0 ? r.out.trim().split('\n').pop()?.trim() : undefined
@@ -131,6 +132,8 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
   const { task, plan, workflow } = await load(deps, id)
   const queued = queuedRevive(task)
   if (!ask && !queued) return
+  const move = movingNow(task)
+  if (move) return void onHold?.(movingText(move))
   const parked = task.parked
   if (ask?.parked && (parked?.at !== ask.parked.at || parked.on !== ask.parked.on || task.stopped || task.step?.done)) return task
   const worker = (await store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]

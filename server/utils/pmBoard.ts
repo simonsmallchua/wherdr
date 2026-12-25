@@ -1,7 +1,7 @@
 // The board's data, and the user's button on a step that waits for them.
 import { boardColumns, cardOf, shownTexts, type Board, type BoardMachine, type BoardProject, type Card } from '../../shared/pm/board'
 import { SUMMARY_VERSION, summaryCard, summaryProject, type BoardSummary, type SummaryCards } from '../../shared/pm/boardSummary'
-import { initialState, onEvent, planSteps, reviewedCommit, reworkSince, waitsToMerge, type StepEvent } from '../../shared/pm/steps'
+import { initialState, onEvent, planSteps, reviewedCommit, reworkSince, waitsToMerge, type PlannedStep, type StepEvent } from '../../shared/pm/steps'
 import { endsMerged, taskGuards, type ActionResult } from '../../shared/pm/actions'
 import type { MergeBy, Template } from '../../shared/pm/workflow'
 import { addShot, isImage, needsShots, POINTED_SHOTS, SHOT_FILE_RE, SHOT_TOKEN_HEADER, SHOT_TYPES, shotUrl, type Shot } from '../../shared/pm/shots'
@@ -9,7 +9,8 @@ import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { linkedMerge, taskPlan, type Run, type Task } from '../../shared/pm/run'
 import { boardOrder } from '../../shared/pm/boardOrder'
 import { weightOf, weightText } from '../../shared/pm/weight'
-import { allowedMachines, type Project } from '../../shared/pm/project'
+import { allowedMachines, isPaused, type Project } from '../../shared/pm/project'
+import { moveRefusal, type CardMove } from '../../shared/pm/move'
 import { FEATURE, isWorkspace } from '../../shared/pm/workspace'
 import type { MachineInfo } from '../../shared/types'
 import { lastReadiness } from './pmReady'
@@ -62,6 +63,18 @@ const machinesOf = (p: Project, known: MachineInfo[]): BoardMachine[] | undefine
   })
 }
 
+// Where the user may move a started task, or why not now (shared/pm/move.ts).
+function moveOf(task: Task, plan: PlannedStep[], p: Project | undefined, runs: Run[], known: MachineInfo[]): CardMove | undefined {
+  if (!p || task.kind === 'feature' || !task.step?.started || task.step.done) return
+  const worker = runs.filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+  if (!worker) return
+  const to = machinesOf(p, known)?.filter(m => m.key !== worker.machine && !isPaused(p, m.key))
+  if (!to?.length) return
+  const refused = moveRefusal(task, plan[task.step.at], worker, !!worker.terminal && worker.state !== 'ended')
+  const from = known.find(m => m.key === worker.machine)?.label ?? (worker.machine || localMachineLabel())
+  return { from, to, ...(refused ? { refused } : {}), ...(task.move?.failed ? { failed: `${task.move.toLabel}: ${task.move.failed}` } : {}) }
+}
+
 // The cards of these tasks, as the board shows them.
 function cardsOf({ projects, templates, runs: all }: BoardPlans, tasks: Task[], known: MachineInfo[]): Card[] {
   const ids = new Set(tasks.map(t => t.id)), runs = all.filter(r => ids.has(r.task))
@@ -69,7 +82,8 @@ function cardsOf({ projects, templates, runs: all }: BoardPlans, tasks: Task[], 
     const p = projects.find(x => x.key === task.project)
     // A project with several machines: the card names the one its task went to.
     const on = task.machine !== undefined && p && allowedMachines(p).length > 1 ? known.find(m => m.key === task.machine)?.label ?? (task.machine || localMachineLabel()) : undefined
-    return withPr({ ...shownTexts(projects, cardOf(task, planOf(templates.get(task.project) ?? null, task, p), runs)), shown: shownTaskId(projects, task.id), ...(p?.color ? { color: p.color } : {}), ...(on ? { machine: on } : {}), ...(task.sameFiles && task.state === 'todo' ? { sameFiles: shownTaskId(projects, task.sameFiles) } : {}) })
+    const plan = planOf(templates.get(task.project) ?? null, task, p), move = moveOf(task, plan, p, runs, known)
+    return withPr({ ...shownTexts(projects, cardOf(task, plan, runs)), ...(move ? { move: showIds(projects, move) } : {}), shown: shownTaskId(projects, task.id), ...(p?.color ? { color: p.color } : {}), ...(on ? { machine: on } : {}), ...(task.sameFiles && task.state === 'todo' ? { sameFiles: shownTaskId(projects, task.sameFiles) } : {}) })
   })
 }
 

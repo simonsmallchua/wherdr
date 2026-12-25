@@ -105,13 +105,13 @@ export function cloneOn(p: Pick<Project, 'machine' | 'machines' | 'path' | 'clon
 }
 
 // The machine a task starts on (a key; the reason when refused). A task stays
-// where it first started (its worktree, branch and reports are there): resume,
-// retry and reviewer go back; a task started before machines were saved is on
+// where it started (its worktree is there) unless the user moves it (move.ts):
+// resume, retry and reviewer go back; a task started before machines were saved is on
 // its project's, paused or not. A new one goes to the machine asked for, else
 // home, else the first one not paused; never to a paused one.
 export function taskMachine(task: Pick<Task, 'machine' | 'run'>, p: Pick<Project, 'machine' | 'machines' | 'paused'>, asked?: string): { machine: string } | { refused: string } {
   const sticky = task.machine ?? (task.run ? p.machine : undefined)
-  if (sticky !== undefined) return asked === undefined || asked === sticky ? { machine: sticky } : { refused: 'This task already started on another machine: it stays there' }
+  if (sticky !== undefined) return asked === undefined || asked === sticky ? { machine: sticky } : { refused: 'This task already started on another machine: it stays there unless the user moves it with “Move to…” in its sheet' }
   if (asked === undefined) {
     const free = allowedMachines(p).find(m => !isPaused(p, m))
     return free !== undefined ? { machine: free } : { refused: `Every machine of the project is ${PAUSED}: switch one on in the project's settings` }

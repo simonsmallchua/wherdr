@@ -92,7 +92,8 @@ and the machine's memory settings (side by side on a computer, stacked on a phon
   else one per 1.5 GB of RAM), and for heavy work its load is under 0.8 per core. When no machine fits, automatic
   starts (autopilot, chains, automations) wait, with each machine's reason on the card, and start
   by themselves once one has room. Your own starts can still go past the room estimate
-  on an online machine. A task that started stays on its machine.
+  on an online machine. A task that started stays on its machine unless you
+  [move it](project-management.md#move-a-task-to-another-machine).
 - **Online or offline, and available hours**: each machine, offline ones too, shows whether
   herdr-core reaches it now. Placement asks herdr-core again at each start, so a machine that just
   went offline takes nothing. See [Offline fallback](#choose-a-projects-home-machine)
@@ -120,8 +121,9 @@ machine is Home until you choose another.
 
 Home is the preference used by the project's placement strategy for new work,
 not a move of the wherdr server or the project coordinator. Existing tasks
-stay on the machine where they started, including on resume and retry. Worktrees,
-unpublished work, sessions, and credentials stay where they are. Coordinators
+stay on the machine where they started, including on resume and retry, unless you
+[move one](project-management.md#move-a-task-to-another-machine). Changing Home
+leaves their worktrees, unpublished work, sessions, and credentials where they are. Coordinators
 still use their original machine and folder; if that machine is offline, wherdr
 does not start a second coordinator elsewhere.
 

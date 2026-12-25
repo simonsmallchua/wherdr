@@ -13,6 +13,7 @@ import { PATH_SETUP, coreCaps, homeOf, kindsOf, launchFailure, machineOn, type C
 import { agyModelCheck } from './agyLaunch'
 import { CLAUDE_HOOK, ID, idArg, resumable, withResume } from '../../shared/pm/programResume'
 import { resumeText } from '../../shared/pm/recovery'
+import { movingRefusal } from '../../shared/pm/move'
 import type { PmStore } from './pmStore'
 import { noteBack } from './pmStall'
 import { actAgain, initialState, onEvent } from '../../shared/pm/steps'
@@ -413,7 +414,8 @@ async function machineHold(deps: PmLaunchDeps, task: Task, machine: string, now 
 // an omp or a Codex worker's too, when its session is known (program: the session's,
 // never handed to another program; agent, model: an omp session's, never handed to
 // another of those either); failing at once, a new conversation reads the instructions.
-type StartOpts = { handover?: string, revive?: true, on?: string, startOn?: string, by?: string, anyway?: true, resume?: { session: string, text?: string, program?: string, agent?: string, model?: string } }
+// moving: the move's own start (pmMove.ts); any other is refused while a task moves.
+type StartOpts = { handover?: string, revive?: true, moving?: true, on?: string, startOn?: string, by?: string, anyway?: true, resume?: { session: string, text?: string, program?: string, agent?: string, model?: string } }
 export const AGENT_CHANGED = 'the task\'s agent or model was changed'
 export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts = {}): Promise<Task> {
   return oneStart(String(id), 'worker', async () => {
@@ -436,8 +438,10 @@ export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts
   })
 }
 
-async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, on: asked, startOn, by = 'engine', anyway, resume }: StartOpts): Promise<Task> {
+async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, moving, on: asked, startOn, by = 'engine', anyway, resume }: StartOpts): Promise<Task> {
   const { store } = deps
+  const busy = moving ? undefined : movingRefusal(asRead)
+  if (busy) throw new HerdrError('busy', busy)
   if (asRead.kind === 'feature') throw new HerdrError('refused', `${asRead.id} is a feature: it runs no agent, start its sub-tasks`)
   let task = asRead.machine === undefined && !asRead.run && startOn !== undefined ? { ...asRead, startOn } : asRead
   if (task.state === 'working' && !revive) throw new HerdrError('busy', 'This task is already working')

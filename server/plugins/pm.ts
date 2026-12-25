@@ -1,5 +1,6 @@
 // Project management after a restart: once herdr-core answers, each unfinished
-// run finds its terminal again by its labels (server/utils/pmLaunch.ts), and
+// run finds its terminal again by its labels (server/utils/pmLaunch.ts), a move
+// it cut ends or goes back to the source (pmMove.ts), and
 // leftover worktrees of done tasks go (pmCleanup.ts; again in poller.ts), and
 // done tasks still marked as the user's turn leave it (pmStop.ts), and
 // the running coordinators get this version's role files. Then,
@@ -16,6 +17,7 @@
 // and a shutdown first waits a little for a merge that runs.
 import { coreAdminDeps } from '../utils/coreAdminDeps'
 import { reconcileRuns } from '../utils/pmLaunch'
+import { recoverMoves } from '../utils/pmMove'
 import { rewriteRoleFiles } from '../utils/pmCoordinator'
 import { sweepWorktrees } from '../utils/pmCleanup'
 import { repairDoneTasks } from '../utils/pmStop'
@@ -68,6 +70,7 @@ export default defineNitroPlugin((nitroApp) => {
     if (tries > 30 && tries % 6) return
     reconcileRuns({ ...coreAdminDeps(), store: pmStore() }).then(() => {
       clearInterval(timer)
+      void recoverMoves({ ...coreAdminDeps(), store: pmStore() }).catch(() => {})
       void sweepWorktrees({ ...coreAdminDeps(), store: pmStore() }).catch(() => {})
       void rewriteRoleFiles({ ...coreAdminDeps(), store: pmStore() }).catch(() => {})
       void resumeMerges({ ...coreAdminDeps(), store: pmStore() }).catch(() => {})

@@ -4,7 +4,7 @@ import TaskSheet from '~/components/TaskSheet.vue'
 import { menuState } from '~/composables/useUi'
 import { initialState, planSteps, type StepState } from '#shared/pm/steps'
 import { company, wherdr } from '#shared/pm/examples'
-import { readBody } from 'h3'
+import { readBody, setResponseStatus } from 'h3'
 import { cardOf, linkLabel, mainLink, type Card } from '#shared/pm/board'
 import type { Task } from '#shared/pm/run'
 import { AGENT_ENDED } from '#shared/pm/release'
@@ -396,6 +396,38 @@ it('the header: the step\'s button first, Stop only while the step\'s agent runs
   expect(w.find('[data-testid="task-stop"]').exists()).toBe(false)
   await w.setProps({ card: { ...merge, terminal: 'core-1' } })
   expect(w.find('[data-testid="task-stop"]').exists()).toBe(true)
+  w.unmount()
+})
+
+let moveBody: unknown
+registerEndpoint('/api/pm/task-move', { method: 'POST', handler: async (e) => {
+  moveBody = await readBody(e)
+  setResponseStatus(e, 409)
+  return { error: 'machine-b is not ready: no clone' }
+} })
+
+it('Move to…: only with card.move, disabled with its reason, says the conversation stays before it posts, shows the refusal', async () => {
+  const w = await mountSuspended(TaskSheet, { props: { card: { ...card, yourTurn: undefined, userLabel: undefined } }, global: { stubs } })
+  expect(w.find('[data-testid="task-more"]').exists()).toBe(false)
+  const move = { from: 'host-a', to: [{ key: 'b', label: 'machine-b', online: true }, { key: 'c', label: 'machine-c', online: false }] }
+  const openMenu = async () => {
+    await w.get('[data-testid="task-more"] button').trigger('click')
+    return menuState.items.find(i => i.label === 'Move to…')!
+  }
+  await w.setProps({ card: { ...w.props('card'), move: { ...move, refused: 'WHR-1 waits for you', failed: 'push: rejected' } } })
+  expect(await openMenu()).toMatchObject({ disabled: true, desc: 'WHR-1 waits for you' })
+  expect(w.get('[data-testid="task-move-failed"]').text()).toBe('The last move failed: push: rejected')
+  await w.setProps({ card: { ...w.props('card'), move } })
+  expect(w.find('[data-testid="task-move-failed"]').exists()).toBe(false)
+  ;(await openMenu()).run!()
+  await vi.waitFor(() => expect(w.find('[data-testid="task-move-warning"]').exists()).toBe(true))
+  expect(w.get('[data-testid="task-move-warning"]').text()).toContain('The conversation does not go across')
+  expect(w.get('[data-machine="c"]').attributes('disabled')).toBeDefined()
+  expect(w.get('[data-machine="b"]').attributes('aria-pressed')).toBe('true')
+  expect(moveBody).toBeUndefined()
+  await w.get('[data-testid="task-move-confirm"]').trigger('submit')
+  await vi.waitFor(() => expect(w.get('[data-testid="task-move-error"]').text()).toContain('machine-b is not ready: no clone'))
+  expect(moveBody).toEqual({ id: 'WHR-1', machine: 'b' })
   w.unmount()
 })
 

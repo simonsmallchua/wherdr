@@ -58,9 +58,9 @@ async function runCheck(deps: PmLaunchDeps, p: Project, t: Template | null, task
   return { ...ready, ...(refused ? { refused } : {}) }
 }
 
-// Throws 'refused' when the machine cannot take the task: what fails there.
-export async function ensureReady(deps: PmLaunchDeps, p: Project, t: Template, task: Task, machine: string, clone: string) {
-  const seen = cachedCheck(p.key, t, task, machine)
+// Throws 'refused' when the machine cannot take the task: what fails there. now: never from the cache.
+export async function ensureReady(deps: PmLaunchDeps, p: Project, t: Template, task: Task, machine: string, clone: string, now = false) {
+  const seen = now ? undefined : cachedCheck(p.key, t, task, machine)
   if (seen && !seen.refused) return
   const { refused } = await runCheck(deps, p, t, task, machine, clone)
   if (refused) throw new HerdrError('refused', `${machineOn(deps, machine).m.label} is not ready for this project: ${refused}`)

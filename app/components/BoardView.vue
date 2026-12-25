@@ -154,9 +154,9 @@ const menuOf = (c: SummaryCard): MenuItem[] => (c.kind === 'feature' ? [] : [
 ])
 // A project that allows other machines: Start on one of them (Start alone: its own).
 const machinesOf = (c: Pick<Card, 'project'>) => data.value?.projects.find(p => p.key === c.project)?.machines
-const machineNote = (m: BoardMachine, home: boolean) => (!m.online ? tl('Offline') : home ? tl('The project\'s own machine') : m.unready ? `${tl('Not ready')}: ${m.unready}` : m.unready === '' ? tl('Ready') : tl('Checked when the task starts'))
+const startNote = (m: BoardMachine, home: boolean) => (m.online && home ? tl('The project\'s own machine') : machineNote(m, tl('Checked when the task starts')))
 const startOn = (c: SummaryCard): MenuItem[] => (machinesOf(c) ?? []).map((m, i) => ({
-  label: m.label, desc: machineNote(m, i === 0), disabled: !m.online, run: () => act(() => startTaskApi(c.id, m.key, c.sameFiles ? true : undefined)),
+  label: m.label, desc: startNote(m, i === 0), disabled: !m.online, run: () => act(() => startTaskApi(c.id, m.key, c.sameFiles ? true : undefined)),
 }))
 const waiting = (c: Pick<Card, 'phase' | 'after'>) => (c.phase === 'todo' ? waitsFor(c, data.value?.cards ?? []) : [])
 

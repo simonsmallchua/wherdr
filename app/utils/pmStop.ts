@@ -1,8 +1,8 @@
-// Start a task by hand, stop it and take a stopped one up again, from the
-// board, the task sheet (server/utils/pmStop.ts). Archive asks
+// Start a task by hand, stop it, take a stopped one up again and move one, from the
+// board, the task sheet (server/utils/pmStop.ts, pmMove.ts). Archive asks
 // first: the task ends. Delete asks first too: a task never started leaves the board.
 // A task whose PR was closed without a merge is archived the same way.
-import { agentRuns, canStop, type Card } from '#shared/pm/board'
+import { agentRuns, canStop, type BoardMachine, type Card } from '#shared/pm/board'
 import type { Resume } from '#shared/pm/stop'
 import type { Task } from '#shared/pm/run'
 
@@ -34,6 +34,12 @@ export type TaskEnding = 'stop' | 'done'
 export const taskEndings = (c: Card): TaskEnding[] => (canStop(c) ? [...(agentRuns(c) ? ['stop' as const] : []), 'done'] : [])
 
 export const stopTaskApi = (id: string, why = '') => api('/api/pm/task-stop', { id, why })
+
+// Move to…: answers once the target is checked; the move goes on in the background.
+export const moveTask = (id: string, machine: string) => api<{ task: Task }>('/api/pm/task-move', { id, machine })
+
+// What a machine to pick says of itself (Start on…, Move to…). unchecked: none never checked.
+export const machineNote = (m: BoardMachine, unchecked: string) => (!m.online ? tl('Offline') : m.unready ? `${tl('Not ready')}: ${m.unready}` : m.unready === '' ? tl('Ready') : unchecked)
 
 // false: the user cancelled. Only a task never started (card.removable).
 export async function removeTaskApi(id: string) {

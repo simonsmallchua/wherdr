@@ -1226,9 +1226,9 @@ click, long press, or ••• when it has more than *Open*) offers:
   worker's and reviewer's agent CLI and login, the `~/.wherdr/pm` folders, 5 GB
   free disk, and for a task with screenshots, reaching wherdr (set `APP_URL`
   behind a proxy) and Playwright's Chromium. A machine found ready is not
-  checked again for 10 minutes; the menu shows the last check's result. A task
-  stays on the machine it first started on. The coordinator does the same with
-  `task start <task> --on <machine>`;
+  checked again for 10 minutes; the menu shows the last check's result. The
+  coordinator does the same with `task start <task> --on <machine>`. A started
+  task stays on its machine unless you [move it](#move-a-task-to-another-machine);
 - **Stop…**, on a running task: its agent ends, the worktree, branch and work
   stay, and nothing is merged;
 - **Continue**, **Take it as it is** or **Archive**, on a stopped task;
@@ -1491,6 +1491,46 @@ only you may merge into), with a link to the PR; a merge wherdr may do is tried
 again within a minute. Closed without a merge: said, with **Archive…**. The
 coordinator and Alfred run the same check with `wherdr pm task check <task>`
 when you ask them to unblock a task.
+
+### Move a task to another machine
+
+A started task stays on its machine unless you move it with **Move to…** in its
+sheet: resume, retry and reviewers go back to it. Only you can ask: the
+coordinator cannot move a task, it tells you where the action is.
+
+**Move to…** is on a started task, not done, of a project that allows two
+machines or more; it lists the others, noting one that is offline or not ready
+as **Start on…** does. A task moves only at its worker's step, with its agent
+working or the task stopped; else the sheet says why not (it waits for you, for
+another task or for room, or wherdr does not know its omp session yet). A
+project without a remote (`origin`) cannot move tasks.
+
+1. wherdr checks the target is ready (the check of **Start on…**), and that the
+   task's worktree is on its branch, with no rebase or merge under way, and that
+   the branch may be pushed. Else the move is refused, up to about 90 seconds
+   later, and nothing is touched: the agent goes on.
+2. The rest goes on in the background, the card held on *Moving to
+   machine-b*. The agent is stopped; uncommitted changes, untracked files
+   included, become one WIP commit on the task's branch (the repository's hooks
+   run), and the branch is pushed. A push is never forced, and never goes to a
+   protected branch or the remote's default branch.
+3. The task's worktree is made on the target from the pushed branch.
+4. A new agent starts there with a handover note. A task that was stopped
+   starts there too.
+5. The task is now on that machine: later restarts go there, and its log says
+   who asked. The old worktree stays until the task is done.
+
+What does not travel:
+
+- the agent's conversation (it stays on the source);
+- the files git ignores (`.env`…): their names are listed in the task's log;
+- credentials and settings: the new agent uses the target's own logins and
+  configuration.
+
+If a step fails, the task goes on at the source, in its own conversation (a
+stopped task stays stopped), and its log and sheet say which step failed and
+why. A WIP commit not yet pushed is undone, the changes back as they were; once
+pushed, the branch keeps it.
 
 ### A task waiting for you
 

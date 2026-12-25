@@ -1,5 +1,5 @@
 // Removes the worktree of a done task (and its local branch once merged), on
-// the machine its worker ran on, with git worktree remove: forced only past its
+// each machine its worker ran on (it may have moved), with git worktree remove: forced only past its
 // own check that nothing changed or new is in it (WORKTREE_REMOVE_SCRIPT), never rm, once every process working in it is killed. Each removal, and each worktree kept with why, goes to the task's
 // log (shared/pm/cleanup.ts decides). Runs once a done task's agents have
 // ended (pmAdvance.ts), on Archive, and in
@@ -7,8 +7,9 @@
 import { exec, runOn, type PmLaunchDeps } from './pmLaunch'
 import { contextBase, staleSnapshots } from '../../shared/pm/context'
 import { homeOf } from './coreCreate'
-import { taskPaths, taskPlan } from '../../shared/pm/run'
-import { cloneOn } from '../../shared/pm/project'
+import { taskPaths, taskPlan, type Run, type Task } from '../../shared/pm/run'
+import { cloneOn, type Project } from '../../shared/pm/project'
+import type { Template } from '../../shared/pm/workflow'
 import { cleanupOf, cleanupRefusal, factsRefusal, mergedCommit, parseFacts } from '../../shared/pm/cleanup'
 import { KILL_UNDER } from '../../shared/pm/procs'
 import { countKilled } from './pmProcs'
@@ -151,7 +152,9 @@ async function clean(deps: Deps, id: string) {
   if (!task || !kind || task.cleanup?.done) return
   if (!p) return
   const runs = await store.runs()
-  const run = runs.filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+  // The latest run on each machine, the one it is on last.
+  const ran = [...new Map(runs.filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => a.startedAt - b.startedAt).map(r => [r.machine, r])).values()]
+    .sort((a, b) => a.startedAt - b.startedAt)
   const finish = async (text?: string) => {
     const fresh = (await store.task(id)) ?? task
     const out = { ...fresh, cleanup: { done: true as const } }
@@ -161,7 +164,21 @@ async function clean(deps: Deps, id: string) {
     const fresh = (await store.task(id)) ?? task
     if (fresh.cleanup?.skipped !== why) await store.logTask({ ...fresh, cleanup: { skipped: why } }, 'engine', `worktree kept: ${why}`)
   }
-  if (!run) return finish() // never started: no worktree
+  if (!ran.length) return finish() // never started: no worktree
+  const said: string[] = []
+  for (const run of ran) {
+    const r = await removeOf(deps, task, p, t, runs, run, kind === 'worktree+branch')
+    if (!r) return
+    const at = ran.length > 1 ? `${deps.machines().find(m => m.key === run.machine)?.label ?? run.machine}: ` : ''
+    if ('kept' in r) return keep(at + r.kept)
+    said.push(at + r.text)
+  }
+  return finish(said.join('; '))
+}
+
+// One machine's worktree of the task, gone or why it is kept; undefined: that machine did not answer, tried again later.
+async function removeOf(deps: Deps, task: Task, p: Project, t: Template | null | undefined, runs: Run[], run: Run, merges: boolean): Promise<{ kept: string } | { text: string } | undefined> {
+  const keep = (kept: string) => ({ kept })
   if (!cloneOn(p, run.machine, '~')) return keep('wherdr knows no clone of the project on its machine (no longer allowed for the project)')
   const on = runOn(deps, run)
   const home = await homeOf(deps, on)
@@ -178,7 +195,7 @@ async function clean(deps: Deps, id: string) {
   const why = factsRefusal(facts)
   if (why) return keep(why)
   // Its local branch follows Delete the task's branch after its merge.
-  const branch = kind === 'worktree+branch' && p.deleteBranch !== false
+  const branch = merges && p.deleteBranch !== false
   const r = await exec(deps, on, WORKTREE_REMOVE_SCRIPT, [repo, run.worktree, run.branch, branch ? '1' : '0', shortTmp(run.worktree)], undefined, WORKTREE_REMOVE_TIMEOUT)
   const n = Number(/^killed (\d+)$/m.exec(r.out)?.[1] ?? 0)
   if (n) countKilled(run.machine, n)
@@ -188,7 +205,7 @@ async function clean(deps: Deps, id: string) {
   const freed = kb ? ` (${kb >= 1024 * 1024 ? `${(kb / 1024 / 1024).toFixed(1)} GB` : `${Math.ceil(kb / 1024)} MB`} freed)` : ''
   const what = (n ? `killed ${n} process${n === 1 ? '' : 'es'} working in it, then ` : '') + (facts.exists ? `removed its worktree${freed}` : 'its worktree was already gone')
   console.log(`[pm] ${task.id}: ${what}`)
-  return finish(branch ? `${what} and its local branch ${run.branch}` : `${what}; its branch ${run.branch} stays`)
+  return { text: branch ? `${what} and its local branch ${run.branch}` : `${what}; its branch ${run.branch} stays` }
 }
 
 // Context snapshots no unfinished task's latest worker or reviewer reads any more,

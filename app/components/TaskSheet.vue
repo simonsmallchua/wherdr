@@ -3,7 +3,8 @@
 // at most), the branch line with the PR's badge and its state (open, merged,
 // closed, conflict, red CI), the task's total time, then the buttons that make
 // sense now: the step's own (StepButton, first), Open the agent, Stop only while
-// the agent holding the step runs, and a ⋯ menu for Check on GitHub and Report a problem. The step
+// the agent holding the step runs, and a ⋯ menu for Check on GitHub, Report a problem and
+// Move to… (TaskMove; the last move's failure said above the tabs). The step
 // times are at the top of History. A task waiting for the user opens on To do (TaskTodo): what
 // it needs from them and its buttons. Otherwise: its Plan (the steps, the current one, what its holder was
 // told, the proofs and rounds), its links, Open the agent (AgentButton: whatever the step, disabled once it ended), and
@@ -127,12 +128,15 @@ const check = ref<GhCheck>()
 const checkGithub = () => run(async () => { check.value = (await api<{ check: GhCheck }>('/api/pm/task-check', { id: props.card.id })).check })
 const archiveClosed = () => run(async () => { const yes = await archiveClosedApi(props.card.id, !!props.card.stopped); if (yes) check.value = undefined; return yes })
 onMounted(() => { if (props.checking) checkGithub() })
+const moving = ref(false)
+const moved = () => { moving.value = false; emit('changed') }
 // The secondary actions, in the ⋯ menu at the end of the buttons.
 const more = (): MenuItem[] => [
   ...(canCheckGithub(props.card) ? [{ label: tl('Check on GitHub'), icon: 'i-lucide-refresh-cw', run: checkGithub }] : []),
   ...(canReport.value && !reportOpen.value ? [{ label: tl('Report a problem'), icon: 'i-lucide-flag', run: () => { reportOpen.value = true } }] : []),
+  ...(props.card.move ? [{ label: tl('Move to…'), icon: 'i-lucide-server', desc: props.card.move.refused, disabled: !!props.card.move.refused, run: () => { moving.value = true } }] : []),
 ]
-const hasMore = computed(() => canCheckGithub(props.card) || (canReport.value && !reportOpen.value))
+const hasMore = computed(() => canCheckGithub(props.card) || (canReport.value && !reportOpen.value) || !!props.card.move)
 // Archived (off the board, done for its project's delay): back in Done.
 const unarchive = () => run(() => api('/api/pm/task-unarchive', { id: props.card.id }))
 // Removed: the sheet closes, the board reloads without it.
@@ -175,6 +179,8 @@ const remove = () => run(async () => { const yes = await removeTaskApi(props.car
         <TaskEnd v-if="canStop(card) && confirmStop" :card="card" how="stop" :busy="busy" @stop="stopIt" @cancel="confirmStop = false" />
         <TaskEnd v-if="canStop(card) && confirmDone" :card="card" how="done" :busy="busy" :cards="cards" @done="finish" @cancel="confirmDone = false" />
         <TaskReport v-if="canReport && reportOpen" :card="card" :busy="busy" @send="report" @cancel="reportOpen = false" />
+        <p v-if="card.move?.failed" class="task-status bad" role="status" data-testid="task-move-failed">{{ tl(`The last move failed: ${card.move.failed}`) }}</p>
+        <TaskMove v-if="card.move && moving" :card="card" @moved="moved" @cancel="moving = false" />
         <div v-if="card.report" class="task-report-open" data-testid="task-report-open">
           <p><b>{{ tl('Problem reported') }} {{ fmtTime(card.report.at) }}</b><template v-if="card.report.block"> · {{ tl('merge blocked') }}</template></p>
           <p class="task-desc">{{ card.report.text }}</p>

@@ -8,6 +8,7 @@ import type { ContextFolder } from './context'
 import { fillBase, planSteps, type PlannedStep, type StepState } from './steps'
 import { needsShots, shotMode } from './shots'
 import type { Stopped } from './stop'
+import type { Move } from './move'
 import type { Report } from './report'
 import type { TaskTldr } from './summary'
 import type { WorkReport } from './history'
@@ -52,7 +53,8 @@ export interface Task {
   fixes?: { step: string, n: number } // mechanical fixes the coordinator's wakes made in this step (tell --fix)
   run?: string // the current run
   weight?: Weight // light, standard or heavy, set by the user or the coordinator (weight.ts); else from its type
-  machine?: string // where its first start put it: it always goes back there (none, once started: its project's machine)
+  machine?: string // where its first start put it, or its last move: it goes back there (none, once started: its project's machine)
+  move?: Move // the user moves it to another machine (move.ts), or its last move failed
   step?: StepState // where the step engine has it
   base?: string // the project's working branch when it started ('' none): a later change leaves it alone
   branch?: string // its branch, named at its first start (branchName.ts), or the one its worker said it pushed
