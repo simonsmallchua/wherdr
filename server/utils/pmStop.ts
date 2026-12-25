@@ -123,7 +123,7 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
   const omp = atWorker && worker.program === 'omp'
   const kept = worker && (paused || omp) ? await keptSession(deps, worker) : {}
   const handover = atWorker ? handoverText(paused ?? task, plan, worker.branch, omp && kept.session ? undefined : worker) : undefined
-  const resume = kept.session ? { resume: { session: kept.session, text: paused ? roomResumeText(room!) : continueText(task, worker!.instructions), program: worker!.program } } : {}
+  const resume = kept.session ? { resume: { session: kept.session, text: paused ? roomResumeText(room!) : continueText(task, worker!.instructions), program: worker!.program, agent: worker!.agent, model: worker!.model } } : {}
   // Paused, not stopped: still working, its worker started again (the same conversation when it can).
   if (paused) await store.saveTask(going)
   let started = await startTask(deps, task.id, { handover, by: logBy, ...(paused ? { revive: true as const } : {}), ...resume })

@@ -183,7 +183,7 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
     // After a login incident, one message sets it going again: the resumed conversation's first, else its handover's next step (as tell --fix).
     const said = r.cause === 'login' ? loginRestartText('worker') : undefined
     const kin = worker.program === 'claude' || worker.program === 'omp' ? await keptSession(deps, worker) : {}
-    const session = kin.session ? { session: kin.session, text: said ?? resumeText(r, worker.instructions), program: worker.program } : undefined
+    const session = kin.session ? { session: kin.session, text: said ?? resumeText(r, worker.instructions), program: worker.program, agent: worker.agent, model: worker.model } : undefined
     const handover = handoverText({ ...fresh, stopped: { by: 'the engine', why: interruptedWhy(r), at: now } }, plan, worker.branch)
       + (said && !session ? `\nWhat to do now:\n\n${said}\n` : '')
     const res = await startTask(deps, t.id, { handover, ...(session ? { resume: session } : {}) }).catch(async (e: Error) => {
@@ -194,8 +194,10 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
       return store.saveTask({ ...(await store.task(t.id))!, state: 'waiting', waiting: e.message })
     })
     if (!res) continue
+    // Not taken up when another agent started, or omp refused it: the start's own line says why.
+    const took = !!session && (await store.runs()).find(x => x.id === res.run)?.session === session.session
     await store.logTask((await store.task(t.id))!, 'engine', res.state === 'working'
-      ? `resumed after incident ${r.incident} (${r.cause})${session ? ', the worker\'s conversation taken up again' : ''}${lostNote(kin.lost)}${said ? `; told it: ${said}` : ''}`
+      ? `resumed after incident ${r.incident} (${r.cause})${took ? ', the worker\'s conversation taken up again' : ''}${lostNote(kin.lost)}${said ? `; told it: ${said}` : ''}`
       : `could not resume after incident ${r.incident}: ${res.waiting ?? ''}`)
     resumed.push(t.id)
   }

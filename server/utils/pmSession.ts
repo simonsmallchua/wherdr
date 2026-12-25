@@ -4,9 +4,9 @@
 // minute, and right before its agent is ended. The folder's newest file is
 // only a guess (its reviewer works in the same folder), so it is never kept.
 import path from 'node:path'
-import { workerPlan, type Run } from '../../shared/pm/run'
+import { sameAgent, workerPlan, type Run } from '../../shared/pm/run'
 import type { CoreAdminDeps } from './coreCreate'
-import { exec, runOn, type PmLaunchDeps } from './pmLaunch'
+import { AGENT_CHANGED, exec, runOn, type PmLaunchDeps } from './pmLaunch'
 import { namedAgents } from './settings'
 
 // Is that session file in omp's folder for this worktree (`-<path under home>`, or `--<path>--`)?
@@ -34,13 +34,13 @@ export async function noteSessions(deps: PmLaunchDeps) {
 }
 
 // What a start needs to take an ended worker's conversation up again; for omp, why
-// it cannot (`lost`): another agent or model starts now, none recorded, or its file gone from its machine.
+// it cannot (`lost`): another agent or model starts now (checked again at the launch, pmLaunch.ts),
+// none recorded, or its file gone from its machine.
 export async function keptSession(deps: PmLaunchDeps, worker: Run): Promise<{ session?: string, lost?: string }> {
   if (worker.program !== 'omp') return { session: worker.session }
   const { task, t } = await deps.store.taskWorkflow(worker.task)
   const next = task && t ? workerPlan(t, task, await namedAgents()) : undefined
-  if (next && 'program' in next && (next.program !== worker.program || next.agent !== worker.agent || next.model !== worker.model))
-    return { lost: 'the task\'s agent or model was changed' }
+  if (next && 'program' in next && !sameAgent(next, worker)) return { lost: AGENT_CHANGED }
   if (!worker.session) return { lost: 'no omp session of it is known' }
   const seen = await Promise.resolve().then(() => exec(deps, runOn(deps, worker), '[ -s "$1" ] || exit 3', [worker.session!])).catch(() => null)
   // Not read (its machine is slow to answer): tried, a failed start falls back by itself.

@@ -172,7 +172,7 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
   // A resumed conversation takes only this first message, not the handover file: the work goes with it ('': only that).
   const prompt = resume === undefined ? undefined : (resume + work).trimStart()
   const { session = undefined, lost = undefined } = prompt === undefined ? {} : worker.program === 'codex' ? { session: worker.session ?? await codexSession(deps, worker) } : await keptSession(deps, worker)
-  const started = await startTask(deps, id, { handover, revive: true, ...(session ? { resume: { session, ...(prompt ? { text: prompt } : {}), program: worker.program } } : {}) })
+  const started = await startTask(deps, id, { handover, revive: true, ...(session ? { resume: { session, ...(prompt ? { text: prompt } : {}), program: worker.program, agent: worker.agent, model: worker.model } } : {}) })
   if (started.state !== 'working') return store.logTask(started, 'engine', `could not start the worker again (${why}): ${started.waiting ?? ''}`)
   // The handover gives the step's text: not sent again.
   const step = started.step && { ...started.step, told: started.step.since }

@@ -1714,8 +1714,8 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
 
   const encodeCwd = (cwd: string) => cwd.replace(/[^A-Za-z0-9]/g, '-')
 
-  async function exists(f: string) {
-    try { return (await fs.stat(f)).isFile }
+  async function exists(f: string, fresh = false) {
+    try { return (await fs.stat(f, { fresh })).isFile }
     catch (e) {
       if (isMissing(e)) return false
       throw e
@@ -1892,7 +1892,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
 
   // That file as it is now: when it was written, and the omp session it names (null: no such path).
   // null: the tty cannot be read, or has no such file.
-  async function ompCrumb(pane: TranscriptPane): Promise<{ file: string | null, written: number, continues: boolean } | null> {
+  async function ompCrumb(pane: TranscriptPane, fresh = false): Promise<{ file: string | null, written: number, continues: boolean } | null> {
     if (!ttyOf) return null
     const proc = await paneProcess(pane.id, 'omp')
     if (!proc || !Number.isSafeInteger(proc.pid) || proc.pid <= 0) return null
@@ -1903,7 +1903,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     try {
       // Dated before it is read: a file rewritten in between reads as too old
       // (the next look finds it), never as the previous omp's.
-      written = (await fs.stat(crumbFile)).mtimeMs
+      written = (await fs.stat(crumbFile, { fresh })).mtimeMs
       crumb = await fs.readFile(crumbFile)
     } catch (e) {
       if (isMissing(e)) return null
@@ -1919,10 +1919,10 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   // is not on disk. null: not known, also when the tty's file was written before this terminal
   // (omp leaves it as it is when it takes up the session the file already names).
   async function ompSession(pane: TranscriptPane): Promise<{ file: string | null } | null> {
-    const crumb = await ompCrumb(pane)
-    // To the second: a remote machine gives no finer file date.
-    if (!crumb || !pane.bornAt || crumb.written < Math.floor(pane.bornAt / 1000) * 1000) return null
-    return { file: crumb.file && await exists(crumb.file) ? crumb.file : null }
+    const crumb = await ompCrumb(pane, true)
+    // No margin: a date in whole seconds (a disk that keeps no finer one) in the terminal's first second is not known.
+    if (!crumb || !pane.bornAt || crumb.written < pane.bornAt) return null
+    return { file: crumb.file && await exists(crumb.file, true) ? crumb.file : null }
   }
 
   // Codex panes of the machine (kept up to date by the state): for the claims.

@@ -27,12 +27,13 @@ async function setup() {
   await store.saveTemplate({ ...wherdr, prefs: { ...wherdr.prefs, agent: 'omp', model: 'x/large' } })
   await store.addProject({ key: 'WH', machine: 'm1', path: '/home/u/wh', template: 'wherdr' }, async (_m, p) => p)
   await store.addTask({ project: 'WH', title: 'Client', type: 'simple' })
-  const env = { found: { file: FILE } as { file: string | null } | null, gone: false, ends: undefined as Record<string, unknown> | undefined }
+  const env = { found: { file: FILE } as { file: string | null } | null, gone: false, ends: undefined as Record<string, unknown> | undefined, onLook: undefined as (() => Promise<void>) | undefined }
   const lines: string[] = [], files: Record<string, string> = {}
   const call = async (method: string, p: Record<string, unknown>) => {
     if (method === 'machine.exec') {
       const [, , script, , ...args] = p.argv as string[]
       if (p.input) files[args[0]!] = Buffer.from(p.input as string, 'base64').toString()
+      if (script!.includes('exit 3')) await env.onLook?.()
       const out = script!.includes('command -v') ? 'claude\nomp' : script!.includes('$HOME') ? '/home/u' : ''
       return { code: script!.includes('exit 3') && env.gone ? 3 : 0, stdout: Buffer.from(out).toString('base64') }
     }
@@ -122,6 +123,32 @@ it('a parked omp task whose model changed meanwhile: a new agent, never the old 
   expect(lines[1]).toContain('\'--model\' \'x/small\' \'Read ')
   expect(Object.values(files).at(-1)).toContain('paused this task to free room')
   expect(await log()).toContain('could not be taken up again (the task\'s agent or model was changed)')
+})
+
+it.each(['parked', 'interrupted', 'stopped'] as const)('the workflow\'s model changed while a %s omp worker\'s session file is looked at: never the old model\'s session', async (kind) => {
+  const { deps, store, env, lines, files, run, log } = await setup()
+  await noteSessions(deps)
+  if (kind === 'parked') await pauseForRoom(deps, 'WH-1', 'full', 'c')
+  else if (kind === 'stopped') await stopTask(deps, 'WH-1', { who: 'user' }, 'wrong way', 'user')
+  else {
+    await store.saveRun({ ...await run(), state: 'ended', endedBy: 'exit' })
+    const [i] = await store.addIncidents([{ at: Date.now(), machine: 'm1', label: 'm1', cause: 'killed', evidence: [], tasks: ['WH-1'], runs: [(await run()).id] }])
+    await interruptTask(deps, (await store.task('WH-1'))!, i!)
+  }
+  env.onLook = async () => {
+    const w = (await store.workflow('WH'))!
+    await store.saveWorkflow('WH', { ...w, prefs: { ...w.prefs, model: 'x/small' } })
+  }
+  if (kind === 'parked') await resumeParked(deps)
+  else if (kind === 'stopped') await resumeTask(deps, 'WH-1', 'continue', { who: 'user' }, 'user')
+  else await resumeInterrupted(deps)
+  expect(lines).toHaveLength(2)
+  expect(lines[1]).toContain('\'--model\' \'x/small\' \'Read ')
+  expect(lines[1]).not.toContain('--resume')
+  expect(Object.values(files).at(-1)).toContain('## Handover')
+  expect((await run()).session).toBeUndefined()
+  expect(await log()).toContain('its conversation could not be taken up again (the task\'s agent or model was changed): a new agent reads a handover note')
+  expect(await log()).not.toContain('conversation taken up again')
 })
 
 it('paused for room, an omp worker goes on in its session with its model and why it paused', async () => {

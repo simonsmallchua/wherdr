@@ -375,6 +375,10 @@ export function workerPlan(t: Template, task: Pick<Task, 'type' | 'prefs'>, name
   return { ...ref, model }
 }
 
+// The same agent: program, named agent and model. omp's conversation is only taken up again by the one it was with.
+type Who = { program?: string, agent?: string, model?: string }
+export const sameAgent = (a: Who, b: Who) => a.program === b.program && a.agent === b.agent && a.model === b.model
+
 // Why a task's prefs give its worker or its reviewer a model of another
 // program's family (task add, task edit), or undefined.
 export function modelRefusal(t: Template, task: Pick<Task, 'type' | 'prefs'>, named: readonly NamedAgent[] = []): string | undefined {
