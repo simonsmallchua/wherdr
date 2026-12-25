@@ -24,9 +24,12 @@ import type { MachineInfo } from '../shared/types'
 const ID = 'CO-1'
 let root = ''
 let store: ReturnType<typeof createPmStore>
-let terms: Record<string, { state: string, on?: string, line: string }>
+let terms: Record<string, { state: string, on?: string, line: string, labels: Record<string, string> }>
 let ready = '', hold: Promise<void> | undefined, killFails = false, startFails = false, slowKill: (() => void) | undefined
 let status: string | undefined
+// What a call does instead of answering: thrown, or run first.
+let meet: Record<string, ((p: Record<string, unknown>) => void) | undefined>
+const exits = new Set<string>() // terminals whose program stops at once
 const homes = { host: '', b: '' }
 const machines = [{ key: '', local: true, label: 'host' }, { key: 'b', local: false, status: 'online', label: 'machine-b' }] as unknown as MachineInfo[]
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
@@ -35,21 +38,22 @@ let hostTree = ''
 const wt = (home: string) => path.join(home, path.relative(homes.host, hostTree))
 
 const call = async (method: string, p: Record<string, unknown>) => {
+  meet[method]?.(p)
   const t = terms[String(p.terminal)]
   if (method === 'terminal.run') {
     if (startFails && p.on) throw new CoreError('spawn_failed', 'no shell')
     const address = `${p.on ? 'machine-b/' : ''}t${Object.keys(terms).length + 1}`
-    terms[address] = { state: 'running', line: String(p.line), ...(p.on ? { on: String(p.on) } : {}) }
+    terms[address] = { state: exits.has(address) ? 'finished' : 'running', line: String(p.line), labels: p.labels as Record<string, string>, ...(p.on ? { on: String(p.on) } : {}) }
     return { address }
   }
-  if (method === 'terminal.get') { if (!t) throw new CoreError('not_found', 'gone'); return { state: t.state, status } }
+  if (method === 'terminal.get') { if (!t) throw new CoreError('not_found', 'gone'); return { state: t.state, status, labels: t.labels, exit_code: 1 } }
   if (method === 'terminal.kill') { slowKill?.(); await hold; if (killFails) throw new Error('refused'); t!.state = 'finished'; return {} }
-  if (method === 'terminal.list') return { terminals: [] }
+  if (method === 'terminal.list') return { terminals: Object.entries(terms).map(([address, t]) => ({ address, ...t })) }
   if (method !== 'machine.exec') return {}
   const [cmd, ...args] = p.argv as string[], script = args[1]!
   const answer = (out: string) => ({ code: 0, stdout: Buffer.from(out).toString('base64') })
   if (script.includes('wherdr-ready-check')) return answer(ready.replace('ORIGIN', path.join(root, 'origin.git')))
-  if (script.includes('command -v "$')) return answer('claude\nomp')
+  if (script.includes('command -v "$')) return answer('claude\nomp\ncodex')
   if (script.includes('MemAvailable') || (script.includes('ps -') && !script.includes('worktree'))) return answer('')
   const r = spawnSync(cmd!, args, { env: { ...env, HOME: p.on ? homes.b : homes.host }, maxBuffer: 8e6, input: Buffer.from(String(p.input ?? ''), 'base64') })
   return { code: r.status, stdout: r.stdout.toString('base64'), stderr: r.stderr.toString('base64') }
@@ -64,6 +68,8 @@ beforeEach(async () => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pm-move-')))
   Object.assign(homes, { host: path.join(root, 'host'), b: path.join(root, 'b') })
   terms = {}
+  meet = {}
+  exits.clear()
   ready = 'clone ok ORIGIN\npush ok\nagent:claude ok\ndisk ok 9999999'
   hold = slowKill = status = undefined
   killFails = startFails = false
@@ -130,6 +136,7 @@ it('goes on there from its work not committed, the ignored file left and named, 
 })
 
 const write = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text) }
+const talks = async () => { const r = (await store.runs())[0]!; write(conversationFile('claude', homes.host, r.worktree, r.session!), `${JSON.stringify({ cwd: r.worktree })}\n`) }
 const lines = (file: string) => fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(l => JSON.parse(l))
 
 it('Claude: its conversation goes across, only its own folder fields changed, and comes back longer', async () => {
@@ -141,7 +148,7 @@ it('Claude: its conversation goes across, only its own folder fields changed, an
   write(here.replace('.jsonl', '/subagents/agent-1.jsonl'), `${JSON.stringify({ cwd: hostTree })}\n`)
   write(here.replace('.jsonl', '/subagents/agent-1.meta.json'), '')
   write(here.replace('.jsonl', '/tool-results/a b.txt'), hostTree)
-  write(here.replace('.jsonl', '/x.key'), 'secret')
+  for (const f of ['x.key', 'settings.json', 'accounts.json', 'local/settings.local.json', 'local/id_rsa', 'tool-results/auth.json', 'subagents/id_rsa']) write(here.replace('.jsonl', `/${f}`), 'secret')
   expect((await board(store, machines)).cards[0]!.move?.fresh).toBeUndefined()
   await move()
   expect(terms['machine-b/t2']!.line).toContain(`--resume' '${id}'`)
@@ -152,7 +159,7 @@ it('Claude: its conversation goes across, only its own folder fields changed, an
   expect(lines(there.replace('.jsonl', '/subagents/agent-1.jsonl'))).toEqual([{ cwd: wt(homes.b) }])
   expect(fs.readFileSync(there.replace('.jsonl', '/subagents/agent-1.meta.json'), 'utf8')).toBe('')
   expect(fs.readFileSync(there.replace('.jsonl', '/tool-results/a b.txt'), 'utf8')).toBe(hostTree)
-  expect(fs.existsSync(there.replace('.jsonl', '/x.key'))).toBe(false)
+  expect((fs.readdirSync(there.replace('.jsonl', ''), { recursive: true }) as string[]).sort()).toEqual(['subagents', 'subagents/agent-1.jsonl', 'subagents/agent-1.meta.json', 'tool-results', 'tool-results/a b.txt'])
   expect(fs.statSync(there).mode & 0o077).toBe(0)
   fs.appendFileSync(there, `${JSON.stringify({ cwd: wt(homes.b), n: 2 })}\n`)
   await move('')
@@ -169,7 +176,7 @@ it('omp: its session, what is beside it and its images go across; a start that f
   const said = { type: 'message', message: { content: [{ type: 'image', data: `blob:sha256:${image}` }] } }
   write(here, `{"type":"title","title":"x"}\n${JSON.stringify(head)}\n${JSON.stringify(said)}\n`)
   write(here.replace('.jsonl', '/local/plan.md'), 'plan')
-  write(here.replace('.jsonl', '/.a.jsonl.lock.os'), '')
+  for (const f of ['.a.jsonl.lock.os', 'settings.json', 'local/accounts.json', 'local/id_rsa', 'local/.env']) write(here.replace('.jsonl', `/${f}`), 'secret')
   write(path.join(homes.host, '.omp/agent/blobs', image), 'png')
   write(path.join(homes.host, '.omp/agent/blobs', `${image}.png`), 'png')
   write(path.join(homes.host, '.omp/agent/agent.db'), 'logins')
@@ -188,7 +195,7 @@ it('omp: its session, what is beside it and its images go across; a start that f
   expect((await store.runs()).find(r => r.terminal === 'machine-b/t3')).toMatchObject({ session: there, machine: 'b' })
   expect(lines(there)).toEqual([{ type: 'title', title: 'x' }, { ...head, cwd: wt(homes.b), additionalDirectories: [context.replace(homes.host, homes.b), '/srv/x'] }, said])
   expect(fs.readFileSync(there.replace('.jsonl', '/local/plan.md'), 'utf8')).toBe('plan')
-  expect(fs.readdirSync(there.replace('.jsonl', ''))).toEqual(['local'])
+  expect((fs.readdirSync(there.replace('.jsonl', ''), { recursive: true }) as string[]).sort()).toEqual(['local', 'local/plan.md'])
   expect(fs.readdirSync(path.join(homes.b, '.omp/agent')).sort()).toEqual(['blobs', 'sessions'])
   expect(fs.readdirSync(path.join(homes.b, '.omp/agent/blobs')).sort()).toEqual([image, `${image}.png`])
 })
@@ -226,6 +233,7 @@ describe('wherdr pm task move', () => {
   })
 
   it('in a wake: only with the autopilot on, twice per step, the user\'s own move still free', async () => {
+    await talks()
     await turn('wake')
     await expect(cli('machine-b')).rejects.toThrow('only with the autopilot on')
     expect(live()).toEqual(['t1'])
@@ -253,6 +261,29 @@ describe('wherdr pm task move', () => {
     await stopTask(deps(), ID, { who: 'user' }, 'later', 'user')
     await expect(cli('machine-b')).rejects.toThrow('is stopped')
     expect((await task()).move).toBeUndefined()
+  })
+
+  it('in a wake, never a task with an approval open, or whose agent began to wait during the checks', async () => {
+    await talks()
+    await turn('wake', true)
+    const t = await task()
+    await store.saveTask({ ...t, needsHuman: { kind: 'login', at: 1, pushed: 0, step: t.step!.at } })
+    await expect(cli('machine-b')).rejects.toThrow('waits for the user')
+    await store.saveTask({ ...t, needsHuman: undefined })
+    meet['machine.exec'] = (p) => { if (String((p.argv as string[])[2]).includes('wherdr-ready-check')) status = 'blocked' }
+    await expect(cli('machine-b')).rejects.toThrow('waits for the user')
+    expect((await task()).move).toBeUndefined()
+    expect(live()).toEqual(['t1'])
+  })
+
+  it('in a wake, never a worker whose conversation stays', async () => {
+    await turn('wake', true)
+    await expect(cli('machine-b')).rejects.toThrow('without its conversation')
+    ready += '\nagent:codex ok'
+    await store.saveTask({ ...await task(), prefs: { agent: 'codex', model: 'gpt-x' } })
+    await store.saveRun({ ...(await store.runs())[0]!, program: 'codex', agent: undefined, model: 'gpt-x' })
+    await expect(cli('machine-b')).rejects.toThrow('codex cannot take its conversation up')
+    expect(live()).toEqual(['t1'])
   })
 })
 
@@ -323,6 +354,25 @@ it('a public project\'s work that looks private is never pushed', async () => {
   expect(git(hostTree, 'status', '--porcelain')).toContain('?? new.txt')
 })
 
+it.each([
+  ['in an earlier commit, removed since', () => {
+    fs.writeFileSync(path.join(hostTree, 'old.txt'), `ghp_${'a'.repeat(36)}\n`)
+    git(hostTree, 'add', 'old.txt'); git(hostTree, 'commit', '-q', '-m', 'one'); git(hostTree, 'rm', '-q', 'old.txt'); git(hostTree, 'commit', '-q', '-m', 'two')
+  }, 'token in old.txt'],
+  ['in a commit\'s message', () => { git(hostTree, 'commit', '-q', '--allow-empty', '-m', 'x', '-m', `see ghp_${'a'.repeat(36)}`) }, 'token in a commit message'],
+  ['after 4 MB of changes', () => { fs.writeFileSync(path.join(hostTree, 'zz.txt'), `${'x'.repeat(5_000_000)}\nghp_${'a'.repeat(36)}\n`) }, 'token in zz.txt'],
+  ['on a line that looks like a header', () => { fs.writeFileSync(path.join(hostTree, 'zz.txt'), `++ ghp_${'a'.repeat(36)}\n`) }, 'what looks private: token in [token]'],
+  ['in a binary file', () => { fs.writeFileSync(path.join(hostTree, 'z.bin'), Buffer.concat([Buffer.from([0, 1, 255]), Buffer.from(` ghp_${'a'.repeat(36)} `)])) }, 'token in z.bin'],
+  ['too large to check', () => { fs.writeFileSync(path.join(hostTree, 'zz.txt'), 'x'.repeat(61_000_000)) }, 'too large to be checked'],
+] as const)('a public project: a token %s is never pushed', async (_what, leak, why) => {
+  await store.setVisibility('CO', { value: 'public', at: 1, by: 'user' })
+  leak()
+  await move()
+  expect((await task()).move?.failed).toContain(why)
+  expect(git(path.join(root, 'origin.git'), 'branch', '--list')).toBe('* main')
+  expect(live()).toEqual(['t2'])
+})
+
 it('a stopped task starts there; when that fails it stays stopped here', async () => {
   await stopTask(deps(), ID, { who: 'user' }, 'later', 'user')
   startFails = true
@@ -367,10 +417,176 @@ it('cut by a restart: back to the source, or ended there when its agent runs the
   expect(live()).toEqual(['t2'])
   expect(await task()).toMatchObject({ state: 'working', machine: '', move: { failed: 'wherdr restarted during the move' } })
   const at = Date.now()
+  terms['machine-b/t9'] = { state: 'running', line: '', labels: { 'wherdr.run': 'there' } }
   await store.saveRun({ ...r, id: 'there', machine: 'b', terminal: 'machine-b/t9', state: 'running', startedAt: at + 1 })
   await store.saveTask({ ...await task(), machine: 'b', run: 'there', move: { ...m, at } })
   await recoverMoves(deps())
   expect((await task()).move).toBeUndefined()
   expect(await task()).toMatchObject({ machine: 'b', run: 'there' })
+})
+
+const settled = async () => { await recoverMoves(deps()); return task() }
+
+it('stopped, its agent still alive: ended for certain before anything else, else it does not move', async () => {
+  killFails = true
+  await stopTask(deps(), ID, { who: 'user' }, 'later', 'user')
+  expect(live()).toEqual(['t1'])
+  await move()
+  expect((await task()).move?.failed).toContain('stopping its agent')
+  expect(live()).toEqual(['t1'])
+  expect(git(hostTree, 'status', '--porcelain')).toContain('?? new.txt')
+  killFails = false
+  await stopTask(deps(), ID, { who: 'user' }, 'later', 'user').catch(() => {})
+  await move()
+  expect(live()).toEqual(['machine-b/t2'])
+})
+
+it('a failed write once its agent runs there never starts the source beside it', async () => {
+  const real = store.updateTask
+  let failures = 0
+  store.updateTask = ((id, change, log) => (log?.text.startsWith('moved it from') && failures++ < 4 ? Promise.reject(new Error('disk full')) : real(id, change, log))) as typeof real
+  await move()
+  expect(live()).toEqual(['machine-b/t2'])
+  expect((await task()).move).toBeDefined()
+  await settled()
+  expect(live()).toEqual(['machine-b/t2'])
+  expect((await settled()).move).toBeUndefined()
+  expect(await task()).toMatchObject({ machine: 'b', state: 'working' })
+}, 15_000)
+
+it('a start there never confirmed: moving until its terminal is found by its label, or known not to be', async () => {
+  const lost = () => { throw new CoreError('timeout', 'timeout') }
+  meet['terminal.run'] = (p) => { if (p.on) lost() }
+  await move()
+  expect(live()).toEqual([])
+  expect((await task()).move?.waits).toContain('not known yet')
+  expect(await log()).not.toContain('moved it from')
+  // None after a minute: back.
+  const r = (await store.runs()).find(r => r.machine === 'b')!
+  const aged = (id: string, at: number) => store.saveRun({ ...r, id, startedAt: at })
+  const t = await task(), at = Date.now() - 200_000
+  await store.saveTask({ ...t, move: { ...t.move!, at }, parked: { ...t.parked!, at } })
+  await aged(r.id, Date.now() - 100_000)
+  expect(await settled()).toMatchObject({ machine: '', state: 'working', move: { failed: expect.stringContaining('starting its agent') } })
   expect(live()).toEqual(['t2'])
+  // The same, but its terminal was made: found, and the move ends there.
+  meet['terminal.run'] = (p) => { if (p.on) { terms['machine-b/t9'] = { state: 'running', line: '', labels: p.labels as Record<string, string> }; lost() } }
+  await move()
+  expect(await task()).toMatchObject({ machine: 'b', state: 'working' })
+  expect((await task()).move).toBeUndefined()
+  expect((await store.runs()).find(r => r.terminal === 'machine-b/t9')?.state).toBe('running')
+}, 20_000)
+
+it('its end at the source not confirmed: looked at again, then its conversation is taken up, never called alive', async () => {
+  let asked = 0
+  // The kill went through; the answers after it are lost for a while.
+  meet['terminal.get'] = (p) => { if (p.terminal === 't1' && terms.t1!.state === 'finished' && asked++ < 8) throw new CoreError('timeout', 'timeout') }
+  await move()
+  expect(live()).toEqual([])
+  expect((await task()).move).toMatchObject({ back: expect.stringContaining('could not be ended'), waits: expect.any(String) })
+  expect(await log()).not.toContain('its agent goes on')
+  expect((await settled()).move?.failed).toContain('stopping its agent')
+  expect(live()).toEqual(['t2'])
+}, 20_000)
+
+it('the source gone during the push: the failed step kept, the task back once it is there again', async () => {
+  await move()
+  const push = (p: Record<string, unknown>) => { if (p.on && String((p.argv as string[])[2]).includes('git push was refused')) { machines[1]!.status = 'offline'; throw new CoreError('disconnected', 'gone') } }
+  meet['machine.exec'] = push
+  try {
+    fs.writeFileSync(path.join(wt(homes.b), 'b.txt'), 'from b\n')
+    await move('')
+    expect((await task()).move).toMatchObject({ back: expect.stringContaining('pushing its branch'), waits: expect.stringContaining('unreachable') })
+    expect(await log()).toContain('could not move to host, at pushing its branch')
+    const said = (await task()).log!.length
+    expect((await settled()).log).toHaveLength(said)
+    expect(live()).toEqual([])
+  } finally { machines[1]!.status = 'online' }
+  expect(await settled()).toMatchObject({ machine: 'b', state: 'working', move: { failed: expect.stringContaining('pushing its branch') } })
+  expect(live()).toEqual(['machine-b/t3'])
+  expect(git(wt(homes.b), 'status', '--porcelain')).toBe('?? b.txt')
+}, 20_000)
+
+it('an agent that changed branch as it ended: nothing committed nor pushed', async () => {
+  const branch = hostBranch(), head = git(hostTree, 'rev-parse', 'HEAD')
+  slowKill = () => { slowKill = undefined; git(hostTree, 'switch', '-q', '-c', 'elsewhere') }
+  await move()
+  expect((await task()).move?.failed).toContain(`is on elsewhere, not on the task's branch ${branch}`)
+  expect(git(hostTree, 'rev-parse', 'elsewhere')).toBe(head)
+  expect(git(path.join(root, 'origin.git'), 'branch', '--list')).toBe('* main')
+})
+
+it('an idle worktree there with a commit of its own: refused, never started on it', async () => {
+  await move()
+  git(hostTree, 'commit', '-q', '--allow-empty', '-m', 'extra')
+  await move('')
+  expect((await task()).move?.failed).toContain('commits of its own')
+  expect(live()).toEqual(['machine-b/t3'])
+})
+
+it('a conversation refused there: back to the source in it, no new agent there', async () => {
+  await talks()
+  const { session } = (await store.runs())[0]!
+  exits.add('machine-b/t2')
+  await move()
+  expect((await task()).move?.failed).toContain('stopped right after starting')
+  expect(Object.keys(terms)).toEqual(['t1', 'machine-b/t2', 't3'])
+  expect(terms.t3!.line).toContain(`--resume' '${session}'`)
+  expect(await task()).toMatchObject({ machine: '', state: 'working' })
+})
+
+it('Claude after /clear: the conversation it is in goes across, not the one it was launched with', async () => {
+  const r = (await store.runs())[0]!, now = '11111111-2222-3333-4444-555555555555'
+  await talks()
+  write(conversationFile('claude', homes.host, hostTree, now), `${JSON.stringify({ cwd: hostTree })}\n`)
+  write(path.join(hostTree, '.wherdr-tmp', `session-${r.id}`), now)
+  await move()
+  expect(terms['machine-b/t2']!.line).toContain(`--resume' '${now}'`)
+  expect((await store.runs()).find(x => x.id === r.id)!.session).toBe(now)
+  expect(fs.existsSync(conversationFile('claude', homes.b, wt(homes.b), now))).toBe(true)
+})
+
+it('a file changed inside a submodule: refused before its agent stops', async () => {
+  const lib = path.join(root, 'lib')
+  git(root, 'init', '-q', '-b', 'main', lib)
+  write(path.join(lib, 'l.txt'), 'l\n')
+  git(lib, 'add', '.'); git(lib, 'commit', '-q', '-m', 'lib')
+  git(hostTree, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'sub')
+  git(hostTree, 'add', '-A'); git(hostTree, 'commit', '-q', '-m', 'sub')
+  write(path.join(hostTree, 'sub/l.txt'), 'changed\n')
+  await expect(moveTask(deps(), ID, 'b')).rejects.toThrow('inside the submodule sub')
+  expect(live()).toEqual(['t1'])
+  // Changed as its agent ended: back, nothing pushed.
+  git(path.join(hostTree, 'sub'), 'checkout', '-q', '.')
+  slowKill = () => write(path.join(hostTree, 'sub/l.txt'), 'late\n')
+  await move()
+  expect((await task()).move?.failed).toContain('inside the submodule sub')
+  expect(git(path.join(root, 'origin.git'), 'branch', '--list')).toBe('* main')
+})
+
+it('a conversation too large, or gone though the user was told it goes across: refused, its agent untouched', async () => {
+  await expect(moveTask(deps(), ID, 'b', { by: 'user', talk: true })).rejects.toMatchObject({ code: 'conversation_stays', message: expect.stringContaining('its session file is gone') })
+  await talks()
+  fs.truncateSync(conversationFile('claude', homes.host, hostTree, (await store.runs())[0]!.session!), 400_000_001)
+  await expect(moveTask(deps(), ID, 'b')).rejects.toThrow('larger than 400 MB')
+  expect(live()).toEqual(['t1'])
+  expect((await task()).move).toBeUndefined()
+})
+
+it('its machine no longer allowed: the one left is still offered', async () => {
+  await move()
+  await store.updateProject('CO', { machines: [] })
+  const b = await board(store, machines)
+  expect(b.cards[0]!.move).toMatchObject({ from: 'machine-b', to: [{ key: '' }] })
+  await move('')
+  expect((await task()).machine).toBe('')
+})
+
+it('every ignored path is in the log, the message showing the first ones', async () => {
+  fs.appendFileSync(path.join(hostTree, '.gitignore'), '*.ign\n')
+  for (let i = 0; i < 201; i++) fs.writeFileSync(path.join(hostTree, `f${i}.ign`), '')
+  await move()
+  const said = await log()
+  expect(said).toContain('and 182 more')
+  for (let i = 0; i < 201; i++) expect(said).toMatch(new RegExp(`\\bf${i}\\.ign\\b`))
 })

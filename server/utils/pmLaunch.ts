@@ -11,7 +11,7 @@ import { CoreError } from './core'
 import { HerdrError } from './herdr'
 import { PATH_SETUP, coreCaps, homeOf, kindsOf, launchFailure, machineOn, type CoreAdminDeps } from './coreCreate'
 import { agyModelCheck } from './agyLaunch'
-import { CLAUDE_HOOK, ID, idArg, resumable, withResume } from '../../shared/pm/programResume'
+import { CLAUDE_HOOK, ID, idArg, resumable, sessionNote, withResume } from '../../shared/pm/programResume'
 import { resumeText } from '../../shared/pm/recovery'
 import { movingRefusal } from '../../shared/pm/move'
 import type { PmStore } from './pmStore'
@@ -332,7 +332,7 @@ export function wherdrBase(machine: string, origin = '', appUrl = process.env.AP
 // The herdr-core target of the machine a run is on (undefined: the wherdr
 // host). Everything done for a started task goes there, never to the project's
 // machine. Throws when that machine is unknown or unreachable.
-export const runOn = (deps: CoreAdminDeps, run: Pick<Run, 'machine'>) => machineOn(deps, run.machine).on
+export const runOn = (deps: Pick<CoreAdminDeps, 'machines'>, run: Pick<Run, 'machine'>) => machineOn(deps, run.machine).on
 
 // The task and role of each agent being started now: a second start of the
 // same one, from anywhere (user, coordinator, the engine's chain, a held start,
@@ -414,8 +414,9 @@ async function machineHold(deps: PmLaunchDeps, task: Task, machine: string, now 
 // an omp or a Codex worker's too, when its session is known (program: the session's,
 // never handed to another program; agent, model: an omp session's, never handed to
 // another of those either); failing at once, a new conversation reads the instructions.
+// only: that conversation or nothing: when it cannot be taken up, the task waits, no new one starts.
 // moving: the move's own start (pmMove.ts); any other is refused while a task moves.
-type StartOpts = { handover?: string, revive?: true, moving?: true, on?: string, startOn?: string, by?: string, anyway?: true, resume?: { session: string, text?: string, program?: string, agent?: string, model?: string } }
+type StartOpts = { handover?: string, revive?: true, moving?: true, on?: string, startOn?: string, by?: string, anyway?: true, resume?: { session: string, text?: string, program?: string, agent?: string, model?: string, only?: true } }
 export const AGENT_CHANGED = 'the task\'s agent or model was changed'
 export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts = {}): Promise<Task> {
   return oneStart(String(id), 'worker', async () => {
@@ -557,6 +558,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   // Claude's conversation id, pinned: a later resume takes it up again. Codex: only one found.
   // omp's: checked on the plan started here, which may have changed since the caller read the task.
   const changed = resume?.program === 'omp' && !sameAgent(resume, plan)
+  if (resume?.only && (changed || resume.program !== plan.program)) return wait(store, task, `its conversation could not be taken up again (${AGENT_CHANGED})`)
   if (changed) task = await store.logTask(task, 'engine', `its conversation could not be taken up again (${AGENT_CHANGED}): a new agent reads a handover note`)
   const taken = !changed && (resume?.program ?? 'claude') === plan.program && ['claude', 'codex', 'omp'].includes(plan.program) ? resume : undefined
   const session = () => (plan.program === 'claude' ? { session: randomUUID() } : {})
@@ -575,7 +577,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
     const start = agentLine(plan, plan.model, paths.instructions, run.session ? { id: run.session, ...(taken && run.session === taken.session ? { resume: taken.text ?? true } : {}) } : undefined, undefined, dirs, extra)
     // A fresh Codex's id is found by the reporter once Codex opens its conversation.
     const kept = coreResumes
-      ? withResume({ program, setup: PATH_SETUP, start, cwd: paths.worktree, sessionFile: `${paths.worktree}/${TMP_DIR}/session-${run.id}`, ...(run.session ? { id: run.session } : {}),
+      ? withResume({ program, setup: PATH_SETUP, start, cwd: paths.worktree, sessionFile: sessionNote(run), ...(run.session ? { id: run.session } : {}),
           resume: idArg(agentLine(plan, plan.model, paths.instructions, { id: ID, resume: resumeText({ cause: 'restart' }, paths.instructions) }, undefined, dirs, extra)) })
       : undefined
     let address: string
@@ -601,7 +603,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
     }
     await store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
     // An agent that exits at once gets one more attempt, never a loop.
-    if (run.attempt > 1 || failed.code === NOT_FOUND)
+    if (run.attempt > 1 || failed.code === NOT_FOUND || (resume?.only && !(plan.program === 'omp' && failed.killed)))
       return wait(store, task, `${plan.program} stopped right after starting (exit code ${failed.code}). Last output:\n${failed.lines || '(none)'}`, isAuthFailure(failed.lines) ? 'auth' : undefined)
     // Killed (a signal), it refused nothing: the one more attempt takes the same conversation up again.
     const again = taken && plan.program === 'omp' && failed.killed ? { session: taken.session } : undefined

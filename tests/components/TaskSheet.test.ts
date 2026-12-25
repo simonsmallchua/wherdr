@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import TaskMove from '~/components/TaskMove.vue'
 import TaskSheet from '~/components/TaskSheet.vue'
 import { menuState } from '~/composables/useUi'
 import { initialState, planSteps, type StepState } from '#shared/pm/steps'
@@ -399,11 +400,11 @@ it('the header: the step\'s button first, Stop only while the step\'s agent runs
   w.unmount()
 })
 
-let moveBody: unknown
+let moveBody: unknown, moveAnswer = { error: 'machine-b is not ready: no clone', code: 'refused' }
 registerEndpoint('/api/pm/task-move', { method: 'POST', handler: async (e) => {
   moveBody = await readBody(e)
   setResponseStatus(e, 409)
-  return { error: 'machine-b is not ready: no clone' }
+  return moveAnswer
 } })
 
 it('Move to…: only with card.move, disabled with its reason, says what becomes of the conversation before it posts, shows the refusal', async () => {
@@ -429,10 +430,29 @@ it('Move to…: only with card.move, disabled with its reason, says what becomes
   expect(moveBody).toBeUndefined()
   await w.get('[data-testid="task-move-confirm"]').trigger('submit')
   await vi.waitFor(() => expect(w.get('[data-testid="task-move-error"]').text()).toContain('machine-b is not ready: no clone'))
-  expect(moveBody).toEqual({ id: 'WHR-1', machine: 'b' })
+  expect(moveBody).toEqual({ id: 'WHR-1', machine: 'b', talk: false })
   // The board now knows it too: the reason is said once.
   await w.setProps({ card: { ...w.props('card'), move: { ...move, to: [{ ...move.to[0]!, unready: 'no clone' }] } } })
   expect(w.get('[data-machine="b"]').text()).toBe('machine-bNot ready')
+  w.unmount()
+})
+
+it('Move to…: the machine picked is never swapped for another; a conversation that cannot go across is asked about', async () => {
+  const to = (b: boolean, c: boolean) => ({ from: 'host-a', to: [{ key: 'b', label: 'machine-b', online: b }, { key: 'c', label: 'machine-c', online: c }] })
+  const w = await mountSuspended(TaskMove, { props: { card: { ...card, move: to(true, true) } } })
+  await w.get('[data-machine="b"]').trigger('click')
+  await w.setProps({ card: { ...card, move: to(false, true) } })
+  expect(w.get('[data-testid="task-move-yes"]').attributes('disabled')).toBeDefined()
+  moveBody = undefined
+  await w.get('[data-testid="task-move-confirm"]').trigger('submit')
+  expect(moveBody).toBeUndefined()
+  await w.setProps({ card: { ...card, move: to(true, true) } })
+  moveAnswer = { error: 'Its conversation cannot go across: gone', code: 'conversation_stays' }
+  await w.get('[data-testid="task-move-confirm"]').trigger('submit')
+  await vi.waitFor(() => expect(w.find('[data-testid="task-move-warning"]').exists()).toBe(true))
+  expect(moveBody).toEqual({ id: 'WHR-1', machine: 'b', talk: true })
+  await w.get('[data-testid="task-move-confirm"]').trigger('submit')
+  await vi.waitFor(() => expect(moveBody).toEqual({ id: 'WHR-1', machine: 'b', talk: false }))
   w.unmount()
 })
 

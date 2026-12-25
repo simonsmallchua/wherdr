@@ -1506,31 +1506,39 @@ another task or for room, or wherdr does not know its omp session yet). A
 project without a remote (`origin`) cannot move tasks.
 
 1. wherdr checks the target is ready (the check of **Start on…**), and that the
-   task's worktree is on its branch, with no rebase or merge under way, and that
-   the branch may be pushed. Else the move is refused, up to about 90 seconds
-   later, and nothing is touched: the agent goes on.
+   task's worktree is on its branch, with no rebase or merge under way and no
+   change inside a submodule, that the branch may be pushed, and that the
+   conversation can be copied. Else the move is refused, up to about 90 seconds
+   later, and nothing is touched: the agent goes on. When the sheet said that the
+   conversation goes across and it cannot, wherdr says why; **Move** again
+   accepts a new agent.
 2. The rest goes on in the background, the card held on *Moving to
    machine-b*. The agent is stopped; uncommitted changes, untracked files
    included, become one WIP commit on the task's branch (the repository's hooks
    run), and the branch is pushed. A push is never forced, and never goes to a
-   protected branch or the remote's default branch.
+   protected branch or the remote's default branch. For a public repository, the
+   messages and changes of every commit the push would publish are first checked
+   for tokens, home paths and e-mail addresses; a finding, or more than 60 MB to
+   check, fails the move.
 3. The task's worktree is made on the target from the pushed branch, and the
    agent's conversation is copied there (Claude and omp workers). Only the
    folders it records as its own are changed to the ones there; what was said
    and done stays as it was.
 4. The agent goes on there in that conversation, told of the move and of its new
-   folder. Another program, a conversation that is gone or larger than 400 MB,
-   or an agent you changed since: a new agent starts with a handover note, and
-   the log says why. A task that was stopped starts there too.
+   folder; when it cannot take it up there, the move fails. Another program, a
+   conversation that is gone, or an agent you changed since: a new agent starts
+   with a handover note, and the log says why. A conversation larger than 400 MB
+   is not moved: the move is refused. A task that was stopped starts there too.
 5. The task is now on that machine: later restarts go there, and its log says
    who asked. The old worktree and the old copy of the conversation stay, the
    worktree until the task is done.
 
 What does not travel:
 
-- the files git ignores (`.env`…): their names are listed in the task's log;
+- the files git ignores (`.env`…): their paths are listed in the task's log;
 - credentials and settings: the agent uses the target's own logins and
-  configuration;
+  configuration, and files named like settings, accounts or keys beside the
+  conversation stay behind;
 - programs the agent left running, and Claude's file history (its `/rewind`).
 
 If a step fails, the task goes on at the source, in its own conversation (a
@@ -1539,11 +1547,17 @@ why. A WIP commit not yet pushed is undone, the changes back as they were; once
 pushed, the branch keeps it. The copy of the conversation on the target is
 removed.
 
+Never two agents: nothing starts on one machine before wherdr knows that the
+agent on the other has ended. While it cannot tell (a machine went offline, an
+answer was lost), the task stays *Moving to…* or *Going back to…*, its card
+and log say what it waits for, and wherdr looks again every 30 seconds.
+
 A coordinator makes the same move, with the same checks and refusals, with
 `wherdr pm task move <task> --to <machine> --reason "<one sentence>"`: in your
 turn, any task that **Move to…** could move; in a wake only with its autopilot
 on, only a task at work that waits for nobody (never one that waits for your
-answer or a permission, nor a stopped one), and at most twice per task and step.
+answer, a permission or an approval, nor a stopped one), only with its
+conversation, and at most twice per task and step.
 The task's log names the coordinator and gives its reason.
 
 ### A task waiting for you

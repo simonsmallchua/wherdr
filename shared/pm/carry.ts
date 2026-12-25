@@ -2,8 +2,8 @@
 // files it is made of, where they go there, and which recorded folders change.
 // Claude: ~/.claude/projects/<folder>/<id>.jsonl and the folder <id> beside it.
 // omp: ~/.omp/agent/sessions/<folder>/<name>.jsonl, the folder <name> beside it, and the
-// images it names (blob:sha256:<hash>) in ~/.omp/agent/blobs. Never a key, a login or
-// a setting. Pure: server/utils/pmCarry.ts copies.
+// images it names (blob:sha256:<hash>) in ~/.omp/agent/blobs. Of that folder, only what
+// `carried` knows as the conversation's. Pure: server/utils/pmCarry.ts copies.
 
 // The programs whose conversation goes across.
 export const CARRIED = ['claude', 'omp'] as const
@@ -38,12 +38,24 @@ export function movedLine(line: string, folders: Folders): string {
 
 export const imagesOf = (text: string) => [...text.matchAll(/blob:sha256:([0-9a-f]{64})/g)].map(m => m[1]!)
 
-// `<bytes> <path>` per file: the conversation ($1) and the folder beside it, without links,
-// locks or anything that may hold a secret. Exit 4: there is no such conversation.
+// What a machine or its user owns (settings, logins, keys, databases, locks, hidden files), in any folder.
+const HOST_OWNED = /^\.|^(settings|accounts?|auth|config|logins?|tokens?|secrets?|known_hosts|authorized_keys|id_[a-z0-9]+)([._-]|$)|credential|\.(key|pem|p12|pfx|env|db|sqlite3?|lock)$/i
+const DOCUMENT = /\.(jsonl?|md|txt|log|csv|html|svg|png|jpe?g|gif|webp|pdf|diff|patch)$/i
+// Is a file (its path in the folder beside the conversation) part of it? Claude: its
+// subagents and the long tool results. omp: its agents, their documents and their blobs.
+export function carried(program: string, file: string): boolean {
+  const parts = file.split('/')
+  if (parts.some(p => HOST_OWNED.test(p))) return false
+  if (program === 'claude') return parts[0] === 'subagents' ? /\.(jsonl|meta\.json)$/.test(file) : parts[0] === 'tool-results' && DOCUMENT.test(file)
+  return DOCUMENT.test(file) || (parts.at(-2) === 'blobs' && /^[A-Za-z0-9-]{6,}$/.test(parts.at(-1)!))
+}
+
+// `<bytes> <path>` per file: the conversation ($1) and the folder beside it, without links.
+// Exit 4: there is no such conversation.
 export const CONVERSATION_FILES_SCRIPT = `[ -s "$1" ] || exit 4
 size() { while IFS= read -r f; do echo "$(($(wc -c < "$f"))) $f"; done; }
 echo "$1" | size
-[ ! -d "\${1%.jsonl}" ] || find "\${1%.jsonl}" -type f ! -name '*.lock' ! -name '*.lock.*' ! -name '*.key' ! -name '*.pem' ! -name '.env*' ! -name 'auth.json' ! -name '*credentials*' | size`
+[ ! -d "\${1%.jsonl}" ] || find "\${1%.jsonl}" -type f | size`
 
 // The same for the images $2… (hashes) of the folder $1: each may have a copy with its extension.
 export const IMAGES_SCRIPT = `d=$1; shift

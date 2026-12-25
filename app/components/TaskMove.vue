@@ -1,30 +1,37 @@
 <script setup lang="ts">
 // "Move to…" asks in place (the task's sheet): the machine, what the move does,
 // then Move. The server answers once the target is checked: a refusal stays said
-// here, the form open.
+// here, the form open. When its conversation turns out not to go across, the form
+// says so, and only a second Move accepts a new agent.
 import type { BoardMachine, Card } from '#shared/pm/board'
 
 const props = defineProps<{ card: Card }>()
 const emit = defineEmits<{ moved: [], cancel: [] }>()
 const machines = computed(() => props.card.move?.to ?? [])
 const chosen = ref<string>()
-// The one picked while it is online; with a single possible one, that one.
+// The one picked, while it is online: never another in its place. None picked yet: the only possible one.
 const target = computed(() => {
   const up = machines.value.filter(m => m.online)
-  return up.find(m => m.key === chosen.value) ?? (up.length === 1 ? up[0] : undefined)
+  return chosen.value === undefined ? (up.length === 1 ? up[0] : undefined) : up.find(m => m.key === chosen.value)
 })
+const stays = ref(false) // the server found that its conversation cannot go across
+const fresh = computed(() => stays.value || !!props.card.move?.fresh)
 const checking = ref('') // the machine being checked, named
 const error = ref('')
 async function move() {
   const to = target.value
   if (!to || checking.value) return
+  chosen.value = to.key
   checking.value = to.label
   error.value = ''
   try {
-    await moveTask(props.card.id, to.key)
+    await moveTask(props.card.id, to.key, !fresh.value)
     emit('moved')
   }
-  catch (e) { error.value = (e as Error).message }
+  catch (e) {
+    error.value = (e as Error).message
+    if ((e as { code?: string }).code === 'conversation_stays') stays.value = true
+  }
   finally { checking.value = '' }
 }
 // A refusal just said below: its reason is not repeated on the machine.
@@ -42,7 +49,7 @@ onMounted(() => root.value?.scrollIntoView?.({ block: 'nearest' }))
       </UButton>
     </div>
     <p>{{ tl('The agent stops, its uncommitted work is committed and pushed, and the task goes on there.') }}</p>
-    <p v-if="!card.move?.fresh" data-testid="task-move-talk">{{ tl('Its conversation goes with it.') }}</p>
+    <p v-if="!fresh" data-testid="task-move-talk">{{ tl('Its conversation goes with it: checked first, and you are asked if it cannot.') }}</p>
     <p v-else class="task-move-warning" data-testid="task-move-warning"><strong>{{ tl('The conversation does not go across: the new agent reads a handover note instead.') }}</strong></p>
     <p>{{ tl('Files git ignores (.env…) stay behind. If a step fails, the task goes on here, in its conversation.') }}</p>
     <p v-if="error" class="error" role="alert" data-testid="task-move-error">{{ error }}</p>

@@ -3,7 +3,7 @@
 import { homeOf, type CoreAdminDeps } from './coreCreate'
 import { EXEC_TIMEOUT_SECS, runOn, type PmLaunchDeps } from './pmLaunch'
 import { keptSession } from './pmSession'
-import { CARRIED, CONVERSATION_FILES_SCRIPT, IMAGES_SCRIPT, READ_PIECES_SCRIPT, WRITE_PIECES_SCRIPT, conversationFile, imagesOf, movedLine, parseFiles, type Folders } from '../../shared/pm/carry'
+import { CARRIED, CONVERSATION_FILES_SCRIPT, IMAGES_SCRIPT, READ_PIECES_SCRIPT, WRITE_PIECES_SCRIPT, carried, conversationFile, imagesOf, movedLine, parseFiles, type Folders } from '../../shared/pm/carry'
 import type { Run } from '../../shared/pm/run'
 
 const PIECE = 3_000_000
@@ -23,8 +23,9 @@ async function must(deps: Call, on: string | undefined, script: string, args: st
   return r.out
 }
 
-// The files of a worker's conversation, or why it cannot go across (next: the program that starts there).
-export async function conversationOf(deps: PmLaunchDeps, worker: Run, next: string): Promise<{ files: SourceFile[] } | { lost: string }> {
+// The files of a worker's conversation and its Run.session as it is now, or why it cannot go
+// across (next: the program that starts there). Throws when it is there but cannot be copied.
+export async function conversationOf(deps: PmLaunchDeps, worker: Run, next: string): Promise<{ files: SourceFile[], session: string } | { lost: string }> {
   if (!(CARRIED as readonly string[]).includes(worker.program)) return { lost: `${worker.program} cannot take its conversation up on another machine` }
   if (next !== worker.program) return { lost: `${next} works on it from now on` }
   const { session, lost } = await keptSession(deps, worker)
@@ -34,8 +35,20 @@ export async function conversationOf(deps: PmLaunchDeps, worker: Run, next: stri
   const r = await sh(deps, on, CONVERSATION_FILES_SCRIPT, [file])
   if (r.code === 4) return { lost: 'its session file is gone' }
   if (r.code !== 0) throw new Error(`its conversation could not be read: ${r.err || 'no answer in time'}`)
-  const files = parseFiles(r.out.toString('utf8'))
-  return files.reduce((n, f) => n + f.size, 0) > MOST ? { lost: 'it is larger than 400 MB' } : { files }
+  const beside = `${file.slice(0, -'.jsonl'.length)}/`
+  const files = parseFiles(r.out.toString('utf8')).filter(f => f.path === file || (f.path.startsWith(beside) && carried(worker.program, f.path.slice(beside.length))))
+  if (files[0]?.path !== file) throw new Error('its conversation could not be read')
+  if (files.reduce((n, f) => n + f.size, 0) > MOST) throw new Error('its conversation is larger than 400 MB')
+  return { files, session }
+}
+
+// A whole file of a machine, in pieces.
+export async function readWhole(deps: Call, on: string | undefined, { path, size }: SourceFile) {
+  const parts: Buffer[] = []
+  for (let at = 0; at < size; at += PIECE) parts.push(await must(deps, on, READ_PIECES_SCRIPT, [path, String(at), String(PIECE)]))
+  const all = Buffer.concat(parts)
+  if (all.length !== size) throw new Error(`${path} could not be read whole`)
+  return all.toString('utf8')
 }
 
 // Copies files (the conversation first) to where `to` says; the lines of the .jsonl ones with

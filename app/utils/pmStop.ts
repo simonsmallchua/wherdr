@@ -36,7 +36,8 @@ export const taskEndings = (c: Card): TaskEnding[] => (canStop(c) ? [...(agentRu
 export const stopTaskApi = (id: string, why = '') => api('/api/pm/task-stop', { id, why })
 
 // Move to…: answers once the target is checked; the move goes on in the background.
-export const moveTask = (id: string, machine: string) => api<{ task: Task }>('/api/pm/task-move', { id, machine })
+// talk: the user was told that its conversation goes with it.
+export const moveTask = (id: string, machine: string, talk: boolean) => api<{ task: Task }>('/api/pm/task-move', { id, machine, talk })
 
 // What a machine to pick says of itself (Start on…, Move to…). unchecked: none never checked.
 export const machineNote = (m: BoardMachine, unchecked: string) => (!m.online ? tl('Offline') : m.unready ? `${tl('Not ready')}: ${m.unready}` : m.unready === '' ? tl('Ready') : unchecked)

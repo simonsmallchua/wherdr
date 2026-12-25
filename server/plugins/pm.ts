@@ -1,11 +1,11 @@
 // Project management after a restart: once herdr-core answers, each unfinished
-// run finds its terminal again by its labels (server/utils/pmLaunch.ts), a move
-// it cut ends or goes back to the source (pmMove.ts), and
+// run finds its terminal again by its labels (server/utils/pmLaunch.ts), and
 // leftover worktrees of done tasks go (pmCleanup.ts; again in poller.ts), and
 // done tasks still marked as the user's turn leave it (pmStop.ts), and
 // the running coordinators get this version's role files. Then,
 // every 30 s, the coordinators' wake queue ticks (pmWakes.ts) and a coordinator a restart ended resumes
-// (pmCoordinatorResume.ts), and every
+// (pmCoordinatorResume.ts), a task's move that a restart cut or that waited for a
+// machine ends or goes back to the source (pmMove.ts), and every
 // minute the engine makes its mechanical moves (pmMechanic.ts), its step actions
 // started outside the tick (pmBoard.ts startAction). Every 30 s,
 // one grouped push for what newly waits for the user (pmDecisions.ts), and the projects'
@@ -70,7 +70,6 @@ export default defineNitroPlugin((nitroApp) => {
     if (tries > 30 && tries % 6) return
     reconcileRuns({ ...coreAdminDeps(), store: pmStore() }).then(() => {
       clearInterval(timer)
-      void recoverMoves({ ...coreAdminDeps(), store: pmStore() }).catch(() => {})
       void sweepWorktrees({ ...coreAdminDeps(), store: pmStore() }).catch(() => {})
       void rewriteRoleFiles({ ...coreAdminDeps(), store: pmStore() }).catch(() => {})
       void resumeMerges({ ...coreAdminDeps(), store: pmStore() }).catch(() => {})
@@ -84,11 +83,12 @@ export default defineNitroPlugin((nitroApp) => {
   const coordinators = every('coordinators', 30_000, () => resumeCoordinators({ ...coreAdminDeps(), store: pmStore() }).catch(e => console.warn(`[pm] coordinator resume: ${(e as Error).message}`)))
   const decisions = every('decisions', 30_000, () => decisionsTick(pmStore()))
   const needsHuman = every('needs-human', 30_000, () => needsHumanTick(pmStore()))
+  const moves = every('moves', 30_000, () => recoverMoves({ ...coreAdminDeps(), store: pmStore() }))
   const automations = every('automations', 30_000, () => automationTick({ ...coreAdminDeps(), store: pmStore() }))
   const summaries = every('summaries', 60_000, () => summaryTick({ store: pmStore() }))
   const orphans = every('orphans', 300_000, () => sweepOrphans({ ...coreAdminDeps(), store: pmStore() }))
   nitroApp.hooks.hook('close', async () => {
-    clearInterval(timer); clearInterval(wakes); clearInterval(mechanic); clearInterval(coordinators); clearInterval(decisions); clearInterval(needsHuman); clearInterval(automations); clearInterval(summaries); clearInterval(orphans)
+    clearInterval(timer); clearInterval(wakes); clearInterval(mechanic); clearInterval(coordinators); clearInterval(decisions); clearInterval(needsHuman); clearInterval(moves); clearInterval(automations); clearInterval(summaries); clearInterval(orphans)
     await mergesSettled(MERGE_WAIT_MS)
   })
 })

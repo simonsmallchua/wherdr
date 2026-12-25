@@ -79,7 +79,8 @@ const SAFE_HOME = /^(user|username|you|me|name|runner|ubuntu|node|alice|bob|some
 const SAFE_MAIL = /^git@|@example\.(com|org|net)$|noreply|no-reply|@localhost$/i
 const LEAKS: { what: string, re: RegExp, ok?: (m: RegExpExecArray) => boolean }[] = [
   { what: 'home path', re: /(?:\/home\/|\/Users\/|[A-Z]:\\Users\\)([A-Za-z0-9._-]+)/, ok: m => SAFE_HOME.test(m[1]!) || m[1] === '$USER' },
-  { what: 'e-mail address', re: /[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/, ok: m => SAFE_MAIL.test(m[0]) },
+  // {1,64}: an address's longest name; unbounded, a long line without one takes minutes.
+  { what: 'e-mail address', re: /[\w.+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/, ok: m => SAFE_MAIL.test(m[0]) },
   { what: 'token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{40,}|glpat-[\w-]{20,}|sk-(?:ant-)?[\w-]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[\w-]{10,})\b/ },
   { what: 'private key', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
 ]
@@ -90,9 +91,15 @@ export function scanDiff(diff: string): Leak[] {
   const out: Leak[] = []
   let file = ''
   for (const line of diff.split('\n')) {
-    if (line.startsWith('+++ ')) { file = line.slice(4).replace(/^b\//, ''); continue }
+    // A file's header, or an added line that starts with "++ ": its secrets count all the same.
+    const header = line.startsWith('+++ ')
+    if (header) file = line.slice(4).replace(/^b\//, '')
     if (!line.startsWith('+')) continue
+    // A binary file's bytes, or a file's name (icon@2x.png), make up addresses by chance.
+    // eslint-disable-next-line no-control-regex
+    const chance = header || /[\u0000\uFFFD]/.test(line)
     for (const l of LEAKS) {
+      if (chance && l.what === 'e-mail address') continue
       const re = new RegExp(l.re.source, 'g')
       for (let m = re.exec(line); m; m = re.exec(line)) {
         if (l.ok?.(m)) continue

@@ -5,6 +5,7 @@ import { byBoardOrder } from './boardOrder'
 import type { Run, Task } from './run'
 import type { PlannedStep } from './steps'
 import { chainState } from './advance'
+import { needsHumanOpen } from './needsHuman'
 import { resumeWait } from './recovery'
 import { escalated, recovering } from './incident'
 import { due, parseSchedule } from './schedule'
@@ -373,10 +374,10 @@ const movesInStep = (t: Pick<Task, 'step' | 'moves'>) => t.moves?.step === stepK
 export const countMove = (t: Pick<Task, 'step' | 'moves'>) => ({ step: stepKey(t), n: movesInStep(t) + 1 })
 // `task move` in a wake: why not, beside what refuses the user's too (moveRefusal). asks: its
 // agent waits for an answer or a permission.
-export function wakeMoveRefusal(task: Pick<Task, 'id' | 'state' | 'step' | 'stopped' | 'moves'>, ap: Autopilot | undefined, asks = false): string | undefined {
+export function wakeMoveRefusal(task: Pick<Task, 'id' | 'state' | 'step' | 'stopped' | 'moves' | 'needsHuman'>, ap: Autopilot | undefined, asks = false): string | undefined {
   if (!ap?.on) return 'In a wake, a task is moved only with the autopilot on'
   if (task.stopped) return `${task.id} is stopped: in a wake, only a task at work is moved`
-  if (asks || task.state === 'waiting' || task.step?.yourTurn) return `${task.id} waits for the user: moving it would hide that from them`
+  if (asks || needsHumanOpen(task) || task.state === 'waiting' || task.step?.yourTurn) return `${task.id} waits for the user: moving it would hide that from them`
   if (movesInStep(task) >= MOVES_PER_STEP) return `Already moved ${MOVES_PER_STEP} times in this step: it stays where it is, tell the user if it must move`
 }
 

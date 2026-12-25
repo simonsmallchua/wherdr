@@ -55,22 +55,19 @@ const boardRecords = (store: PmStore, pick?: (projects: Project[]) => Set<string
 export const prSeen = new Map<string, string>()
 const withPr = (c: Card): Card => (prSeen.has(c.id) ? { ...c, prNow: prSeen.get(c.id)! } : c)
 
-const machinesOf = (p: Project, known: MachineInfo[]): BoardMachine[] | undefined => {
-  const keys = allowedMachines(p)
-  if (keys.length < 2) return undefined
-  return keys.map((key) => {
-    const m = known.find(x => x.key === key), unready = key === p.machine ? undefined : lastReadiness(p.key, key)
-    return { key, label: m?.label ?? key, online: !!m && (m.local || m.status === 'online'), ...(unready !== undefined ? { unready } : {}) }
-  })
-}
+const machinesOf = (p: Project, known: MachineInfo[]): BoardMachine[] => allowedMachines(p).map((key) => {
+  const m = known.find(x => x.key === key), unready = key === p.machine ? undefined : lastReadiness(p.key, key)
+  return { key, label: m?.label ?? key, online: !!m && (m.local || m.status === 'online'), ...(unready !== undefined ? { unready } : {}) }
+})
 
 // Where the user may move a started task, or why not now (shared/pm/move.ts).
 function moveOf(task: Task, plan: PlannedStep[], p: Project | undefined, runs: Run[], known: MachineInfo[]): CardMove | undefined {
   if (!p || task.kind === 'feature' || !task.step?.started || task.step.done) return
   const worker = runs.filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
   if (!worker) return
-  const to = machinesOf(p, known)?.filter(m => m.key !== worker.machine && !isPaused(p, m.key))
-  if (!to?.length) return
+  // Its own machine may be allowed no more: the one left is still offered.
+  const to = machinesOf(p, known).filter(m => m.key !== worker.machine && !isPaused(p, m.key))
+  if (!to.length) return
   const refused = moveRefusal(task, plan[task.step.at], worker, !!worker.terminal && worker.state !== 'ended')
   const from = known.find(m => m.key === worker.machine)?.label ?? (worker.machine || localMachineLabel())
   return { from, to, ...(canTakeUp(worker) ? {} : { fresh: true as const }), ...(refused ? { refused } : {}), ...(task.move?.failed ? { failed: `${task.move.toLabel}: ${task.move.failed}` } : {}) }
@@ -114,7 +111,7 @@ const archivedPer = (all: Task[]) => {
 
 // A project as the board describes it: its columns, task types and machines.
 function boardProject(p: Project, t: Template | null | undefined, known: MachineInfo[]): BoardProject {
-  const machines = machinesOf(p, known)
+  const machines = allowedMachines(p).length > 1 ? machinesOf(p, known) : undefined
   const plans = t ? Object.keys(t.taskTypes).map(type => ({ id: type, steps: planSteps(t, { type }, p.base) })) : []
   return { key: p.key, ...(p.kind ? { kind: p.kind } : {}), ...(p.workspace ? { workspace: p.workspace } : {}), ...(p.base ? { base: p.base } : {}), ...(p.label ? { label: p.label } : {}), ...(p.aliases ? { aliases: p.aliases } : {}), ...(p.color ? { color: p.color } : {}), name: p.name, columns: boardColumns(plans.map(x => x.steps)), types: isWorkspace(p) ? [{ id: FEATURE, plan: '' }] : plans.map(x => ({ id: x.id, plan: x.steps.map(s => s.id).join(' → '), weight: weightText(weightOf(t, { type: x.id })) })), ...(machines ? { machines } : {}) }
 }
