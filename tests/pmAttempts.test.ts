@@ -31,6 +31,21 @@ describe('which worker is the task\'s', () => {
     expect(taskWorker([run('older', 1, { state: 'ended' }), refused], task({ run: 'older' }))).toBe(refused)
   })
 
+  it('the one that goes on, once the record moves to the reviewer: not the newer one ended beside it', () => {
+    const reviewer = run('rev', 3, { role: 'reviewer' }), stopped = run('newer', 2, { state: 'ended', endedBy: 'stopped', spare: true })
+    const runs = [stopped, older, reviewer], t = task({ run: 'rev' })
+    expect(taskWorker(runs, t)).toBe(older)
+    expect(cardOf(t, plan, runs)).toMatchObject({ agents: { worker: 't-older' }, branch: 'task/older' })
+    expect(tellTarget(runs, t, 'worker').run?.id).toBe('older')
+    // Both ended since: still that one is taken up again.
+    const ended = run('older', 1, { state: 'ended', endedBy: 'released' })
+    expect(taskWorker([stopped, ended], t)).toBe(ended)
+    expect(taskWorker([stopped], t)).toBe(stopped)
+    // A restart refused after that: the newest, as without a second worker.
+    const refused = run('refused', 4, { state: 'ended', gone: true, terminal: undefined })
+    expect(taskWorker([stopped, ended, refused], t)).toBe(refused)
+  })
+
   it('never another task\'s run, nor another role\'s; without a role, any of its own', () => {
     const reviewer = run('rev', 3, { role: 'reviewer' }), other = run('other', 9, { task: 'WEB-2' })
     expect(taskWorker([other, reviewer], task({ run: 'other' }))).toBeUndefined()

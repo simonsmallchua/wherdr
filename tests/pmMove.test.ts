@@ -422,6 +422,17 @@ it.each([
   expect(live()).toEqual(['t2'])
 })
 
+it('a second worker beside it as it moves: when that fails, still the one that moved goes on', async () => {
+  const own = (await store.runs())[0]!
+  await store.saveRun({ ...own, id: 'second', startedAt: own.startedAt + 1, session: undefined, terminal: 't9' })
+  terms.t9 = { state: 'running', line: '', labels: { ...terms.t1!.labels, 'wherdr.run': 'second' } }
+  startFails = true
+  await move()
+  expect((await store.runs()).find(r => r.id === 'second')).toMatchObject({ state: 'ended', spare: true })
+  expect(terms[live()[0]!]!.line).toContain(`'--resume' '${own.session}'`)
+  expect(live()).toHaveLength(1)
+})
+
 it('a stopped task starts there; when that fails it stays stopped here', async () => {
   await stopTask(deps(), ID, { who: 'user' }, 'later', 'user')
   startFails = true

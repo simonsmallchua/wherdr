@@ -254,7 +254,7 @@ async function endDuplicates(deps: PmLaunchDeps, terminals: LabelledTerminal[]) 
       await killTerminal(deps, x.address).catch(() => {})
       x.state = 'finished'
       const r = runs.find(y => y.id === x.labels?.[LABEL.run])
-      if (r && r.state !== 'ended') await store.saveRun({ ...r, state: 'ended', endedBy: 'stopped' })
+      if (r && r.state !== 'ended') await store.saveRun({ ...r, state: 'ended', endedBy: 'stopped', spare: true })
       const task = await store.task(d.task)
       if (task) await store.logTask(task, 'engine', `ended a second ${d.role} (run ${x.labels?.[LABEL.run] ?? '?'}): one ${d.role} per task, run ${d.keep.labels?.[LABEL.run] ?? '?'} goes on`)
     }

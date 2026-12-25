@@ -295,7 +295,7 @@ async function endSource(deps: PmLaunchDeps, task: Task, m: Move, wake: boolean)
       const talk = await conversationOf(deps, r, r.program)
       if ('lost' in talk) throw new Error(talk.lost)
     }
-    if (r.state !== 'ended') await store.saveRun({ ...r, state: 'ended', endedBy: 'stopped' })
+    if (r.state !== 'ended') await store.saveRun({ ...r, state: 'ended', endedBy: 'stopped', ...(r.role === 'worker' && r.id !== m.run ? { spare: true as const } : {}) })
     if (before === 'ended') continue
     const { life, err } = await endRun(deps, r, r.id === m.run && wake ? t => (asksUser(t) ? 'its agent waits for the user' : undefined) : undefined)
     if (life === 'ended') continue

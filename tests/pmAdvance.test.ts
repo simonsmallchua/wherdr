@@ -524,6 +524,12 @@ printf '%s\\n' "$@"`, { mode: 0o700 })
       expect(killed).toEqual(['h/r2'])
       expect((await store.runs()).map(x => [x.id, x.state])).toEqual(expect.arrayContaining([['r1', 'running'], ['r2', 'ended']]))
       expect((await store.task(t.id))!.log?.map(l => l.text)).toContain('ended a second worker (run r2): one worker per task, run r1 goes on')
+      // The record moves on to the reviewer: r1 is still its worker, also once it ended too.
+      const { taskWorker } = await import('../shared/pm/attempts')
+      const reviewed = { ...(await store.task(t.id))!, run: 'rev' }
+      expect(taskWorker(await store.runs(), reviewed)?.id).toBe('r1')
+      await store.saveRun({ ...(await store.runs()).find(x => x.id === 'r1')!, state: 'ended', endedBy: 'released' })
+      expect(taskWorker(await store.runs(), reviewed)?.id).toBe('r1')
     } finally { await fs.rm(dir, { recursive: true, force: true }) }
   })
 

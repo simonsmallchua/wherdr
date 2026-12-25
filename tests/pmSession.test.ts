@@ -218,6 +218,30 @@ it('omp killed as it takes its session up: tried once more with the same session
   expect(await log()).toContain('omp was killed as it took its conversation up again (9): tried once more')
 })
 
+// Two live workers for a moment: the one its task records, with its session, and a newer one without.
+it.each(['paused for room', 'stopped', 'released', 'released at the review'] as const)('%s with a second worker beside it: the one that had the task is taken up again, not the newer', async (kind) => {
+  const { deps, store, lines, run } = await setup()
+  await noteSessions(deps)
+  const own = await run(), t = (await store.task('WH-1'))!
+  await store.saveRun({ ...own, id: 'second', startedAt: own.startedAt + 1, session: undefined, terminal: 'm1/t9' })
+  expect(t.run).toBe(own.id)
+  if (kind === 'paused for room') {
+    await pauseForRoom(deps, 'WH-1', 'full', 'c')
+    await resumeParked(deps)
+  }
+  else if (kind === 'stopped') {
+    await stopTask(deps, 'WH-1', { who: 'user' }, 'later', 'user')
+    await resumeTask(deps, 'WH-1', 'continue', { who: 'user' }, 'user')
+  }
+  else {
+    await endAgents(deps, t, 'released')
+    if (kind === 'released at the review') await store.saveTask({ ...(await store.task('WH-1'))!, run: 'a-reviewer' })
+    await reviveWorker(deps, 'WH-1', 'work needs it')
+  }
+  expect(lines).toHaveLength(2)
+  expect(lines[1]).toContain(RESUMED)
+})
+
 it('a released omp worker the user opens comes back with no message', async () => {
   const { deps, store, lines } = await setup()
   await endAgents(deps, (await store.task('WH-1'))!, 'released')
