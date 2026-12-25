@@ -24,7 +24,7 @@ import type { MachineInfo } from '../shared/types'
 const ID = 'CO-1'
 let root = ''
 let store: ReturnType<typeof createPmStore>
-let terms: Record<string, { state: string, on?: string, line: string, labels: Record<string, string> }>
+let terms: Record<string, { state: string, on?: string, line: string, labels: Record<string, string>, pid?: number }>
 let ready = '', hold: Promise<void> | undefined, killFails = false, startFails = false, slowKill: (() => void) | undefined
 let status: string | undefined
 // What a call does instead of answering: thrown, or run first.
@@ -37,6 +37,10 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd,
 let hostTree = ''
 const wt = (home: string) => path.join(home, path.relative(homes.host, hostTree))
 
+// Claude keeps the conversation of each of its processes in ~/.claude/sessions/<pid>.json while it runs.
+const record = (t: { pid?: number, on?: string }) => path.join(t.on ? homes.b : homes.host, `.claude/sessions/${t.pid}.json`)
+const nowIn = (t: { pid?: number, on?: string }, sessionId: string) => { fs.mkdirSync(path.dirname(record(t)), { recursive: true }); fs.writeFileSync(record(t), JSON.stringify({ pid: t.pid, sessionId })) }
+
 const call = async (method: string, p: Record<string, unknown>) => {
   meet[method]?.(p)
   const t = terms[String(p.terminal)]
@@ -44,17 +48,20 @@ const call = async (method: string, p: Record<string, unknown>) => {
     if (startFails && p.on) throw new CoreError('spawn_failed', 'no shell')
     const address = `${p.on ? 'machine-b/' : ''}t${Object.keys(terms).length + 1}`
     terms[address] = { state: exits.has(address) ? 'finished' : 'running', line: String(p.line), labels: p.labels as Record<string, string>, ...(p.on ? { on: String(p.on) } : {}) }
+    const t = terms[address]!, id = /'--(?:session-id|resume)' '([0-9a-f-]{36})'/.exec(t.line)?.[1]
+    t.pid = 90_000_000 + Object.keys(terms).length
+    if (id && t.state === 'running') nowIn(t, id)
     return { address }
   }
-  if (method === 'terminal.get') { if (!t) throw new CoreError('not_found', 'gone'); return { state: t.state, status, labels: t.labels, exit_code: 1 } }
-  if (method === 'terminal.kill') { slowKill?.(); await hold; if (killFails) throw new Error('refused'); t!.state = 'finished'; return {} }
+  if (method === 'terminal.get') { if (!t) throw new CoreError('not_found', 'gone'); return { state: t.state, status, labels: t.labels, exit_code: 1, pid: t.pid } }
+  if (method === 'terminal.kill') { slowKill?.(); await hold; if (killFails) throw new Error('refused'); t!.state = 'finished'; fs.rmSync(record(t!), { force: true }); return {} }
   if (method === 'terminal.list') return { terminals: Object.entries(terms).map(([address, t]) => ({ address, ...t })) }
   if (method !== 'machine.exec') return {}
   const [cmd, ...args] = p.argv as string[], script = args[1]!
   const answer = (out: string) => ({ code: 0, stdout: Buffer.from(out).toString('base64') })
   if (script.includes('wherdr-ready-check')) return answer(ready.replace('ORIGIN', path.join(root, 'origin.git')))
   if (script.includes('command -v "$')) return answer('claude\nomp\ncodex')
-  if (script.includes('MemAvailable') || (script.includes('ps -') && !script.includes('worktree'))) return answer('')
+  if (script.includes('MemAvailable') || (script.includes('ps -') && !/worktree|claude\/sessions/.test(script))) return answer('')
   const r = spawnSync(cmd!, args, { env: { ...env, HOME: p.on ? homes.b : homes.host }, maxBuffer: 8e6, input: Buffer.from(String(p.input ?? ''), 'base64') })
   return { code: r.status, stdout: r.stdout.toString('base64'), stderr: r.stderr.toString('base64') }
 }
@@ -539,7 +546,7 @@ it('Claude after /clear: the conversation it is in goes across, not the one it w
   const r = (await store.runs())[0]!, now = '11111111-2222-3333-4444-555555555555'
   await talks()
   write(conversationFile('claude', homes.host, hostTree, now), `${JSON.stringify({ cwd: hostTree })}\n`)
-  write(path.join(hostTree, '.wherdr-tmp', `session-${r.id}`), now)
+  nowIn(terms.t1!, now) // what a real /clear does
   await move()
   expect(terms['machine-b/t2']!.line).toContain(`--resume' '${now}'`)
   expect((await store.runs()).find(x => x.id === r.id)!.session).toBe(now)
@@ -589,4 +596,19 @@ it('every ignored path is in the log, the message showing the first ones', async
   const said = await log()
   expect(said).toContain('and 182 more')
   for (let i = 0; i < 201; i++) expect(said).toMatch(new RegExp(`\\bf${i}\\.ign\\b`))
+})
+
+it('Claude after /clear then stopped: that conversation; one it does not say: never the older one', async () => {
+  const now = '11111111-2222-3333-4444-555555555555'
+  await talks()
+  write(conversationFile('claude', homes.host, hostTree, now), `${JSON.stringify({ cwd: hostTree })}\n`)
+  nowIn(terms.t1!, now)
+  await stopTask(deps(), ID, { who: 'user' }, 'later', 'user')
+  await move()
+  expect(terms['machine-b/t2']!.line).toContain(`--resume' '${now}'`)
+  fs.rmSync(record(terms['machine-b/t2']!))
+  await expect(moveTask(deps(), ID, '', { by: 'user', talk: true })).rejects.toMatchObject({ code: 'conversation_stays', message: expect.stringContaining('not known for certain') })
+  await move('')
+  expect(await log()).toContain('which conversation it was in is not known for certain')
+  expect(terms.t3!.line).not.toContain('--resume')
 })

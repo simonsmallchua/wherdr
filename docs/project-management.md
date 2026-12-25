@@ -1526,8 +1526,9 @@ project without a remote (`origin`) cannot move tasks.
    and done stays as it was.
 4. The agent goes on there in that conversation, told of the move and of its new
    folder; when it cannot take it up there, the move fails. Another program, a
-   conversation that is gone, or an agent you changed since: a new agent starts
-   with a handover note, and the log says why. A conversation larger than 400 MB
+   conversation that is gone or not known for certain (Claude itself says which
+   one it is in, `/clear` and `/resume` included), or an agent you changed since:
+   a new agent starts with a handover note, and the log says why. A conversation larger than 400 MB
    is not moved: the move is refused. A task that was stopped starts there too.
 5. The task is now on that machine: later restarts go there, and its log says
    who asked. The old worktree and the old copy of the conversation stay, the

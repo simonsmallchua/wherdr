@@ -15,7 +15,7 @@
 // as the agent, and goes when it exits on its own (an exit is final).
 // time: within a minute of the core's clock. argv: standard base64 of each word.
 import { lostToRestart, type CoreTerminal } from '../coreInventory'
-import { LABEL, TMP_DIR, type LabelledTerminal, type Run } from './run'
+import { LABEL, type LabelledTerminal, type Run } from './run'
 
 // The resume line, kept in the terminal's environment (herdr-core starts a lost
 // terminal again with the environment it was started with), the conversation
@@ -24,7 +24,6 @@ import { LABEL, TMP_DIR, type LabelledTerminal, type Run } from './run'
 export const RESUME_VAR = 'WHERDR_RESUME'
 // Claude's current conversation id, written down by its SessionStart hook (CLAUDE_HOOK).
 export const SESSION_VAR = 'WHERDR_SESSION_FILE'
-export const sessionNote = (run: Pick<Run, 'id' | 'worktree'>) => `${run.worktree}/${TMP_DIR}/session-${run.id}`
 export const resumeArgv = (id: string) => ['sh', '-c', `eval "$${RESUME_VAR}"`, 'sh', id]
 // Where the id goes in a resume line agentLine built (it quotes it): "$1".
 export const ID = 'WHERDR-ID'
@@ -56,6 +55,12 @@ const FIND: Record<Resumable, string> = {
   claude: `cat "$${SESSION_VAR}" 2>/dev/null`,
   codex: `${TREE}; { if [ -d /proc/$a/fd ]; then for q in $p; do ls -l /proc/$q/fd 2>/dev/null; done; else lsof -p "$(echo $p | tr ' ' ,)" -Fn 2>/dev/null; fi; } | sed -n 's/.*rollout-.*\\(${UUID}\\)\\.jsonl$/\\1/p' | tail -n 1`,
 }
+
+// What Claude keeps of the conversation it is in, while it runs (its /clear and /resume change
+// it at once): the record of the process $1 (its terminal's) or of the nearest one under it.
+export const CLAUDE_SESSION_SCRIPT = `a=$1; ${TREE}
+for q in $p; do f="$HOME/.claude/sessions/$q.json"; [ -f "$f" ] && { cat "$f"; exit 0; }; done
+exit 4`
 
 // The shell words that start the reporter of a `program` agent in `cwd`
 // (it looks every `every` seconds while the agent runs); undefined when its

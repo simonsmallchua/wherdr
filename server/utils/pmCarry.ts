@@ -2,7 +2,7 @@
 // says what it is made of), through machine.exec: in pieces, since a call carries 8 MB at most.
 import { homeOf, type CoreAdminDeps } from './coreCreate'
 import { EXEC_TIMEOUT_SECS, runOn, type PmLaunchDeps } from './pmLaunch'
-import { keptSession } from './pmSession'
+import { keptSession, sessionDoubt } from './pmSession'
 import { CARRIED, CONVERSATION_FILES_SCRIPT, IMAGES_SCRIPT, READ_PIECES_SCRIPT, WRITE_PIECES_SCRIPT, carried, conversationFile, imagesOf, movedLine, parseFiles, type Folders } from '../../shared/pm/carry'
 import type { Run } from '../../shared/pm/run'
 
@@ -28,6 +28,8 @@ async function must(deps: Call, on: string | undefined, script: string, args: st
 export async function conversationOf(deps: PmLaunchDeps, worker: Run, next: string): Promise<{ files: SourceFile[], session: string } | { lost: string }> {
   if (!(CARRIED as readonly string[]).includes(worker.program)) return { lost: `${worker.program} cannot take its conversation up on another machine` }
   if (next !== worker.program) return { lost: `${next} works on it from now on` }
+  const doubt = sessionDoubt(worker)
+  if (doubt) return { lost: doubt }
   const { session, lost } = await keptSession(deps, worker)
   if (!session) return { lost: lost ?? 'its session is not known' }
   const on = runOn(deps, worker)

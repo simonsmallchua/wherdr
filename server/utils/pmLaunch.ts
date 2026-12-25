@@ -11,7 +11,7 @@ import { CoreError } from './core'
 import { HerdrError } from './herdr'
 import { PATH_SETUP, coreCaps, homeOf, kindsOf, launchFailure, machineOn, type CoreAdminDeps } from './coreCreate'
 import { agyModelCheck } from './agyLaunch'
-import { CLAUDE_HOOK, ID, idArg, resumable, sessionNote, withResume } from '../../shared/pm/programResume'
+import { CLAUDE_HOOK, ID, idArg, resumable, withResume } from '../../shared/pm/programResume'
 import { resumeText } from '../../shared/pm/recovery'
 import { movingRefusal } from '../../shared/pm/move'
 import type { PmStore } from './pmStore'
@@ -577,7 +577,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
     const start = agentLine(plan, plan.model, paths.instructions, run.session ? { id: run.session, ...(taken && run.session === taken.session ? { resume: taken.text ?? true } : {}) } : undefined, undefined, dirs, extra)
     // A fresh Codex's id is found by the reporter once Codex opens its conversation.
     const kept = coreResumes
-      ? withResume({ program, setup: PATH_SETUP, start, cwd: paths.worktree, sessionFile: sessionNote(run), ...(run.session ? { id: run.session } : {}),
+      ? withResume({ program, setup: PATH_SETUP, start, cwd: paths.worktree, sessionFile: `${paths.worktree}/${TMP_DIR}/session-${run.id}`, ...(run.session ? { id: run.session } : {}),
           resume: idArg(agentLine(plan, plan.model, paths.instructions, { id: ID, resume: resumeText({ cause: 'restart' }, paths.instructions) }, undefined, dirs, extra)) })
       : undefined
     let address: string

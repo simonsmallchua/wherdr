@@ -17,7 +17,7 @@ import { carryConversation, conversationOf, readWhole } from './pmCarry'
 import { ensureReady } from './pmReady'
 import { forgetMemory, machineCapacity } from './pmMemory'
 import { Holds } from './pmHold'
-import { keptSession, lostNote, noteSession } from './pmSession'
+import { keptSession, lostNote, noteSession, sessionDoubt } from './pmSession'
 import { killTerminal } from './pmProcs'
 import { load } from './pmStop'
 import { namedAgents } from './settings'
@@ -320,7 +320,8 @@ async function back(deps: PmLaunchDeps, id: string, m: Move, why: string) {
   await store.updateTask(id, t => ({ ...home(t), state: 'working', stopped: undefined }))
   const { task, plan } = await load(deps, id)
   const say = moveFailedText({ ...m, failed }, kept)
-  const { session = undefined, lost = undefined } = source.program === 'codex' ? { session: source.session ?? await codexSession(deps, source) } : await keptSession(deps, source).catch(() => ({ session: source.session }))
+  const doubt = sessionDoubt(source)
+  const { session = undefined, lost = undefined } = doubt ? { lost: doubt } : source.program === 'codex' ? { session: source.session ?? await codexSession(deps, source) } : await keptSession(deps, source).catch(() => ({ session: source.session }))
   const handover = handoverText({ ...task, stopped: { by: 'the engine', why: say, at: Date.now() } }, plan, source.branch, session ? undefined : source)
   const started = await startTask(deps, id, { handover, revive: true, moving: true, ...(session ? { resume: { session, text: say, program: source.program, agent: source.agent, model: source.model } } : {}) })
     .catch((e: Error) => store.updateTask(id, t => ({ ...t, state: 'waiting', waiting: e.message })))

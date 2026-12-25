@@ -1,11 +1,11 @@
 // A worker's conversation, kept on its run (Run.session) to be taken up again.
-// Claude's id is pinned at launch, and written down by its hook when /clear or /resume
-// changes it (programResume.ts). omp's is its session file, read once omp has
-// written it from what omp records for its terminal (transcripts.ts, ompSession): every
-// minute, and right before its agent is ended. The folder's newest file is
-// only a guess (its reviewer works in the same folder), so it is never kept.
+// Claude's id is pinned at launch, then read from what Claude itself keeps of the
+// conversation it is in (/clear and /resume change it; programResume.ts). omp's is its
+// session file, read once omp has written it from what omp records for its terminal
+// (transcripts.ts, ompSession). Both every minute, and right before the agent is ended. The
+// folder's newest file is only a guess (its reviewer works in the same folder), so it is never kept.
 import path from 'node:path'
-import { sessionNote } from '../../shared/pm/programResume'
+import { CLAUDE_SESSION_SCRIPT } from '../../shared/pm/programResume'
 import { sameAgent, workerPlan, type Run } from '../../shared/pm/run'
 import type { CoreAdminDeps } from './coreCreate'
 import { AGENT_CHANGED, exec, runOn, type PmLaunchDeps } from './pmLaunch'
@@ -17,10 +17,15 @@ export function inSessionFolder(file: string, worktree: string) {
   return path.posix.isAbsolute(file) && file.endsWith('.jsonl') && (folder === `-${flat}--` || (folder.length > 1 && !folder.startsWith('--') && flat.endsWith(folder)))
 }
 
-// The conversation a Claude worker was last in; the one it was launched with when nothing else is written down.
-async function claudeSession(deps: Pick<CoreAdminDeps, 'call' | 'machines'>, run: Run) {
-  const said = await Promise.resolve().then(() => exec(deps, runOn(deps, run), 'cat "$1" 2>/dev/null', [sessionNote(run)])).catch(() => null)
-  return said && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(said.out) ? said.out : run.session
+// The conversation a running Claude worker says it is in; undefined: it does not say.
+async function claudeSession(deps: Pick<CoreAdminDeps, 'call' | 'machines'>, run: Run): Promise<string | undefined> {
+  try {
+    const { pid } = await deps.call<{ pid?: number }>('terminal.get', { terminal: run.terminal }, 3000)
+    if (!pid) return
+    const r = await exec(deps, runOn(deps, run), CLAUDE_SESSION_SCRIPT, [String(pid)], undefined, 10)
+    const id = r.code === 0 ? (JSON.parse(r.out) as { sessionId?: unknown }).sessionId : undefined
+    return typeof id === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? id : undefined
+  } catch { return undefined }
 }
 
 // The run with the session its worker is in now; as it was when that is not known for certain.
@@ -30,7 +35,8 @@ export async function noteSession(deps: Pick<PmLaunchDeps, 'store'> & Partial<Pi
   const { call, machines } = deps
   if (run.program === 'claude' && call && machines) {
     const session = await claudeSession({ call, machines }, run)
-    return session === run.session ? run : await deps.store.updateRun(run.id, r => ({ ...r, session })) ?? run
+    if (session === undefined ? !run.sessionSure : run.sessionSure && session === run.session) return run
+    return await deps.store.updateRun(run.id, r => (r.state === 'ended' || r.terminal !== run.terminal ? null : { ...r, session: session ?? r.session, sessionSure: session ? true : undefined })) ?? run
   }
   if (run.program !== 'omp') return run
   const pane = deps.ompSession && deps.panes?.().find(p => p.coreAddress === run.terminal)
@@ -43,16 +49,19 @@ export async function noteSession(deps: Pick<PmLaunchDeps, 'store'> & Partial<Pi
   return saved ?? run
 }
 
-// Claude's stays written down in its worktree: read when needed.
 export async function noteSessions(deps: PmLaunchDeps) {
-  await Promise.all((await deps.store.runs()).filter(r => r.program === 'omp').map(r => noteSession(deps, r)))
+  await Promise.all((await deps.store.runs()).map(r => noteSession(deps, r)))
 }
+
+// Why a Claude worker's recorded conversation may be an older one than it was last in; undefined: it is that one.
+export const sessionDoubt = (w: Run) =>
+  w.program === 'claude' && !(w.sessionSure && (w.state !== 'ended' || w.endedBy === 'stopped' || w.endedBy === 'released'))
+    ? 'which conversation it was in is not known for certain' : undefined
 
 // What a start needs to take an ended worker's conversation up again; for omp, why
 // it cannot (`lost`): another agent or model starts now (checked again at the launch, pmLaunch.ts),
 // none recorded, or its file gone from its machine.
 export async function keptSession(deps: PmLaunchDeps, worker: Run): Promise<{ session?: string, lost?: string }> {
-  if (worker.program === 'claude') return { session: await claudeSession(deps, worker) }
   if (worker.program !== 'omp') return { session: worker.session }
   const { task, t } = await deps.store.taskWorkflow(worker.task)
   const next = task && t ? workerPlan(t, task, await namedAgents()) : undefined
