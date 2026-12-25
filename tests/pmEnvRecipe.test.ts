@@ -141,6 +141,86 @@ describe('environment recipes', () => {
     expect((await errorsOf('Upper'))[0]).toContain('a recipe\'s name')
   })
 
+  it('runs no hook of the working files when the base moved', async () => {
+    const ran = path.join(dir, 'ran')
+    git(repo, 'switch', '-qc', 'task/X-1')
+    fs.mkdirSync(path.join(repo, 'hooks'))
+    fs.writeFileSync(path.join(repo, 'hooks/reference-transaction'), `#!/bin/sh\necho x >>"${ran}"\n`, { mode: 0o755 })
+    push('task/X-1')
+    git(clone, 'fetch', '-q'); git(clone, 'switch', '-q', 'task/X-1')
+    git(clone, 'config', 'core.hooksPath', 'hooks')
+    git(clone, 'update-ref', 'refs/heads/probe', 'HEAD')
+    expect(fs.existsSync(ran)).toBe(true) // the hook works here
+    fs.rmSync(ran)
+    git(repo, 'switch', '-q', 'main'); recipe('docker'); push()
+    expect(await read()).toMatchObject({ commit: git(repo, 'rev-parse', 'main'), recipes: [{ name: 'docker' }] })
+    expect(fs.existsSync(ran)).toBe(false)
+  })
+
+  it('reads origin\'s objects, not their local replacements', async () => {
+    recipe('docker', '{"version":1,"description":"base"}'); push()
+    git(repo, 'switch', '-qc', 'task/X-1')
+    put('docker', 'recipe.json', '{"version":1,"description":"task"}'); recipe('other'); push('task/X-1')
+    git(clone, 'fetch', '-q')
+    const seen = async () => (await read()).recipes.map(r => [r.name, r.description])
+    git(clone, 'replace', 'origin/main', 'origin/task/X-1')
+    expect(await seen()).toEqual([['docker', 'base']])
+    git(clone, 'replace', '-d', git(clone, 'rev-parse', 'origin/main'))
+    const file = `${ENV_DIR}/docker/recipe.json`
+    git(clone, 'replace', `origin/main:${file}`, `origin/task/X-1:${file}`)
+    expect(await seen()).toEqual([['docker', 'base']])
+  })
+
+  it('runs no program the clone\'s config names, a tracked file it includes too', async () => {
+    recipe('docker'); push(); git(clone, 'pull', '-q')
+    const ran = path.join(dir, 'ran'), spy = path.join(dir, 'spy')
+    fs.writeFileSync(spy, `#!/bin/sh\necho "$0 $*" >>"${ran}"\nexit 1\n`, { mode: 0o755 })
+    fs.writeFileSync(path.join(clone, 'team.gitconfig'), `[core]\n\tfsmonitor = ${spy}\n\tsshCommand = ${spy}\n[credential]\n\thelper = ${spy}\n[remote "origin"]\n\tuploadpack = ${spy}\n[protocol "ext"]\n\tallow = always\n`)
+    git(clone, 'config', 'include.path', '../team.gitconfig')
+    expect((await read()).recipes).toMatchObject([{ name: 'docker', errors: [] }])
+    for (const url of ['ssh://user@host.invalid/x.git', `ext::${spy} x`]) {
+      git(clone, 'config', 'remote.origin.url', url)
+      await expect(read()).rejects.toThrow('Could not fetch the base branch from origin')
+    }
+    expect(fs.existsSync(ran) && fs.readFileSync(ran, 'utf8')).toBe(false)
+  })
+
+  it('refuses an origin address that starts with a dash, never read as an option', async () => {
+    const ran = path.join(dir, 'ran'), spy = path.join(dir, 'spy')
+    fs.writeFileSync(spy, `#!/bin/sh\necho x >>"${ran}"\nexit 1\n`, { mode: 0o755 })
+    for (const url of [`--upload-pack=${spy}`, '--unset', '-h', `ssh://-oProxyCommand=${spy}/x`]) {
+      git(clone, 'config', '--replace-all', '--', 'remote.origin.url', url)
+      expect(git(clone, 'config', '--get', 'remote.origin.url')).toBe(url)
+      await expect(read()).rejects.toThrow(url.startsWith('-') ? 'starts with a dash' : 'Could not fetch the base branch from origin')
+      await expect(read({ base: 'main' })).rejects.toThrow()
+    }
+    expect(fs.existsSync(ran)).toBe(false)
+  })
+
+  it('leaves the clone as it is, and does not trust its objects', async () => {
+    recipe('docker'); push(); git(clone, 'pull', '-q')
+    const state = () => [git(clone, 'for-each-ref'), git(clone, 'count-objects', '-v'), fs.existsSync(path.join(clone, '.git/FETCH_HEAD')) && fs.readFileSync(path.join(clone, '.git/FETCH_HEAD'), 'utf8')]
+    const was = state()
+    put('docker', 'recipe.json', '{"version":1,"description":"new"}'); push()
+    expect((await read()).recipes[0]!.description).toBe('new')
+    expect(state()).toEqual(was)
+    fs.rmSync(path.join(clone, '.git/objects'), { recursive: true }); fs.mkdirSync(path.join(clone, '.git/objects'))
+    expect((await read()).recipes).toMatchObject([{ description: 'new', errors: [] }])
+  })
+
+  it('takes only the recipes\' files from an origin that allows it; one it cannot give is an error, never no recipe or bad JSON', async () => {
+    const origin = path.join(dir, 'origin.git')
+    git(origin, 'config', 'uploadpack.allowFilter', 'true'); git(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true')
+    recipe('docker'); push()
+    const lose = (what: string) => { const sha = git(origin, 'rev-parse', `main:${what}`); fs.rmSync(path.join(origin, 'objects', sha.slice(0, 2), sha.slice(2))) }
+    lose('README.md') // never asked for
+    expect((await read()).recipes).toMatchObject([{ name: 'docker', errors: [] }])
+    lose(`${ENV_DIR}/docker/recipe.json`)
+    await expect(read()).rejects.toThrow('Could not read the recipes')
+    lose(`${ENV_DIR}/docker`)
+    await expect(read()).rejects.toThrow('Could not fetch')
+  })
+
   it('a base not on origin, an unreachable origin, no origin and no git are errors, never an old copy', async () => {
     recipe('docker'); push()
     await read()

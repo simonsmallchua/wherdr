@@ -20,6 +20,11 @@ wherdr reads the project's base branch as it is on origin, fetched at each read.
 working files, its local branches and the tasks' branches are never read, so an agent's change
 counts only once it is merged.
 
+Only origin's address comes from the project's clone (`remote.origin.url`: `https`, `ssh`, `git` or
+a folder). The read uses a temporary repository of its own, so the clone's git config, hooks and
+objects play no part. Your own git config on that machine (`~/.gitconfig`: ssh command, credential
+helpers) still applies, to log in to origin: a login set only in the clone's config is not used.
+
 A file is 64 KB at most, and a recipe has 50 files at most. A link must point directly to a file
 of the same folder.
 

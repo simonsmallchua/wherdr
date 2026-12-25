@@ -24,7 +24,7 @@ const NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
 const PATH_RE = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/
 const VAR_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const LINK = '120000', FILE = '100644', PROGRAM = '100755'
-export const isLink = (e: EnvEntry) => e.mode === LINK
+const isLink = (e: EnvEntry) => e.mode === LINK
 const isFile = (e?: EnvEntry) => e?.mode === FILE || e?.mode === PROGRAM
 
 // The recipes of a listing under ENV_DIR, by name. A path git quotes ("…", odd
