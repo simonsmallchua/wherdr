@@ -30,6 +30,7 @@ export interface CoreAdminDeps {
   remember: (dir: string, m: MachineInfo) => Promise<unknown>
   chat?: (pane: Pane, since?: number) => Promise<ChatItem[] | null> // the end of an agent's conversation, on any machine (pmRead.ts), read back to `since` when given; null: not known
   openJobs?: (pane: Pane, since: number) => Promise<number | null> // its background jobs started since then and still open; null: not known (pmCoordinatorRest.ts)
+  conversation?: (pane: Pane) => Promise<{ file: string, guessed?: boolean } | null> // its conversation's file, on any machine; guessed: only its folder's newest (pmSession.ts)
   launchWatchMs?: number // how long a new agent is watched for an immediate failure (default 2 s)
   queueWatchMs?: number // how long a first message waits for a dialog to be answered (default 10 min)
   onQueued?: (watch: Promise<unknown>) => void // test hook: the background wait of a queued first message

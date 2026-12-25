@@ -36,6 +36,7 @@ import { forgetMemory } from './pmMemory'
 import { samplePeaks } from './pmPeaks'
 import { releaseIdle, reviveWorker, startQueuedRevive } from './pmRelease'
 import { resumeParked } from './pmPark'
+import { noteSessions } from './pmSession'
 import { watchAgents } from './pmWatchdog'
 import { startFileWaits, syncFiles } from './pmFiles'
 import { agentBack, agentWaits, fixWatch, handToAgent, handedWatch, MACHINE_OFFLINE, MACHINE_PAUSED, retriesAction, roomWakeDue, type WorkerNow } from '../../shared/pm/release'
@@ -510,6 +511,7 @@ export async function mechanicTick(deps: PmLaunchDeps, now = Date.now(), doing: 
   const stage = <T>(what: string, fn: () => Promise<T>) => { doing(what); return fn().catch(() => null) }
   await stage('clearFeatures', () => clearFeatures(deps))
   await stage('syncWaits', () => syncWaits(deps))
+  await stage('noteSessions', () => noteSessions(deps, now))
   await stage('advanceTick', () => advanceTick(deps, now))
   // Before the chain: a resumed task's followers then see it working.
   const resumes = await stage('resumeInterrupted', () => resumeInterrupted(deps, now))

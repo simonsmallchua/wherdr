@@ -2,8 +2,8 @@
 // waits for the engine; every minute, once its cause is gone and its machine
 // has room (placement, the account's pace), the engine resumes it through
 // startTask (one agent per task), the tasks before it first, one per machine
-// and tick. Claude takes its conversation up again (--resume); else a new
-// agent reads its instructions with a handover note.
+// and tick. Claude and omp take their conversation up again (--resume); else a
+// new agent reads its instructions with a handover note.
 import { randomUUID } from 'node:crypto'
 import { MAIN } from '../../shared/pm/coordinator'
 import { enqueue } from '../../shared/pm/wakes'
@@ -20,6 +20,7 @@ import { hearsWakes } from './pmCoordinatorRest'
 import { limitOf, readAccounts, type IncidentDeps } from './pmIncidents'
 import { exec, startTask, type PmLaunchDeps } from './pmLaunch'
 import { killTerminal } from './pmProcs'
+import { keptSession, lostNote } from './pmSession'
 import { holdStart, paceOf, placeFor } from './pmPlace'
 import { forgetMemory } from './pmMemory'
 import { coordinatorKey } from '../../shared/pm/workspace'
@@ -179,9 +180,10 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
       continue
     }
     const { plan } = await load(deps, t.id)
-    // After a login incident, one message sets it going again: Claude's resumed conversation's first, else its handover's next step (as tell --fix).
+    // After a login incident, one message sets it going again: the resumed conversation's first, else its handover's next step (as tell --fix).
     const said = r.cause === 'login' ? loginRestartText('worker') : undefined
-    const session = worker.program === 'claude' && worker.session ? { session: worker.session, text: said ?? resumeText(r, worker.instructions) } : undefined
+    const kin = worker.program === 'claude' || worker.program === 'omp' ? await keptSession(deps, worker) : {}
+    const session = kin.session ? { session: kin.session, text: said ?? resumeText(r, worker.instructions), program: worker.program } : undefined
     const handover = handoverText({ ...fresh, stopped: { by: 'the engine', why: interruptedWhy(r), at: now } }, plan, worker.branch)
       + (said && !session ? `\nWhat to do now:\n\n${said}\n` : '')
     const res = await startTask(deps, t.id, { handover, ...(session ? { resume: session } : {}) }).catch(async (e: Error) => {
@@ -193,7 +195,7 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
     })
     if (!res) continue
     await store.logTask((await store.task(t.id))!, 'engine', res.state === 'working'
-      ? `resumed after incident ${r.incident} (${r.cause})${session ? ', the worker\'s conversation taken up again' : ''}${said ? `; told it: ${said}` : ''}`
+      ? `resumed after incident ${r.incident} (${r.cause})${session ? ', the worker\'s conversation taken up again' : ''}${lostNote(kin.lost)}${said ? `; told it: ${said}` : ''}`
       : `could not resume after incident ${r.incident}: ${res.waiting ?? ''}`)
     resumed.push(t.id)
   }

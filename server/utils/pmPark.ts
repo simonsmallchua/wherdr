@@ -1,7 +1,7 @@
 // A worker's `blocked:on <task|repo>: <need>` report carried out, and the
 // parked tasks whose wait is over taken up again in the same conversation.
 // The rules are in shared/pm/park.ts.
-import { BLOCKED_ON_CMD, parkOf, parseBlockedOn, resumeText } from '../../shared/pm/park'
+import { BLOCKED_ON_CMD, canTakeUp, parkOf, parseBlockedOn, resumeText } from '../../shared/pm/park'
 import type { Run, Task } from '../../shared/pm/run'
 import type { Project } from '../../shared/pm/project'
 import { boardOrder } from '../../shared/pm/boardOrder'
@@ -9,6 +9,7 @@ import { showIds, shownTaskId } from '../../shared/pm/projectKey'
 import { roomWaits, type RoomWait } from './pmPlace'
 import type { PmLaunchDeps } from './pmLaunch'
 import { endAgents } from './pmStop'
+import { noteSession } from './pmSession'
 import { reviveParkedWorker } from './pmRelease'
 import { wakeCoordinators } from './pmWakes'
 
@@ -55,10 +56,10 @@ export async function blockedOn(deps: PmLaunchDeps, run: Run, label: string, now
   let park = r.park
   if (park.needsHuman) park = { ...park, needsHuman: undefined, log: (await store.logTask({ ...task, needsHuman: undefined }, 'engine', `needs a person: over (${park.needsHuman.kind})`)).log }
   const saved = await store.logTask(park, 'engine', `parked: waits for ${park.parked!.on}: ${asked.need}`)
-  // Ended only when its conversation can be taken up again (a Claude worker's pinned session);
+  // Ended only when its conversation can be taken up again (canTakeUp);
   // another stays, idle, out of its machine's cap (agentsAtWork), and is told when it goes on.
-  const live = (await store.runs()).filter(x => x.task === task.id && x.state !== 'ended')
-  if (live.every(x => x.role !== 'worker' || (x.program === 'claude' && !!x.session))) await endAgents(deps, saved, 'released', ' while the task is parked')
+  const live = await Promise.all((await store.runs()).filter(x => x.task === task.id && x.state !== 'ended').map(x => noteSession(deps, x)))
+  if (live.every(x => x.role !== 'worker' || canTakeUp(x))) await endAgents(deps, saved, 'released', ' while the task is parked')
   await wake(r.key, r.wake)
 }
 

@@ -5,9 +5,11 @@ import { HerdrError } from './herdr'
 import { startTask, type PmLaunchDeps } from './pmLaunch'
 import { cleanTask } from './pmCleanup'
 import { initialState, onEvent } from '../../shared/pm/steps'
-import { archivedStep, doneTurnRepair, stepShapeRepair, handoverText, removeRefusal, resumeRefusal, stopRefusal, stoppedTask, type Resume, type Stopper } from '../../shared/pm/stop'
-import { taskPlan, type Run, type Task } from '../../shared/pm/run'
+import { archivedStep, continueText, doneTurnRepair, stepShapeRepair, handoverText, removeRefusal, resumeRefusal, stopRefusal, stoppedTask, type Resume, type Stopper } from '../../shared/pm/stop'
+import { taskPlan, workerPlan, type Run, type Task } from '../../shared/pm/run'
 import { killTerminal } from './pmProcs'
+import { keptSession, lostNote, noteSession } from './pmSession'
+import { namedAgents } from './settings'
 import { roomParked, roomPauseRefusal, roomResumeText } from '../../shared/pm/park'
 import { currentStep } from '../../shared/pm/steps'
 import { holdStart, throttleFor } from './pmPlace'
@@ -38,7 +40,7 @@ export async function pauseForRoom(deps: PmLaunchDeps, id: string, why: string, 
   const { store } = deps
   const { task, plan } = await load(deps, id)
   const holder = task.step ? currentStep(plan, task.step)?.holder : undefined
-  const live = (await store.runs()).filter(r => r.task === task.id && r.state !== 'ended').sort((a, b) => b.startedAt - a.startedAt)
+  const live = await Promise.all((await store.runs()).filter(r => r.task === task.id && r.state !== 'ended').sort((a, b) => b.startedAt - a.startedAt).map(r => noteSession(deps, r)))
   const refused = roomPauseRefusal(task, holder, live)
   if (refused) throw new HerdrError('refused', refused)
   const machine = (live.find(r => r.role === 'worker') ?? live[0])!.machine
@@ -50,10 +52,11 @@ export async function pauseForRoom(deps: PmLaunchDeps, id: string, why: string, 
 
 // Ends the task's agents through herdr-core, one log line each; the worktree,
 // the branch and the files stay. `why`: added to the line ("after 10 minutes idle").
-export async function endAgents(deps: Pick<PmLaunchDeps, 'store' | 'call'>, task: Task, endedBy: 'stopped' | 'released', why = '', extra: Partial<Run> = {}): Promise<Task> {
+export async function endAgents(deps: Pick<PmLaunchDeps, 'store' | 'call'> & Parameters<typeof noteSession>[0], task: Task, endedBy: 'stopped' | 'released', why = '', extra: Partial<Run> = {}): Promise<Task> {
   const { store } = deps
   let saved = task
-  for (const r of (await store.runs()).filter(x => x.task === task.id && x.state !== 'ended')) {
+  for (const live of (await store.runs()).filter(x => x.task === task.id && x.state !== 'ended')) {
+    const r = await noteSession(deps, live) // an omp worker's session is only readable while it runs
     const err = r.terminal ? await killTerminal(deps, r.terminal).then(() => '', (e: Error) => e.message) : ''
     await store.saveRun({ ...r, state: 'ended', endedBy, ...(endedBy === 'released' ? { endedAt: Date.now() } : {}), ...extra })
     saved = await store.logTask(saved, 'engine', err ? `could not end the ${r.role} (${err}): close its terminal by hand` : `ended the ${r.role} (${r.program} ${r.model})${why}; its worktree stays`)
@@ -84,7 +87,7 @@ export async function removeTask(deps: Pick<PmLaunchDeps, 'store'>, id: unknown,
 
 export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, by: Stopper, logBy: string, placed = false): Promise<Task> {
   const { store } = deps
-  const { task, plan, project } = await load(deps, id)
+  const { task, plan, workflow, project } = await load(deps, id)
   const s = task.step!
   const refused = resumeRefusal(task, how, by, plan[s?.at ?? -1])
   if (refused) throw new HerdrError('refused', refused)
@@ -116,15 +119,21 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
   // Continue: a new agent for the step, in the same worktree; a worker reads a handover note first.
   const worker = (await store.runs()).filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
   const paused = room && !task.stopped ? { ...task, stopped: { by: 'the coordinator', why: `it paused the task to free room on ${room.room}: ${room.need}`, at: room.at } } : undefined
-  const handover = plan[s.at]?.holder === 'worker' && worker ? handoverText(paused ?? task, plan, worker.branch, worker) : undefined
+  const atWorker = plan[s.at]?.holder === 'worker' && !!worker
+  // A stopped omp worker goes on in its conversation, unless the task's agent or model changed meanwhile (agentChangeRefusal).
+  const next = atWorker && !paused && worker.program === 'omp' && workflow ? workerPlan(workflow, task, await namedAgents()) : undefined
+  const same = !!next && 'program' in next && next.program === worker!.program && next.agent === worker!.agent && next.model === worker!.model
+  const kept = worker && (paused || same) ? await keptSession(deps, worker) : {}
+  const handover = atWorker ? handoverText(paused ?? task, plan, worker.branch, same && kept.session ? undefined : worker) : undefined
+  const resume = kept.session ? { resume: { session: kept.session, text: paused ? roomResumeText(room!) : continueText(task, worker!.instructions), program: worker!.program } } : {}
   // Paused, not stopped: still working, its worker started again (the same conversation when it can).
   if (paused) await store.saveTask(going)
-  let started = await startTask(deps, task.id, { handover, by: logBy, ...(paused ? { revive: true as const, ...(worker?.session ? { resume: { session: worker.session, text: roomResumeText(room!), program: worker.program } } : {}) } : {}) })
+  let started = await startTask(deps, task.id, { handover, by: logBy, ...(paused ? { revive: true as const } : {}), ...resume })
   if (paused) {
     if (started.state !== 'working') started = await store.saveTask({ ...started, parked: room })
     else clearRoomWait(task.id, room!.on)
   }
   // It could not start: now a failure of its own, no longer the stop.
   if (started.stopped) started = await store.saveTask({ ...started, stopped: undefined })
-  return store.logTask(started, logBy, started.state === 'working' ? `${plan[s.at]?.id ?? 'step'}: continued` : `could not continue: ${started.waiting ?? ''}`)
+  return store.logTask(started, logBy, started.state === 'working' ? `${plan[s.at]?.id ?? 'step'}: continued${lostNote(kept.lost)}` : `could not continue: ${started.waiting ?? ''}`)
 }

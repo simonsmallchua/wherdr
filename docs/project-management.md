@@ -667,9 +667,15 @@ answered says *Replaced*.
 Workers, reviewers and reviewer fallbacks can use `claude`, `codex`, `omp`
 or `agy` (Antigravity). The engine starts the program with a pinned model and a first message
 (`exec omp --model <model> '<message>'`; an omp model may be a fuzzy name or
-`provider/model`). An omp task's conversation is not taken up again after a
-restart (it starts a new agent with a handover note, as
-[below](#the-engine-resumes-the-work)), and it cannot be paused for room. omp has
+`provider/model`). wherdr records an omp worker's session file once omp has
+written it (with its first reply), and takes the same conversation up again
+(`omp --resume=<file>`, with the same model and named agent) wherever it does a
+Claude worker's: after a pause for room, a park, a release or
+[an incident](#the-engine-resumes-the-work). It also does when you or the
+coordinator continue a stopped omp task, unless its agent or model was changed.
+The file is the one omp names for its own terminal, never a guess between two
+sessions of the folder. With none recorded, or the file gone, a new agent starts
+with a handover note and the task's Log says why. omp has
 no quota reading, so its account is never *out* and the [pace](quotas.md#pace)
 never holds it: only the autopilot's task-count limits apply, and a reviewer
 fallback is never started because of an omp reviewer's quota. An omp agent on a
@@ -2003,7 +2009,7 @@ repository says so: `hc label "$HC_TERMINAL_ID" "wherdr.report=blocked:on WHR-12
   `wherdr pm task edit <task> --after <new task>` (allowed on a parked task).
 
 Once every task it waits for is done, the worker's conversation is taken up
-again (the same Claude session, not a fresh start), told what changed: each
+again (the same Claude or omp session, not a fresh start), told what changed: each
 task's title, PR and report. A task that would close a cycle (WHR-12 already
 waits for this one, directly or not) is refused: this task is not parked, its
 worker is told, and the coordinator gets one wake with a decision: pull the
@@ -2023,8 +2029,9 @@ in a wake, one you stopped yourself.
 A coordinator that only needs to free a crowded machine pauses a started task
 instead of stopping it: `wherdr pm task stop <task> --for-room --reason "machine over its cap"`,
 in your turn or in a wake, for a task at its worker's step that does not wait
-for you, and whose worker's conversation can be taken up again (a Claude worker;
-another is refused: stop it instead). The task is **parked** the same way:
+for you, and whose worker's conversation can be taken up again (a Claude worker,
+or an omp worker that has replied once; another is refused: stop it instead).
+The task is **parked** the same way:
 
 - its agents end, so its machine slot is free; it is never nudged, restarted
   or counted as stalled;
@@ -2090,8 +2097,9 @@ Once the cause is gone, the engine resumes it by itself, every minute:
   in*): each stuck agent ends and starts again, one per machine and minute,
   its card meanwhile *Waiting for login*;
 - **how**: its worker starts again in its worktree. A Claude worker takes its
-  conversation up again (`--resume`, its session id kept from its start) with
-  *You were interrupted (…): check git status and continue*; Codex, omp, or a
+  conversation up again (`--resume`, its session id kept from its start), and an
+  omp worker its recorded session, with
+  *You were interrupted (…): check git status and continue*; Codex, or a
   conversation that cannot be resumed, gets a new agent that reads its
   instructions with a handover note saying the same. A task stopped at the
   review gets its reviewer again. After a login incident, the restarted agent
@@ -2251,10 +2259,10 @@ first asks, in a small dialog, saying the agent was closed at 12:43 to free
 memory on its machine and that its conversation comes back as it was.
 *Reopen* starts the worker again in its worktree with its conversation taken
 up again and no message sent to it, so it costs no model turn until you write
-to it as before; *Cancel* leaves it closed. Claude and Codex workers get their
-conversation back (Codex's is found in its machine's Codex sessions); omp
-workers have no conversation wherdr can take up again, so a new one starts and
-reads the handover, as does a Codex worker whose conversation is not found.
+to it as before; *Cancel* leaves it closed. Claude, omp and Codex workers get
+their conversation back (omp's from its recorded session, Codex's found in its
+machine's Codex sessions); when it is not found, a new one starts and reads the
+handover.
 
 The same goes when you answer and the task moves on: a review decision (*pass*,
 say), *Send back*, *Try again* or a merge you confirm hands the next step to

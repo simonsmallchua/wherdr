@@ -51,6 +51,7 @@ import { endAgents, pauseForRoom, removeTask, resumeTask, stopTask } from './pmS
 import { checkOnGithub } from './pmGhCheck'
 import { noteBack } from './pmStall'
 import { reviveWorker, startQueuedRevive } from './pmRelease'
+import { noteSession } from './pmSession'
 import { restartReview } from './pmWatchdog'
 import { handFix } from '../../shared/pm/release'
 import { releaseIdleText } from '../../shared/pm/releaseIdle'
@@ -60,7 +61,7 @@ import { checkTaskContext } from '../../shared/pm/context'
 import { READ_LINES, lastWords } from './pmRead'
 import { READ_COMMANDS, reachRefusal } from '../../shared/pm/reach'
 import { agentChangeRefusal, resumeRefusal } from '../../shared/pm/stop'
-import { deferRefusal } from '../../shared/pm/park'
+import { canTakeUp, deferRefusal } from '../../shared/pm/park'
 import { pacedStart, paceGauge, paceLine } from '../../shared/pm/pace'
 import { readQuotas } from './quotas'
 import { quotaByKey, reviewAccount, reviewQueueLines, runningReviews } from '../../shared/pm/reviewQueue'
@@ -639,8 +640,8 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
         const saved = await store.updateTask(task.id, async (x, all) => ({ ...noCycle(afterRefusal(x.project, ids, await all(), projects, x.id), x), after: ids.join(',') || undefined, ...(x.state === 'waiting' && x.waiting?.includes(CHAIN_WAIT) ? { state: 'todo' as const, waiting: undefined } : {}), ...(park ? { state: 'working' as const, waiting: undefined, waitKind: undefined, stopped: undefined, parked: { on: ids[0]!, need: cmd.reason, at: Date.now(), before: afterIds(x).filter(a => !ids.includes(a)) } } : {}) }), { by, text: `${park ? 'parked: ' : ''}starts after ${ids.join(', ') || 'no task'} (${cmd.reason})` })
         // A conversation that cannot be taken up again stays; the others end, to free their machine.
         if (park && saved) {
-          const live = (await store.runs()).filter(r => r.task === saved.id && r.state !== 'ended')
-          if (live.length && live.every(r => r.role !== 'worker' || (r.program === 'claude' && !!r.session))) await endAgents(deps, saved, 'released', ' while the task is parked')
+          const live = await Promise.all((await store.runs()).filter(r => r.task === saved.id && r.state !== 'ended').map(r => noteSession(deps, r)))
+          if (live.length && live.every(r => r.role !== 'worker' || canTakeUp(r))) await endAgents(deps, saved, 'released', ' while the task is parked')
         }
         if (cmd.title === undefined && cmd.description === undefined && cmd.mergeAfter === undefined && cmd.context === undefined && !cmd.prefs) return { task: saved }
       }

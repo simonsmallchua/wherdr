@@ -45,10 +45,12 @@ describe('worker plan and command line', () => {
   })
 
   it('quotes everything after the program', () => {
-    // omp: the model and the first message only; no session flag, so its conversation is never taken up again.
+    // omp: the model and the first message only; its session is known later, and taken up again by its file.
     expect(agentLine('omp', 'anthropic/claude-sonnet-5-5', "/h/it's.md")).toBe(`exec omp '--model' 'anthropic/claude-sonnet-5-5' 'Read /h/it'\\''s.md and follow it.'`)
     expect(agentLine('omp', 'sonnet', '/h/i.md', { id: 's1' }, 'Then stop.')).toBe(`exec omp '--model' 'sonnet' 'Read /h/i.md and follow it. Then stop.'`)
     expect(agentLine('codex', 'gpt-5', "/h/it's.md")).toBe(`exec codex '-c' 'check_for_update_on_startup=false' '--model' 'gpt-5' 'Read /h/it'\\''s.md and follow it.'`)
+    expect(agentLine({ program: 'omp', agent: 'omp-sub', command: 'omp-sub --thinking medium' }, 'x/y', '/h/i.md', { id: '/s/a b.jsonl', resume: 'Go on.' }, undefined, ['/ctx'])).toBe(`exec omp-sub '--thinking' 'medium' '--add-dir' '/ctx' '--model' 'x/y' '--resume=/s/a b.jsonl' 'Go on.'`)
+    expect(agentLine('omp', 'x/y', '/h/i.md', { id: '/s/a.jsonl', resume: true })).toBe(`exec omp '--model' 'x/y' '--resume=/s/a.jsonl'`)
     // A released worker reopened: its conversation taken up again with no first message (no model turn).
     expect(agentLine('claude', 'opus', '/h/i.md', { id: 's1', resume: true })).toBe(`exec claude '--model' 'opus' '--resume' 's1'`)
     expect(agentLine('codex', 'gpt-5', '/h/i.md', { id: 's1', resume: true })).toBe(`exec codex '-c' 'check_for_update_on_startup=false' '--model' 'gpt-5' 'resume' 's1'`)

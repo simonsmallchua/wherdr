@@ -1,0 +1,138 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { createPmStore } from '../server/utils/pmStore'
+import { startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
+import { resumeParked } from '../server/utils/pmPark'
+import { interruptTask, resumeInterrupted } from '../server/utils/pmRecovery'
+import { wakeReleased } from '../server/utils/pmRelease'
+import { inSessionFolder, noteSessions } from '../server/utils/pmSession'
+import { endAgents, pauseForRoom, resumeTask, stopTask } from '../server/utils/pmStop'
+import { wherdr } from '../shared/pm/examples'
+
+// An omp task on m1: its worker's session as its terminal names it (`found`),
+// the files its machine has, and the starts that exit at once.
+const SESSIONS = '/home/u/.omp/agent/sessions'
+const FILE = `${SESSIONS}/-.wherdr-pm-worktrees-WH-1/2026-01-02_a.jsonl`
+let dir = ''
+beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-session-')) })
+afterEach(() => fs.rm(dir, { recursive: true, force: true }))
+
+async function setup() {
+  const store = createPmStore(dir)
+  await store.setEnabled(true)
+  await store.saveTemplate({ ...wherdr, prefs: { ...wherdr.prefs, agent: 'omp', model: 'x/large' } })
+  await store.addProject({ key: 'WH', machine: 'm1', path: '/home/u/wh', template: 'wherdr' }, async (_m, p) => p)
+  await store.addTask({ project: 'WH', title: 'Client', type: 'simple' })
+  const env = { found: { file: FILE } as { file: string, guessed?: boolean } | null, gone: false, exits: false }
+  const lines: string[] = [], files: Record<string, string> = {}
+  const call = async (method: string, p: Record<string, unknown>) => {
+    if (method === 'machine.exec') {
+      const [, , script, , ...args] = p.argv as string[]
+      if (p.input) files[args[0]!] = Buffer.from(p.input as string, 'base64').toString()
+      const out = script!.includes('command -v') ? 'claude\nomp' : script!.includes('$HOME') ? '/home/u' : ''
+      return { code: script!.includes('exit 3') && env.gone ? 3 : 0, stdout: Buffer.from(out).toString('base64') }
+    }
+    if (method === 'terminal.run') { lines.push(String(p.line)); return { address: `m1/t${lines.length}` } }
+    if (method === 'terminal.list') return { terminals: [] }
+    if (method === 'terminal.get' && env.exits && String(p.terminal) === 'm1/t2') return { state: 'finished', exit_code: 1 }
+    if (['terminal.get', 'terminal.kill', 'terminal.label', 'terminal.send', 'terminal.read'].includes(method)) return { state: 'running', text: '' }
+    throw new Error(`unexpected ${method}`)
+  }
+  const deps = {
+    call, store, launchWatchMs: 0, machines: () => [{ key: 'm1', label: 'm1', local: false, status: 'online' }],
+    panes: () => lines.map((_, i) => ({ id: `p${i + 1}`, agent: 'omp', coreAddress: `m1/t${i + 1}` })), conversation: async () => env.found,
+  } as unknown as PmLaunchDeps
+  await startTask(deps, 'WH-1')
+  const run = async () => (await store.runs()).sort((a, b) => b.startedAt - a.startedAt)[0]!
+  const log = async () => (await store.task('WH-1'))!.log!.map(e => e.text).join('\n')
+  return { store, deps, env, lines, files, run, log }
+}
+const RESUMED = `'--model' 'x/large' '--resume=${FILE}'`
+
+it('an omp session is recorded only when it is certain: never a guess, nor another folder\'s', async () => {
+  const { deps, env, run } = await setup()
+  for (const found of [null, { file: FILE, guessed: true }, { file: `${SESSIONS}/-.wherdr-pm-worktrees-WH-12/x.jsonl` }]) {
+    env.found = found
+    await noteSessions(deps)
+    expect((await run()).session).toBeUndefined()
+  }
+  await expect(pauseForRoom(deps, 'WH-1', 'full', 'c')).rejects.toThrow('no session wherdr knows yet')
+  expect((await run()).state).toBe('running')
+  env.found = { file: FILE }
+  await noteSessions(deps)
+  expect((await run()).session).toBe(FILE)
+  expect(inSessionFolder('/home/u/.omp/agent/sessions/--srv-w-WH-1--/x.jsonl', '/srv/w/WH-1')).toBe(true)
+  expect(inSessionFolder('/home/u/.omp/agent/sessions/--srv-w-WH-2--/x.jsonl', '/srv/w/WH-1')).toBe(false)
+})
+
+it('a resumed omp worker\'s terminal is not read at once: it may still name the omp before it', async () => {
+  const { deps, env, run } = await setup()
+  await noteSessions(deps)
+  env.found = { file: FILE.replace('_a', '_b') }
+  await noteSessions(deps)
+  expect((await run()).session).toBe(FILE)
+  await noteSessions(deps, Date.now() + 60_000)
+  expect((await run()).session).toContain('_b')
+})
+
+it('paused for room, an omp worker goes on in its session with its model and why it paused', async () => {
+  const { deps, store, lines, run } = await setup()
+  await pauseForRoom(deps, 'WH-1', 'machine over its cap', 'c')
+  expect(await run()).toMatchObject({ state: 'ended', endedBy: 'released', session: FILE })
+  await resumeParked(deps)
+  expect(lines[1]).toContain(`${RESUMED} 'Your coordinator paused this task to free room on m1: machine over its cap`)
+  expect(await run()).toMatchObject({ state: 'running', session: FILE })
+  expect((await store.task('WH-1'))!.parked).toBeUndefined()
+})
+
+it.each(['taken up', 'gone', 'never recorded'] as const)('after a crash, its session %s', async (kind) => {
+  const { deps, store, env, lines, files, run, log } = await setup()
+  if (kind !== 'never recorded') await noteSessions(deps)
+  env.gone = kind === 'gone'
+  await store.saveRun({ ...await run(), state: 'ended', endedBy: 'exit' })
+  const [i] = await store.addIncidents([{ at: Date.now(), machine: 'm1', label: 'm1', cause: 'killed', evidence: [], tasks: ['WH-1'], runs: [(await run()).id] }])
+  await interruptTask(deps, (await store.task('WH-1'))!, i!)
+  expect((await resumeInterrupted(deps)).resumed).toEqual(['WH-1'])
+  if (kind === 'taken up') {
+    expect(lines[1]).toContain(`${RESUMED} 'You were interrupted`)
+    expect(await log()).toContain('the worker\'s conversation taken up again')
+    return
+  }
+  expect(lines[1]).not.toContain('--resume')
+  expect(lines[1]).toMatch(/'Read \S+instructions\.md and follow it\.'$/)
+  expect(Object.values(files).at(-1)).toContain('## Handover')
+  expect((await run()).session).toBeUndefined()
+  expect(await log()).toContain(`its conversation could not be taken up again (${kind === 'gone' ? 'its omp session file is gone' : 'its omp session was never recorded'}): a new agent reads a handover note`)
+})
+
+it('omp refusing its session at once: a new agent with the handover, said in the log', async () => {
+  const { deps, env, lines, run, log } = await setup()
+  await pauseForRoom(deps, 'WH-1', 'full', 'c')
+  env.exits = true
+  await resumeParked(deps)
+  expect(lines[1]).toContain('--resume=')
+  expect(lines[2]).not.toContain('--resume')
+  expect((await run()).session).toBeUndefined()
+  expect(await log()).toContain('omp could not take its conversation up again (exit code 1): a new agent reads a handover note')
+})
+
+it('a released omp worker the user opens comes back with no message', async () => {
+  const { deps, store, lines } = await setup()
+  await endAgents(deps, (await store.task('WH-1'))!, 'released')
+  await wakeReleased(deps, 'WH-1')
+  expect(lines[1]!.endsWith(RESUMED)).toBe(true)
+})
+
+it('a stopped omp task continued goes on in its session; with its model changed, in a new one', async () => {
+  const { deps, store, lines, files } = await setup()
+  await stopTask(deps, 'WH-1', { who: 'user' }, 'wrong way', 'user')
+  await resumeTask(deps, 'WH-1', 'continue', { who: 'user' }, 'user')
+  expect(lines[1]).toContain(`${RESUMED} 'This task was stopped by the user: wrong way`)
+  expect(Object.values(files).at(-1)).not.toContain('not yours to take up')
+  await stopTask(deps, 'WH-1', { who: 'user' }, 'another model', 'user')
+  await store.saveTask({ ...(await store.task('WH-1'))!, prefs: { model: 'x/small' } })
+  await resumeTask(deps, 'WH-1', 'continue', { who: 'user' }, 'user')
+  expect(lines[2]).toContain(`'--model' 'x/small' 'Read `)
+})

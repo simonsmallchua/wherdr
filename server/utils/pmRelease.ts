@@ -18,6 +18,7 @@ import { runOn, startTask, type PmLaunchDeps } from './pmLaunch'
 import { actionShell } from './pmActions'
 import { endAgents, load } from './pmStop'
 import { forgetMemory } from './pmMemory'
+import { keptSession, lostNote } from './pmSession'
 import { holdStart, placeFor } from './pmPlace'
 import { clearRoomWait } from './pmPark'
 import { reviveWeight, weightOf } from '../../shared/pm/weight'
@@ -112,8 +113,8 @@ type ReviveRequest = Omit<Extract<StartWait, { kind: 'revive' }>, 'kind' | 'stop
 // say it. Ordinary room: retried by the caller (undefined, onHold gets why);
 // throttle: the engine keeps the request queued until it can start it. A parked
 // restart keeps its scheduler. stopped: why its handover says it was stopped.
-// resume: a Claude worker's conversation is taken up again, with that first
-// message ('': none).
+// resume: the worker's conversation is taken up again (Claude, omp, Codex when
+// found), with that first message ('': none).
 export function reviveWorker(deps: PmLaunchDeps, id: string, why: string, message?: string, onHold?: (hold: string) => void, stopped?: string, resume?: string) {
   return revive(deps, id, { why, message, stopped, resume }, onHold)
 }
@@ -166,23 +167,23 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
   const handover = handoverText({ ...current, stopped: { by: 'the engine', why: stopped, at: Date.now() } }, plan, worker.branch) + parkNote + work
   // A resumed conversation takes only this first message, not the handover file: the work goes with it ('': only that).
   const prompt = resume === undefined ? undefined : (resume + work).trimStart()
-  const session = prompt === undefined ? undefined : worker.session ?? (worker.program === 'codex' ? await codexSession(deps, worker) : undefined)
-  const started = await startTask(deps, id, { handover, revive: true, ...(session ? { resume: { session, ...(prompt ? { text: prompt } : {}), ...(worker.program === 'codex' ? { program: 'codex' } : {}) } } : {}) })
+  const { session = undefined, lost = undefined } = prompt === undefined ? {} : worker.program === 'codex' ? { session: worker.session ?? await codexSession(deps, worker) } : await keptSession(deps, worker)
+  const started = await startTask(deps, id, { handover, revive: true, ...(session ? { resume: { session, ...(prompt ? { text: prompt } : {}), program: worker.program } } : {}) })
   if (started.state !== 'working') return store.logTask(started, 'engine', `could not start the worker again (${why}): ${started.waiting ?? ''}`)
   // The handover gives the step's text: not sent again.
   const step = started.step && { ...started.step, told: started.step.since }
   if (step?.agent && saved) step.agent = { ...step.agent, waits: undefined, revived: Date.now() }
   const unpark = parked && started.parked?.at === parked.at && started.parked.on === parked.on
-  const active = await store.logTask({ ...started, step, ...(unpark ? { parked: undefined } : {}) }, 'engine', `started the worker again in its worktree: ${why}`)
+  const active = await store.logTask({ ...started, step, ...(unpark ? { parked: undefined } : {}) }, 'engine', `started the worker again in its worktree: ${why}${lostNote(lost)}`)
   if (unpark && parked.room) clearRoomWait(id, parked.on)
   return active
 }
 
 // The user opens the conversation of a worker the engine released: started
 // again in its worktree, its conversation taken up again with no message (no
-// model turn until the user writes): Claude's pinned id, Codex's found in its
-// sessions; omp (no conversation id) and a Codex one not found: a new one reads
-// the handover. Refused with why when it cannot.
+// model turn until the user writes): Claude's pinned id, omp's recorded session,
+// Codex's found in its sessions; none known: a new one reads the handover.
+// Refused with why when it cannot.
 export async function wakeReleased(deps: PmLaunchDeps, id: string): Promise<Task> {
   const worker = (await deps.store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
   if (!wasReleased(worker)) throw new HerdrError('refused', 'Its worker was not released')
