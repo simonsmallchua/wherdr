@@ -1507,8 +1507,10 @@ project without a remote (`origin`) cannot move tasks.
 
 1. wherdr checks the target is ready (the check of **Start on…**), and that the
    task's worktree is on its branch, with no rebase or merge under way and no
-   change inside a submodule, that the branch may be pushed, and that the
-   conversation can be copied. Else the move is refused, up to about 90 seconds
+   change inside a submodule, that the branch may be pushed, that no earlier
+   start of its agent is still unconfirmed, and that the
+   conversation can be copied (looked at again right before the agent is stopped:
+   one that changed meanwhile and cannot go leaves the agent as it is). Else the move is refused, up to about 90 seconds
    later, and nothing is touched: the agent goes on. When the sheet said that the
    conversation goes across and it cannot, wherdr says why; **Move** again
    accepts a new agent.
@@ -1518,7 +1520,8 @@ project without a remote (`origin`) cannot move tasks.
    run), and the branch is pushed. A push is never forced, and never goes to a
    protected branch or the remote's default branch. For a public repository, the
    messages and changes of every commit the push would publish are first checked
-   for tokens, home paths and e-mail addresses; a finding, or more than 60 MB to
+   for tokens, home paths and e-mail addresses (what is published already is asked
+   of the remote itself, at that moment); a finding, or more than 60 MB to
    check, fails the move.
 3. The task's worktree is made on the target from the pushed branch, and the
    agent's conversation is copied there (Claude and omp workers). Only the
@@ -1538,8 +1541,14 @@ What does not travel:
 
 - the files git ignores (`.env`…): their paths are listed in the task's log;
 - credentials and settings: the agent uses the target's own logins and
-  configuration, and files named like settings, accounts or keys beside the
-  conversation stay behind;
+  configuration;
+- files an agent put itself beside its conversation: only what Claude and omp
+  write there goes across (sub-agents, long tool results, images) and omp's notes
+  (`local/*.md`);
+- any of those files named after a key, a login, an account or settings, of a
+  key file's type, or with a private key, a token or a password in it. The log
+  names every file that stayed. The conversation itself is carried as it is,
+  with whatever was said in it;
 - programs the agent left running, and Claude's file history (its `/rewind`).
 
 If a step fails, the task goes on at the source, in its own conversation (a
@@ -1549,8 +1558,9 @@ pushed, the branch keeps it. The copy of the conversation on the target is
 removed.
 
 Never two agents: nothing starts on one machine before wherdr knows that the
-agent on the other has ended. While it cannot tell (a machine went offline, an
-answer was lost), the task stays *Moving to…* or *Going back to…*, its card
+agent on the other has ended, and a move or a way back is over only once its
+agent is seen at work. While it cannot tell (a machine went offline, an
+answer was lost, herdr-core restarted there), the task stays *Moving to…* or *Going back to…*, its card
 and log say what it waits for, and wherdr looks again every 30 seconds.
 
 A coordinator makes the same move, with the same checks and refusals, with

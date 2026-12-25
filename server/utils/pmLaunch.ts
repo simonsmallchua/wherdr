@@ -379,7 +379,7 @@ const wait = (store: PmStore, task: Task, reason: string, waitKind?: Task['waitK
 // Its machine out of reach: herdr-core's inventory, or an answer of herdr-core midway.
 // A terminal.run whose answer never came: the agent may have started all the same.
 export const unconfirmed = (e: unknown) => e instanceof CoreError && ['timeout', 'disconnected', 'protocol'].includes(e.kind)
-const outOfReach = (e: unknown) => (e instanceof HerdrError && (e.code === 'unreachable' || e.code === 'offline')) || (e instanceof CoreError && (e as { kind?: string }).kind === 'unreachable')
+export const outOfReach = (e: unknown) => (e instanceof HerdrError && (e.code === 'unreachable' || e.code === 'offline')) || (e instanceof CoreError && (e as { kind?: string }).kind === 'unreachable')
 
 // The engine's first start of a task, its machine out of reach (found offline,
 // or gone midway): never a failure for the user. An open offline incident on
@@ -590,7 +590,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
     } catch (e) {
       // Unconfirmed: it may run anyway. The watchdog finds it by its labels, or ends the run (staleStarts).
       if (unconfirmed(e)) return (await store.task(task.id))!
-      await store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
+      await store.saveRun({ ...run, state: 'ended', endedBy: 'exit', gone: true })
       if (by === 'engine' && !revive && !asRead.step?.started && outOfReach(e)) throw e // startTask holds it
       return wait(store, task, `herdr-core refused to start ${plan.program}: ${(e as Error).message}`)
     }

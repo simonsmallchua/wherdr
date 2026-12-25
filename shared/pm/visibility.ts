@@ -89,10 +89,12 @@ export interface Leak { file: string, what: string }
 // The lines a diff (git diff -U0) adds that look like a leak: one per file and kind.
 export function scanDiff(diff: string): Leak[] {
   const out: Leak[] = []
-  let file = ''
+  let file = '', hunk = false
   for (const line of diff.split('\n')) {
-    // A file's header, or an added line that starts with "++ ": its secrets count all the same.
-    const header = line.startsWith('+++ ')
+    // Within a hunk, a line that starts with "+++ " is one it adds, never a file's header.
+    if (line.startsWith('@@')) hunk = true
+    else if (line.startsWith('diff ')) hunk = false
+    const header = !hunk && line.startsWith('+++ ')
     if (header) file = line.slice(4).replace(/^b\//, '')
     if (!line.startsWith('+')) continue
     // A binary file's bytes, or a file's name (icon@2x.png), make up addresses by chance.

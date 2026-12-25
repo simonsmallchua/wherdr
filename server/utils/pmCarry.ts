@@ -3,7 +3,7 @@
 import { homeOf, type CoreAdminDeps } from './coreCreate'
 import { EXEC_TIMEOUT_SECS, runOn, type PmLaunchDeps } from './pmLaunch'
 import { keptSession, sessionDoubt } from './pmSession'
-import { CARRIED, CONVERSATION_FILES_SCRIPT, IMAGES_SCRIPT, READ_PIECES_SCRIPT, WRITE_PIECES_SCRIPT, carried, conversationFile, imagesOf, movedLine, parseFiles, type Folders } from '../../shared/pm/carry'
+import { CARRIED, CONVERSATION_FILES_SCRIPT, IMAGES_SCRIPT, PRIVATE_FILES_SCRIPT, PRIVATE_TEXT, READ_PIECES_SCRIPT, WRITE_PIECES_SCRIPT, carried, conversationFile, imagesOf, isImage, movedLine, parseFiles, type Folders } from '../../shared/pm/carry'
 import type { Run } from '../../shared/pm/run'
 
 const PIECE = 3_000_000
@@ -11,21 +11,29 @@ const MOST = 400_000_000 // bytes: past it, the copy would hold the task for man
 type Call = Pick<CoreAdminDeps, 'call'>
 type SourceFile = { path: string, size: number }
 
-async function sh(deps: Call, on: string | undefined, script: string, args: string[], input?: Buffer) {
+async function sh(deps: Call, on: string | undefined, script: string, args: string[], input?: Buffer, secs = EXEC_TIMEOUT_SECS) {
   const r = await deps.call<{ code: number | null, stdout?: string, stderr?: string, timed_out?: boolean }>('machine.exec', {
-    argv: ['sh', '-c', script, 'sh', ...args], ...(on ? { on } : {}), timeout: EXEC_TIMEOUT_SECS, ...(input ? { input: input.toString('base64') } : {}),
-  }, (EXEC_TIMEOUT_SECS + 10) * 1000)
+    argv: ['sh', '-c', script, 'sh', ...args], ...(on ? { on } : {}), timeout: secs, ...(input ? { input: input.toString('base64') } : {}),
+  }, (secs + 10) * 1000)
   return { code: r.timed_out ? null : r.code, out: Buffer.from(r.stdout ?? '', 'base64'), err: Buffer.from(r.stderr ?? '', 'base64').toString('utf8').trim() }
 }
-async function must(deps: Call, on: string | undefined, script: string, args: string[], input?: Buffer) {
-  const r = await sh(deps, on, script, args, input)
+async function must(deps: Call, on: string | undefined, script: string, args: string[], input?: Buffer, secs?: number) {
+  const r = await sh(deps, on, script, args, input, secs)
   if (r.code !== 0) throw new Error(r.err.split('\n').pop()?.slice(0, 300) || (r.code === null ? 'no answer in time' : `exit ${r.code}`))
   return r.out
 }
 
-// The files of a worker's conversation and its Run.session as it is now, or why it cannot go
-// across (next: the program that starts there). Throws when it is there but cannot be copied.
-export async function conversationOf(deps: PmLaunchDeps, worker: Run, next: string): Promise<{ files: SourceFile[], session: string } | { lost: string }> {
+// Those of the files that hold a key or a login.
+async function privateOf(deps: Call, on: string | undefined, files: SourceFile[]) {
+  if (!files.length) return new Set<string>()
+  const out = await must(deps, on, PRIVATE_FILES_SCRIPT, [PRIVATE_TEXT], Buffer.from(files.map(f => `${f.path}\n`).join('')), 300)
+  return new Set(out.toString('utf8').split('\n').filter(Boolean))
+}
+
+// The files of a worker's conversation, the names of those beside it that stay, and its Run.session
+// as it is now; or why it cannot go across (next: the program that starts there). Throws when it is
+// there but cannot be copied. The conversation itself goes as it is, whatever was said in it.
+export async function conversationOf(deps: PmLaunchDeps, worker: Run, next: string): Promise<{ files: SourceFile[], stays: string[], session: string } | { lost: string }> {
   if (!(CARRIED as readonly string[]).includes(worker.program)) return { lost: `${worker.program} cannot take its conversation up on another machine` }
   if (next !== worker.program) return { lost: `${next} works on it from now on` }
   const doubt = sessionDoubt(worker)
@@ -38,10 +46,15 @@ export async function conversationOf(deps: PmLaunchDeps, worker: Run, next: stri
   if (r.code === 4) return { lost: 'its session file is gone' }
   if (r.code !== 0) throw new Error(`its conversation could not be read: ${r.err || 'no answer in time'}`)
   const beside = `${file.slice(0, -'.jsonl'.length)}/`
-  const files = parseFiles(r.out.toString('utf8')).filter(f => f.path === file || (f.path.startsWith(beside) && carried(worker.program, f.path.slice(beside.length))))
-  if (files[0]?.path !== file) throw new Error('its conversation could not be read')
-  if (files.reduce((n, f) => n + f.size, 0) > MOST) throw new Error('its conversation is larger than 400 MB')
-  return { files, session }
+  const out = r.out.toString('utf8')
+  const agents = new Set(out.split('\n').filter(l => l.startsWith(`agent ${beside}`)).map(l => l.slice(`agent ${beside}`.length, -'.jsonl'.length)))
+  const [talk, ...others] = parseFiles(out)
+  if (talk?.path !== file) throw new Error('its conversation could not be read')
+  const known = others.filter(f => f.path.startsWith(beside) && carried(worker.program, f.path.slice(beside.length), agents))
+  if (known.reduce((n, f) => n + f.size, talk.size) > MOST) throw new Error('its conversation is larger than 400 MB')
+  const keys = await privateOf(deps, on, known)
+  const files = [talk, ...known.filter(f => !keys.has(f.path))], go = new Set(files.map(f => f.path))
+  return { files, stays: others.filter(f => !go.has(f.path)).map(f => f.path.slice(beside.length)), session }
 }
 
 // A whole file of a machine, in pieces.
@@ -98,11 +111,13 @@ async function copy(deps: Call, source: string | undefined, target: string | und
   return [...images]
 }
 
-// The conversation, copied to `to` (its file there). Overwritten: what a machine the task left kept of it.
+// The conversation, copied to `to` (its file there). Overwritten: what a machine the task left kept
+// of it. Returns the names of the images that stay: not an image, or with a key in it.
 export async function carryConversation(deps: Call, source: string | undefined, target: string | undefined, files: SourceFile[], to: string, folders: Folders) {
   const from = files[0]!.path, base = (p: string) => p.replace(/\.jsonl$/, '')
   const images = await copy(deps, source, target, files, p => (p === from ? to : base(to) + p.slice(base(from).length)), folders)
-  if (!from.includes('/sessions/')) return
+  const stays: string[] = []
+  if (!from.includes('/sessions/')) return stays
   // omp's images are named by their content: those already there are the same.
   const dir = (p: string) => `${p.slice(0, p.lastIndexOf('/sessions/'))}/blobs`
   for (let i = 0; i < images.length; i += 200) {
@@ -110,6 +125,9 @@ export async function carryConversation(deps: Call, source: string | undefined, 
     const list = async (on: string | undefined, file: string) => parseFiles((await must(deps, on, IMAGES_SCRIPT, [dir(file), ...some])).toString('utf8'))
     const there = new Set((await list(target, to)).map(f => `${f.size} ${f.path.split('/').pop()}`))
     const missing = (await list(source, from)).filter(f => !there.has(`${f.size} ${f.path.split('/').pop()}`))
-    if (missing.length) await copy(deps, source, target, missing, p => `${dir(to)}/${p.split('/').pop()}`, [])
+    const keys = await privateOf(deps, source, missing), go = missing.filter(f => isImage(f.path) && !keys.has(f.path))
+    stays.push(...missing.filter(f => !go.includes(f)).map(f => `blobs/${f.path.split('/').pop()}`))
+    if (go.length) await copy(deps, source, target, go, p => `${dir(to)}/${p.split('/').pop()}`, [])
   }
+  return stays
 }

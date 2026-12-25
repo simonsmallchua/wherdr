@@ -100,6 +100,8 @@ describe('leak checks', () => {
       '+const ok = "/home/user/src" // user@example.com, git@github.com:o/r',
       '+const mail = "jane.doe@corp.io"',
       '+const t = "ghp_' + 'a'.repeat(36) + '"',
+      '++ jane.roe@corp.io', '+++ jane.roe@corp.io',
+      'diff --git a/key.pem b/key.pem',
       '+++ b/key.pem', '+-----BEGIN OPENSSH PRIVATE KEY-----',
     ].join('\n')
     expect(scanDiff(diff)).toEqual([

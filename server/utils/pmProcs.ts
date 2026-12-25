@@ -15,12 +15,16 @@ type Deps = Pick<PmLaunchDeps, 'call'>
 
 // Ends a terminal and every process it started: its shell's pid read first
 // (killing the terminal re-parents them), TERM then KILL after 3 s. Throws
-// what terminal.kill throws, the processes killed all the same.
-export async function killTerminal(deps: Deps, terminal: string) {
+// what terminal.kill throws, the processes killed all the same. keep: why the
+// terminal must live on, told from its last answer before the kill; then, or
+// without that answer, nothing is killed and it throws.
+export async function killTerminal<T extends object>(deps: Deps, terminal: string, keep?: (t: T) => string | undefined) {
   const on = terminal.includes('/') ? terminal.split('/')[0] : undefined // the address's machine
   const pid = (await deps.call<{ pid?: number }>('terminal.get', { terminal }, 3000).catch(() => null))?.pid
   const ps = typeof pid === 'number' ? await exec(deps, on, PROCS_SCRIPT, [], undefined, 15).catch(() => null) : null
   const pids = ps?.code === 0 ? groupTargets(parseProcs(ps.out), pid!) : []
+  const why = keep?.(await deps.call<T>('terminal.get', { terminal }, 5000))
+  if (why) throw new Error(why)
   try { await deps.call('terminal.kill', { terminal }, 15000) }
   finally { if (pids.length) await exec(deps, on, KILL_SCRIPT, pids.map(String), undefined, 15).catch(() => {}) }
 }

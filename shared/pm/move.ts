@@ -22,9 +22,11 @@ export interface Move {
   at: number
   run?: string // the source's worker run, taken up again when the move fails
   was?: Stopped // it was stopped when the move began: stopped again when it fails
+  base?: string // its branch's last commit before this move: only a commit made on it is this move's
   wip?: string // the commit that holds the work not committed at the source
   made?: { repo: string, worktree: string, head: string } // the worktree this move makes on the target, at that commit: removed when it fails
   left?: string[] // ignored files that stay at the source
+  stays?: string[] // files beside its conversation that stay there: not part of it, or with a key or a login
   fresh?: string // why its conversation does not go across: a new agent reads a handover note
   talk?: { file: string, session: string } // its conversation's copy on the target, and its Run.session there
   back?: string // the step that failed, and why: the task is on its way back to the source
@@ -110,30 +112,56 @@ for k in start taken; do v=$(git config "branch.$b.wherdr$k") && echo "$k $v"; d
 echo "head $(git rev-parse "refs/heads/$b")"`
 
 // All that pushing the commit $2 of the worktree $1 makes public: the messages and the added
-// lines of each commit origin does not have, binary files too. Written to a file, \`<bytes> <path>\` printed.
+// lines of each commit that is not where the push goes, binary files too. What is there is asked
+// of it now (every push URL): the clone's own origin/* may be another repository's, from before. Written to a file, \`<bytes> <path>\` printed.
 export const MOVE_OUTGOING_SCRIPT = `${HEAD}export LC_ALL=C
 t=$(mktemp) || exit 1
 fail() { rm -f "$t"; no "$1"; }
-git -C "$1" log --format=%B "$2" --not --remotes=origin > "$t.m" || { rm -f "$t.m"; fail "the commits to push could not be read"; }
-{ echo "+++ a commit message"; sed 's/^/+/' "$t.m"; } > "$t"
-rm -f "$t.m"
-git -C "$1" -c log.showRoot=true log --format= -p --cc -U0 --text --no-color --no-ext-diff --no-textconv --no-renames --submodule=short "$2" --not --remotes=origin >> "$t" || fail "the commits to push could not be read"
+trap 'set +f; rm -f "$t".?' EXIT
+n=0 IFS='
+'
+set -f
+for u in $(git -C "$1" remote get-url --push --all origin); do
+  n=$((n + 1))
+  git -C "$1" ls-remote "$u" > "$t.r" || fail "what the remote already has could not be read"
+  cut -f 1 "$t.r" | sort -u > "$t.u"
+  # Its branches' commits this clone lacks: fetched, or all that is under them would count as new.
+  awk '$2 ~ "^refs/heads/" { print $1 }' "$t.r" | git -C "$1" cat-file --batch-check | awk '$2 == "missing" { print $1 }' > "$t.f"
+  [ ! -s "$t.f" ] || xargs -n 200 git -C "$1" fetch -q --no-tags "$u" < "$t.f" >/dev/null 2>&1
+  cat "$t.u" >> "$t.s"
+done
+[ "$n" -gt 0 ] || fail "the project has no remote (origin)"
+sort "$t.s" | uniq -c | awk -v n="$n" '$1 == n { print $2 }' | git -C "$1" cat-file --batch-check | awk '$2 == "commit" { print "^" $1 }' > "$t.x"
+echo "$2" >> "$t.x"
+git -C "$1" log --format=%B --stdin < "$t.x" > "$t.m" || fail "the commits to push could not be read"
+{ echo "+++ a commit message"; echo "@@"; sed 's/^/+/' "$t.m"; } > "$t"
+git -C "$1" -c log.showRoot=true log --format= -p --cc -U0 --text --no-color --no-ext-diff --no-textconv --no-renames --submodule=short --stdin < "$t.x" >> "$t" || fail "the commits to push could not be read"
 n=$(($(wc -c < "$t")))
 [ "$n" -le 60000000 ] || fail "the commits to push are too large to be checked for leaks ($((n / 1000000)) MB)"
 echo "$n $t"`
 
 // The commit $3 as the branch $2. Never forced: origin refuses what is not ahead of it.
-export const MOVE_PUSH_SCRIPT = `${HEAD}out=$(git -C "$1" push origin "$3:refs/heads/$2" 2>&1) || no "git push was refused: $(printf %s "$out" | tail -n 3 | tr '\\n' ' ')"`
+export const MOVE_PUSH_SCRIPT = `${HEAD}out=$(git -C "$1" push --no-follow-tags origin "$3:refs/heads/$2" 2>&1) || no "git push was refused: $(printf %s "$out" | tail -n 3 | tr '\\n' ' ')"`
 
 // The WIP commit ($2; '': its answer was lost, known by its message $4) undone, its changes
-// back as they were, unless origin has it (or cannot say): the branch then keeps it, or its
+// back as they were: only this move's, on the task's branch ($3) right after its last commit ($5).
+// Kept when the remote has it (or cannot say): the branch then keeps it, or its
 // next push would be refused. Prints undone or kept.
 export const MOVE_UNDO_SCRIPT = `${HEAD}cd "$1" || exit 1
-w=$2
-[ -n "$w" ] || [ "$(git log -1 --format=%s)" != "$4" ] || w=$(git rev-parse HEAD)
-[ "$(git rev-parse HEAD)" = "$w" ] || { echo kept; exit 0; }
-r=$(git ls-remote origin "refs/heads/$3" 2>/dev/null) || { echo kept; exit 0; }
-case $r in "$w"*) echo kept;; *) git reset -q "$w^" && echo undone;; esac`
+kept() { echo kept; exit 0; }
+[ -n "$5" ] && [ "$(git symbolic-ref -q --short HEAD)" = "$3" ] || kept
+h=$(git rev-parse HEAD) w=$2
+[ "$h" != "$5" ] || { echo undone; exit 0; }
+[ -n "$w" ] || [ "$(git log -1 --format=%s)" != "$4" ] || w=$h
+[ "$h" = "$w" ] && [ "$(git rev-parse HEAD^)" = "$5" ] || kept
+IFS='
+'
+set -f
+for u in $(git remote get-url --push --all origin); do
+  r=$(git ls-remote "$u" "refs/heads/$3" 2>/dev/null) || kept
+  case $r in "$w"*) kept;; esac
+done
+git reset -q "$5" && echo undone`
 
 // The worktree on the target ($1 its clone, $2 the folder, $3 the branch, $4 the pushed
 // commit, $5 and $6 the source's wherdrstart and wherdrtaken). One already there (the task was
@@ -170,12 +198,14 @@ export function parseCommit(out: string) {
 }
 
 // Paths only, the first ones: a large project ignores many (all of them: leftLines).
-export const leftText = (left: string[] | undefined) =>
-  left?.length ? `ignored files left behind on it: ${left.slice(0, 20).join(', ')}${left.length > 20 ? ` and ${left.length - 20} more` : ''}` : ''
+const IGNORED = 'ignored files left behind'
+export const BESIDE = 'files beside its conversation left behind'
+export const leftText = (left: string[] | undefined, what = IGNORED) =>
+  left?.length ? `${what} on it: ${left.slice(0, 20).join(', ')}${left.length > 20 ? ` and ${left.length - 20} more` : ''}` : ''
 
-// Every ignored path, in log lines of a readable size; none when leftText names them all. A
+// Every such path, in log lines of a readable size; none when leftText names them all. A
 // task's log keeps 200 lines: past 30 of these, the last one says how many more there are.
-export function leftLines(left: string[] | undefined): string[] {
+export function leftLines(left: string[] | undefined, what = IGNORED): string[] {
   if (!left || left.length <= 20) return []
   const lines: string[] = []
   let named = 0
@@ -186,7 +216,7 @@ export function leftLines(left: string[] | undefined): string[] {
     else break
     named++
   }
-  return lines.map((l, i) => `ignored files left behind (${i + 1} of ${lines.length}): ${l}${i === lines.length - 1 && named < left.length ? ` and ${left.length - named} more` : ''}`)
+  return lines.map((l, i) => `${what} (${i + 1} of ${lines.length}): ${l}${i === lines.length - 1 && named < left.length ? ` and ${left.length - named} more` : ''}`)
 }
 
 const workLine = (m: Move) => (m.wip ? `The work that was not committed is in the commit ${m.wip.slice(0, 10)} (WIP), already pushed: go on from it, never amend it.` : 'Everything was committed.')
@@ -204,6 +234,7 @@ export const movedText = (m: Move, was: string, now: string) => [
   `This task was moved from ${m.fromLabel} to ${m.toLabel}, another machine: you go on there, in the same conversation. ${workLine(m)}`,
   ...(was !== now ? [`Your worktree was ${was}; it is now ${now}: use the new path from now on.`] : []),
   ...(m.left?.length ? [`Not carried, because git ignores them: ${m.left.slice(0, 20).join(', ')}. Say so if you need one.`] : []),
+  ...(m.stays?.length ? [`Not carried from your session folder, as they are not part of the conversation or may hold a key or a login: ${m.stays.slice(0, 20).join(', ')}${m.stays.length > 20 ? ` and ${m.stays.length - 20} more` : ''}.`] : []),
   'Programs you left running did not follow. Check git status, then go on with your task where you left it.',
 ].join('\n')
 
