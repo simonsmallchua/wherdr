@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { coordinatorTarget, defaultNotifications, type NotificationSettings } from '../shared/notificationRules'
+import { NOTIFICATION_EVENTS, coordinatorTarget, defaultNotifications, type NotificationSettings } from '../shared/notificationRules'
 
 const deps = vi.hoisted(() => ({ readSettings: vi.fn(), pushSend: vi.fn(), allowed: vi.fn(), findPane: vi.fn() }))
 vi.mock('../server/utils/settings', () => ({ readSettings: deps.readSettings, loadSettings: deps.readSettings }))
@@ -28,29 +28,31 @@ describe('server notification gate', () => {
   it('reads the shared policy anew after a device changes it', async () => {
     policy.default.events = []
     const source = { machine: '', conversation: 'w1:p1' }
-    expect(await notificationAllowed('needs-you', { workspaces: [] }, undefined, source)).toBe(false)
-    policy.exceptions.push({ kind: 'conversation', machine: '', id: 'w1:p1', label: 'Example', events: ['needs-you'], subagents: false, until: null })
-    expect(await notificationAllowed('needs-you', { workspaces: [] }, undefined, source)).toBe(true)
+    expect(await notificationAllowed('ask', { workspaces: [] }, undefined, source)).toBe(false)
+    policy.exceptions.push({ kind: 'conversation', machine: '', id: 'w1:p1', label: 'Example', events: ['ask'], subagents: false, until: null })
+    expect(await notificationAllowed('ask', { workspaces: [] }, undefined, source)).toBe(true)
     expect(await notificationAllowed('finished', { workspaces: [] }, undefined, source)).toBe(false)
   })
   it('suppresses an enabled conversation for all recipients while another device views it', async () => {
-    policy.default.events = ['message']
+    policy.default.events = ['finished']
     const source = { machine: '', conversation: 'w3:p1' }
     notificationPresence.heartbeat('desktop', source.conversation, true)
-    expect(await notificationAllowed('message', { workspaces: [] }, undefined, source)).toBe(false)
+    expect(await notificationAllowed('finished', { workspaces: [] }, undefined, source)).toBe(false)
     // An expired lease permits push without the browser ever disconnecting.
     notificationPresence.heartbeat('desktop', source.conversation, true, Date.now() - 30000)
-    expect(await notificationAllowed('message', { workspaces: [] }, undefined, source)).toBe(true)
+    expect(await notificationAllowed('finished', { workspaces: [] }, undefined, source)).toBe(true)
   })
   it('a project\'s own pushes (decisions, an unanswered coordinator) follow its coordinator\'s Muted', async () => {
-    expect(await projectNotificationAllowed('SHOP')).toBe(true)
+    expect(await projectNotificationAllowed('SHOP', 'review')).toBe(true)
     policy.exceptions.push({ kind: 'coordinator', machine: '', id: coordinatorTarget('SHOP'), label: 'SHOP coordinator', events: [], subagents: false, until: null })
-    expect(await projectNotificationAllowed('SHOP')).toBe(false)
-    expect(await projectNotificationAllowed('CO')).toBe(true)
+    expect(await projectNotificationAllowed('SHOP', 'review')).toBe(false)
+    expect(await projectNotificationAllowed('CO', 'review')).toBe(true)
   })
-  it('applies the default to unscoped custom and scheduled notices', async () => {
-    policy.default.events = ['scheduled']
-    expect(await notificationAllowed('message', { workspaces: [] }, undefined, { machine: '' })).toBe(false)
-    expect(await notificationAllowed('scheduled', { workspaces: [] }, undefined, { machine: '' })).toBe(true)
+  it.each(NOTIFICATION_EVENTS)('%s alone switched on is sent, and is the only one left out switched off', async (event) => {
+    const sent = async () => { const out = []; for (const e of NOTIFICATION_EVENTS) if (await notificationAllowed(e, { workspaces: [] }, undefined, { machine: '' })) out.push(e); return out }
+    policy.default.events = [event]
+    expect(await sent()).toEqual([event])
+    policy.default.events = NOTIFICATION_EVENTS.filter(e => e !== event)
+    expect(await sent()).toEqual(policy.default.events)
   })
 })

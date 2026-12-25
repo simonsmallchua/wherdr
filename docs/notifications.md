@@ -28,28 +28,40 @@ replacement in `BRANDING_DIR` (`icons/badge-96.png`) must be white on transparen
 already gets notifications takes a new image with the app's next update, without enabling them again.
 
 Every push goes through the same rules: the grouped *decisions wait for you* push leaves out
-the projects whose coordinator is muted, and *the coordinator is not answering* follows that
-coordinator's exception, like an agent's push.
+the types switched off and the projects whose coordinator is muted, and *the coordinator is not
+answering* follows that coordinator's exception, like an agent's push.
+
+One thing sends one push. A task that waits for you tells it itself: its agent's own push is left
+out (the finish of a worker or reviewer is held 90 seconds to know). The server's log has a line
+for each push, with its tag, title and number of devices.
 
 ## A default and exceptions
 
 Settings → Notifications stores one policy, synchronized across devices
 (`notificationRules` in `settings.json`): **a default for everything, and
-exceptions to that default**. Every setting uses the same scale:
+exceptions to that default**. Each type of notification has its switch, and a level
+sets them all at once:
 
-| Level | Notifies for |
-|---|---|
-| **Muted** | nothing |
-| **Needs you** | an agent waiting for you (questions, permission requests) |
-| **Needs you + finished** | also an agent that finished its turn |
-| **All activity** | everything above |
+| Type | Sent when | Muted | Needs you | Needs you + finished (default) | All activity |
+|---|---|---|---|---|---|
+| **An agent asks you something** | a question, a permission or a login; a coordinator's proposal; a coordinator, woken or not, whose last message has a card to answer (once while that question stays open, until you write to it) | | on | on | on |
+| **A task is ready for you** | a step waits for your button (review, approve, merge), or for your choice after failed reviews | | on | on | on |
+| **A task is stuck** | it stopped, stalled, failed an action or passed its time limit; its plan lines were not ticked; its coordinator does not answer | | on | on | on |
+| **An agent you talk to finished** | your own agents; Alfred or a coordinator, once per message you send it | | | on | on |
+| **A task's worker or reviewer finished** | each time one ends its turn | | | | on |
+| **An automation or scheduled run finished** | an agent of a task an automation added; a coordinator's turn started by wherdr or another agent | | | | on |
+
+Settings saved before these types keep sending the same pushes: *Needs you* became the first three
+types and *Finished* the last three.
 
 The screen reads top to bottom:
 
 1. **Do not disturb** turns off every notification, no exceptions: the default and
    the exceptions are ignored while it is on.
-2. **Default (applies to everything)**: a level (needs you + finished at first).
-3. **Exceptions**: **Add an exception** picks an agent conversation, with its own level;
+2. **Default (applies to everything)**: a level (needs you + finished at first), and under it the
+   switch of each type. Other combinations are yours: no level is then selected.
+3. **Exceptions**: **Add an exception** picks an agent conversation, with its own level (its types
+   are under **Customize**; an agent's has one switch for its finish, whatever it works for);
    removing one goes back to the default. Right-click → **Notifications** on an agent sets its
    exception: the levels, **Mute for 1 hour / 8 hours** and **Follow the default**.
    Alfred's or a project coordinator's exception belongs to the coordinator, not its

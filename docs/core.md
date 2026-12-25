@@ -517,4 +517,5 @@ Push alerts come from core's events (`events.subscribe`), with herdr-app's rules
 when a terminal becomes blocked (or errors), **finished** when it goes from working to idle or
 done. Nothing for a sub-agent (a terminal with a parent), nothing before the first snapshot,
 nothing while someone views that agent, one alert per terminal, turn and kind, and only if the
-state still holds after a short settle. See [Notifications](notifications.md).
+state still holds after a short settle. What the agent is (yours, a coordinator, a task's) gives
+the push its type: see [Notifications](notifications.md#a-default-and-exceptions).

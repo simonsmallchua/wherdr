@@ -28,6 +28,7 @@ import { machineOfPane } from './machines'
 import { createCodexStatus, dirWritable } from './codexStatus'
 import { runLocal, setCodexKnownWeek } from './quotas'
 import { pmStore } from './pmStore'
+import { finishOf, holdFinish, type Finish } from './pmFinish'
 import { projectCoordinatorName } from '../../shared/pm/project'
 import { createHeld, heldFile } from './coreHeld'
 import { coreInputDeps, coreSend } from './coreInput'
@@ -330,19 +331,27 @@ function notifyScreenQuestions(coreStatus: Map<string, string | null | undefined
   for (const id of screenAsked.keys()) if (!state.panes.some(p => p.id === id)) screenAsked.delete(id)
 }
 
+// The agent's last message, whole.
+const lastSaid = async (p: Pane) => (await transcripts.chat(p)).items?.findLast(i => i.role === 'assistant' && i.text.trim())?.text ?? ''
+
 async function notifyCorePane(address: string, kind: CoreAlertKind) {
   const p = state.panes.find(x => x.coreAddress === address)
-  if (!p || isViewed(p.id)) return
+  if (!p) return
+  // Before anything is left out: a turn seen on screen is told too.
+  const about: Finish | null = kind === 'finished' ? await finishOf(pmStore(), address, coreSession?.get(address)?.labels, () => lastSaid(p)) : { event: 'ask' }
+  if (!about || isViewed(p.id)) return
   // A project task's agent waiting for the user goes into the grouped push of what waits for the user (pmDecisions.ts).
   if (kind === 'needs-you' && await isTaskAgent(address)) return
-  const event: NotificationEvent = kind === 'needs-you' ? 'needs-you' : 'finished'
+  const { event, or, task } = about
   const coordinator = await coordinatorAt(address)
-  if (!await notificationAllowed(event, state, p, { machine: p.machine ?? '', ...(coordinator ? { coordinator: coordinator.target } : {}) })) return
+  const allowed = (e: NotificationEvent) => notificationAllowed(e, state, p, { machine: p.machine ?? '', ...(coordinator ? { coordinator: coordinator.target } : {}) })
+  if (!await allowed(event) && !(or && await allowed(or))) return
   const ws = state.workspaces.find(w => w.id === p.workspace)
   const where = [ws && ws.label, notificationTitle(p.title)].filter(Boolean).join(' · ')
   const on = state.machines && state.machines.length > 1 && p.machine ? `${state.machines.find(m => m.key === p.machine)?.label ?? p.machine} · ` : ''
-  const { title, titleFr } = agentNotificationTitle(kind === 'needs-you' ? 'blocked' : 'done', `${on}${coordinator?.name || agentLabel(p.agent)}`)
+  const { title, titleFr } = agentNotificationTitle(event === 'ask' ? 'blocked' : 'done', `${on}${coordinator?.name || agentLabel(p.agent)}`)
   const badge = state.panes.filter(x => x.status === 'blocked' || x.status === 'done').length
-  const sent = await pushSend({ title, titleFr, body: where || p.id, tag: `pane-${p.id}`, url: `/#/a/${encodeURIComponent(p.id)}`, badge })
-  log(`notification ${p.id} ${kind} "${title}" -> ${sent} device(s)`)
+  const send = () => pushSend({ title, titleFr, body: where || p.id, tag: `pane-${p.id}`, url: `/#/a/${encodeURIComponent(p.id)}`, badge })
+  if (task) holdFinish(task, async () => isViewed(p.id) || send())
+  else await send()
 }

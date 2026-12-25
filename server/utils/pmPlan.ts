@@ -185,7 +185,7 @@ export const PLAN_TRY_MS = 3_600_000
 // Told to the user when plan lines stay unticked: a notification, like a stalled task's, to its sheet.
 export type PlanNotify = (task: Task, shown: string, file: string, why: string) => Promise<unknown>
 const pushNotify: PlanNotify = async (task, shown, file, why) =>
-  await notificationAllowed('needs-you', { workspaces: [] }, undefined, { machine: task.machine ?? '', project: task.project, board: true })
+  await notificationAllowed('stuck', { workspaces: [] }, undefined, { machine: task.machine ?? '', project: task.project, board: true })
     ? pushSend({ title: `${shown}: plan lines not ticked`, body: `${file}: ${why}`.slice(0, 200), tag: `pm-plan-${task.id}`, url: `/#/board?task=${encodeURIComponent(task.id)}` })
     : 0
 

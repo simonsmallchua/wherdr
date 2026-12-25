@@ -5,7 +5,11 @@ import type { HerdrState, Pane } from './types'
 import { machineOf } from './ids'
 import { MAIN } from './pm/coordinator'
 
-export const NOTIFICATION_EVENTS = ['needs-you', 'finished', 'message', 'scheduled'] as const
+// What a push is about, one switch each. ask: an agent's question or permission.
+// review, stuck: a task (or a coordinator that does not answer). finished: an agent
+// the user talks to. task-finished: a task's worker or reviewer. scheduled: an
+// automation's task, or a coordinator's turn the user did not ask for.
+export const NOTIFICATION_EVENTS = ['ask', 'review', 'stuck', 'finished', 'task-finished', 'scheduled'] as const
 export type NotificationEvent = typeof NOTIFICATION_EVENTS[number]
 
 // One ordered scale, used by the default, the exceptions and the menus.
@@ -13,8 +17,8 @@ export const NOTIFICATION_LEVELS = ['muted', 'needs-you', 'finished', 'all'] as 
 export type NotificationLevel = typeof NOTIFICATION_LEVELS[number]
 export const LEVEL_EVENTS: Record<NotificationLevel, NotificationEvent[]> = {
   'muted': [],
-  'needs-you': ['needs-you'],
-  'finished': ['needs-you', 'finished'],
+  'needs-you': ['ask', 'review', 'stuck'],
+  'finished': ['ask', 'review', 'stuck', 'finished'],
   'all': [...NOTIFICATION_EVENTS],
 }
 // The level these events make, or 'custom' when they match none.
@@ -47,7 +51,7 @@ export interface NotificationException extends NotificationTarget {
   until: number | null
 }
 export interface NotificationSettings {
-  version: 2
+  version: 3
   default: NotificationPolicy
   exceptions: NotificationException[]
 }
@@ -67,7 +71,7 @@ export interface NotificationSource {
 
 export const EXCEPTIONS_MAX = 100
 export const defaultNotifications = (): NotificationSettings => ({
-  version: 2, default: { events: [...LEVEL_EVENTS.finished], subagents: false }, exceptions: [],
+  version: 3, default: { events: [...LEVEL_EVENTS.finished], subagents: false }, exceptions: [],
 })
 export const coordinatorKey = (c: Pick<LinkedCoordinator, 'level' | 'repo' | 'session'>) => `${c.session ?? ''}/${c.level}/${c.repo ?? ''}`
 // Today's coordinators: Alfred (the main one, MAIN) and one per project, by
@@ -82,6 +86,10 @@ export const sameNotificationTarget = (a: Pick<NotificationTarget, 'kind' | 'mac
 
 const eventsOf = (value: unknown): NotificationEvent[] => Array.isArray(value)
   ? NOTIFICATION_EVENTS.filter(e => value.includes(e)) : []
+// Saved before the types above (needs-you, finished, message, scheduled): the ones that
+// send the same pushes as then. Nothing was ever sent for message and scheduled.
+const olderEvents = (value: unknown): NotificationEvent[] => Array.isArray(value)
+  ? [...(value.includes('needs-you') ? LEVEL_EVENTS['needs-you'] : []), ...(value.includes('finished') ? NOTIFICATION_EVENTS.slice(3) : [])] : []
 const validUntil = (v: unknown) => v === null || v === undefined || (typeof v === 'number' && Number.isFinite(v) && v > 0)
 const str = (v: unknown, max: number) => typeof v === 'string' && v.length <= max
 
@@ -90,16 +98,17 @@ export function parseNotificationSettings(raw: string | null | undefined): Notif
   try {
     const v = JSON.parse(raw || 'null')
     if (!v || typeof v !== 'object' || Array.isArray(v)) return fallback
-    if (v.version !== 2) return migrateNotificationSettings(v)
+    if (v.version !== 2 && v.version !== 3) return migrateNotificationSettings(v)
+    const read = v.version === 2 ? olderEvents : eventsOf
     const d = v.default && typeof v.default === 'object' ? v.default : {}
     const exceptions: NotificationException[] = []
     if (Array.isArray(v.exceptions)) for (const r of v.exceptions.slice(0, EXCEPTIONS_MAX)) {
       if (!r || !['coordinator', 'conversation'].includes(r.kind) || !str(r.machine, 80) || !str(r.id, 512)
         || !str(r.label, 120) || !r.id || !validUntil(r.until) || (r.events !== null && !Array.isArray(r.events))) continue
       addException(exceptions, { kind: r.kind, machine: r.machine, id: r.id, label: r.label,
-        events: r.events === null ? null : eventsOf(r.events), subagents: r.subagents === true, until: r.until ?? null })
+        events: r.events === null ? null : read(r.events), subagents: r.subagents === true, until: r.until ?? null })
     }
-    return { version: 2, default: { events: Array.isArray(d.events) ? eventsOf(d.events) : fallback.default.events, subagents: d.subagents === true }, exceptions }
+    return { version: 3, default: { events: Array.isArray(d.events) ? read(d.events) : fallback.default.events, subagents: d.subagents === true }, exceptions }
   } catch { return fallback }
 }
 function addException(list: NotificationException[], e: NotificationException) {
@@ -116,19 +125,19 @@ interface OldRule { scope?: unknown, machine?: unknown, id?: unknown, label?: un
 export function migrateNotificationSettings(v: { defaults?: unknown, muteSubagents?: unknown, rules?: unknown }): NotificationSettings {
   const rules: OldRule[] = Array.isArray(v.rules) ? v.rules.filter((r): r is OldRule => !!r && typeof r === 'object') : []
   const machine = rules.find(r => r.scope === 'machine' && (r.mode === 'on' || r.mode === 'muted') && (r.until === null || r.until === undefined))
-  const old = eventsOf(v.defaults)
+  const old = olderEvents(v.defaults)
   // The old default left coordinators at "needs you + finished": keep that
   // unless the human chose something for ordinary conversations or machines.
-  const events = machine ? (machine.mode === 'muted' ? [] : eventsOf(machine.events)) : old.length ? old : [...LEVEL_EVENTS.finished]
+  const events = machine ? (machine.mode === 'muted' ? [] : olderEvents(machine.events)) : old.length ? old : olderEvents(['needs-you', 'finished'])
   const exceptions: NotificationException[] = []
   for (const r of rules.slice(0, EXCEPTIONS_MAX)) {
     if (r.scope !== 'conversation' || (r.mode !== 'on' && r.mode !== 'muted') || !str(r.machine, 80) || !str(r.id, 512) || !r.id
       || !str(r.label, 120) || !validUntil(r.until)) continue
     const until = typeof r.until === 'number' ? r.until : null
     addException(exceptions, { kind: 'conversation', machine: r.machine as string, id: r.id as string, label: r.label as string,
-      events: r.mode === 'on' ? eventsOf(r.events) : until ? null : [], subagents: false, until: r.mode === 'muted' ? until : null })
+      events: r.mode === 'on' ? olderEvents(r.events) : until ? null : [], subagents: false, until: r.mode === 'muted' ? until : null })
   }
-  return { version: 2, default: { events, subagents: v.muteSubagents === false }, exceptions }
+  return { version: 3, default: { events, subagents: v.muteSubagents === false }, exceptions }
 }
 
 // The exception that decides for this source, if any (timed mutes that ended
@@ -168,6 +177,11 @@ export function notificationEvents(settings: NotificationSettings, source: Notif
   const e = notificationException(settings, source, now)
   if (e) return e.until !== null && e.until > now ? [] : e.events ?? defaultEvents(settings, source)
   return defaultEvents(settings, source)
+}
+// An agent's own exception has one switch for its finish, whatever it works for.
+export function notifies(settings: NotificationSettings, source: NotificationSource, event: NotificationEvent, now = Date.now()): boolean {
+  const own = notificationException(settings, source, now)?.kind === 'conversation'
+  return notificationEvents(settings, source, now).includes(own && !LEVEL_EVENTS['needs-you'].includes(event) ? 'finished' : event)
 }
 const defaultEvents = (settings: NotificationSettings, source: NotificationSource) =>
   source.subagent && !source.board && !settings.default.subagents ? [] : settings.default.events

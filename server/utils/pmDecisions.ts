@@ -1,9 +1,11 @@
 // What waits for the user's choice, and one grouped push every 30 s for what is
 // new among it (server/plugins/pm.ts), instead of one per item. A tap opens Tasks to review.
-import { decisionsOf, decisionsPush } from '../../shared/pm/decisions'
+import { decisionEvent, decisionsOf, decisionsPush } from '../../shared/pm/decisions'
 import { board } from './pmBoard'
 import type { PmStore } from './pmStore'
+import { dueFinishes } from './pmFinish'
 import { pushSend } from './push'
+import type { NotificationEvent } from '../../shared/notificationRules'
 import { projectNotificationAllowed } from './notificationRules'
 import { showIds } from '../../shared/pm/projectKey'
 import { REVIEW_LINK } from '../../shared/appLinks'
@@ -32,15 +34,20 @@ let told: Set<string> | null = null
 type Notify = (p: { title: string, titleFr: string, body: string }, badge: number) => Promise<unknown>
 const pushNotify: Notify = (p, badge) => pushSend({ ...p, tag: 'pm-decisions', url: `/${REVIEW_LINK}`, badge })
 
-// allow: whether a project may notify (Muted, Do not disturb…): a muted project's decisions are left out of the push.
-export async function decisionsTick(store: PmStore, notify: Notify = pushNotify, allow: (project: string) => Promise<boolean> = projectNotificationAllowed) {
+// allow: whether a project may notify of this type (Muted, a type switched off…): what it may not is left out of the push.
+export async function decisionsTick(store: PmStore, notify: Notify = pushNotify, allow: (project: string, event: NotificationEvent) => Promise<boolean> = projectNotificationAllowed, now = Date.now()) {
   const ds = await decisions(store)
   const ok = new Map<string, boolean>()
-  for (const project of new Set(ds.map(d => d.project))) ok.set(project, await allow(project).catch(() => false))
-  const shown = ds.filter(d => ok.get(d.project))
-  const p = told && decisionsPush(shown, told)
+  const key = (d: typeof ds[number]) => `${decisionEvent(d)} ${d.project}`
+  for (const d of ds) if (!ok.has(key(d))) ok.set(key(d), await allow(d.project, decisionEvent(d)).catch(() => false))
+  const shown = ds.filter(d => ok.get(key(d)))
+  // Told by a push of their own: a coordinator not answering (pmWakes.ts), a task that needs a person (pmNeedsHuman.ts).
+  const person = new Set((await store.tasks()).filter(t => t.needsHuman).map(t => t.id))
+  const own = ds.filter(d => d.group === 'coordinator' || (d.group === 'agent' && person.has(d.task!))).map(d => d.id)
+  const p = told && decisionsPush(shown, new Set([...told, ...own]))
   told = new Set(ds.map(d => d.id))
   if (p) await notify(showIds(await store.projects(), p), shown.length).catch(() => {})
+  for (const f of dueFinishes(now)) if (!person.has(f.task) && !shown.some(d => d.task === f.task)) await f.send().catch(() => {})
   return p
 }
 export const resetDecisionsTold = () => { told = null }

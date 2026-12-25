@@ -1,4 +1,4 @@
-import { coordinatorTarget, notificationEvents, NotificationPresence, paneNotificationSource, parseNotificationSettings, type NotificationEvent, type NotificationSource } from '../../shared/notificationRules'
+import { coordinatorTarget, notifies, NotificationPresence, paneNotificationSource, parseNotificationSettings, type NotificationEvent, type NotificationSource } from '../../shared/notificationRules'
 import { loadSettings } from './settings'
 import { getMachine, machineOfPane } from './machines'
 import type { HerdrState, Pane } from '../../shared/types'
@@ -25,11 +25,11 @@ export async function notificationAllowed(event: NotificationEvent, state: Pick<
   const resolved = { ...source, project: source.project ?? fallback?.project, session: source.session ?? fallback?.session, board: boardEvent,
     subagent: !boardEvent && Boolean(source.subagent || fallback?.subagent), coordinator: boardEvent ? undefined : source.coordinator ?? fallback?.coordinator,
     machine: getMachine(source.machine)?.info().baseKey ?? source.machine }
-  return notificationEvents(settings, resolved).includes(event)
+  return notifies(settings, resolved, event)
     && !(source.conversation && notificationPresence.viewed(source.conversation))
 }
 
 // A project's own push (what waits for the user, a coordinator not answering):
 // its coordinator's exception decides (Muted, a timed mute), else the default.
-export const projectNotificationAllowed = (project: string) =>
-  notificationAllowed('needs-you', { workspaces: [] }, undefined, { machine: '', project, coordinator: coordinatorTarget(project) })
+export const projectNotificationAllowed = (project: string, event: NotificationEvent) =>
+  notificationAllowed(event, { workspaces: [] }, undefined, { machine: '', project, coordinator: coordinatorTarget(project) })

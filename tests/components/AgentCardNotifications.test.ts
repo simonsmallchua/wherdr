@@ -22,7 +22,7 @@ for (const desktop of [false, true]) {
       desk.value = desktop
       coarse.value = !desktop
       herdrState.value = { ok: true, panes: [pane], workspaces: [] }
-      notificationRules.value = { version: 2, default: { events: ['needs-you', 'finished'], subagents: false }, exceptions: [] }
+      notificationRules.value = defaultNotifications()
       const w = await mountSuspended(AgentCard, { props: { pane } })
       try {
         const before = w.find('.card').html()

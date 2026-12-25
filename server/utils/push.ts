@@ -168,6 +168,7 @@ const privateOn = () => loadSettings().then(s => (lastPrivate = s.privateNotific
 
 export async function pushSend(payload: PushPayload, audience?: PushAudience, force = false): Promise<number> {
   if (!pushReady()) return 0
+  const { tag, title } = payload
   if (await privateOn()) payload = privatePayload(payload)
   const generation = auth.generation()
   const all = await readSubs()
@@ -202,6 +203,7 @@ export async function pushSend(payload: PushPayload, audience?: PushAudience, fo
   // Re-read before writing: sending took time, and a subscription or
   // quiet setting saved in the meantime must not be overwritten by the old list.
   if (results.size) await updateSubs(list => recordDeliveries(list, results))
+  log(`push ${tag} "${title}" -> ${ok} device(s)`)
   return ok
 }
 

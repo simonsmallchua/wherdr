@@ -12,6 +12,7 @@
 // additionally use a redo journal and a reader barrier. Switched off, every
 // write is refused except turning it back on.
 import type { WokenBy } from './pmCoordinatorRest'
+import type { Pushed } from './pmFinish'
 import { namedAgents } from './settings'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -69,6 +70,8 @@ export interface CoordinatorRecord {
   // kept before there were several).
   agent?: CoordinatorAgent, ran?: CoordinatorAgent, proposal?: Proposal, answers?: ProposalAnswer[], answered?: ProposalAnswer
   // userAt: the user's last message. seen: each task's status at the last tick; ranAt: the last interval wake.
+  // wroteAt: the user's own last message (userAt counts a relay or a card too). pushed: what was told of its turns (pmFinish.ts).
+  wroteAt?: number, pushed?: Pushed
   userAt?: number, autopilot?: Autopilot, seen?: Record<string, TaskStatus>, ranAt?: number
   atRan?: number // before routines: the last wake at autopilot.at, read as routine 'at''s
   routineRan?: Record<string, number> // each routine's last slot (run or skipped), or when its time was set
@@ -758,7 +761,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     // Alfred (the main coordinator) also runs with projects off: its record is saved then too.
     saveCoordinator: (c: CoordinatorRecord) => (c.project === MAIN ? serial : write)(async () => {
       const now = await readCoordinator(c.project)
-      await writeJson(coordinatorFile(c.project), keepPast(keepRested(keepRenameProposalState(c, now), now), now))
+      await writeJson(coordinatorFile(c.project), keepPast(keepRested(keepRenameProposalState({ ...c, pushed: now?.pushed }, now), now), now))
     }),
     // A change of a coordinator's record as it is on disk, in the store's queue: two changes at once both stay.
     // It gets null for a project with no record yet. null back: nothing is saved.

@@ -21,11 +21,18 @@ export const levelLabel = (l: NotificationLevel | 'custom') => ({
 })[l]
 export const levelHint = (l: NotificationLevel) => ({
   'muted': t('Nothing.'),
-  'needs-you': t('An agent is waiting for you.'),
+  'needs-you': t('An agent or a task waits for you.'),
   'finished': t('Also an agent that finished answering you.'),
-  'all': t('Also every intermediate message.'),
+  'all': t('Also workers, reviewers and scheduled runs that finished.'),
 })[l]
-export const eventLabel = (e: NotificationEvent) => ({ 'needs-you': t('Needs you'), 'finished': t('Finished'), 'message': t('New message'), 'scheduled': t('Scheduled task') })[e]
+export const eventText = (e: NotificationEvent) => ({
+  'ask': [t('An agent asks you something'), t('A question, a permission or a login.')],
+  'review': [t('A task is ready for you'), t('To review, approve or merge.')],
+  'stuck': [t('A task is stuck'), t('It stopped, failed or takes too long, or its coordinator does not answer.')],
+  'finished': [t('An agent you talk to finished'), t('Your own agents, and Alfred or a coordinator answering you.')],
+  'task-finished': [t('A task’s worker or reviewer finished'), t('Each time one ends its turn. The task itself tells you when it needs you.')],
+  'scheduled': [t('An automation or scheduled run finished'), t('Also a coordinator woken by wherdr or another agent.')],
+} as const)[e]
 export const defaultLevelLabel = () => levelLabel(levelOf(notificationRules.value.default.events))
 
 const baseMachine = (key: string) => {

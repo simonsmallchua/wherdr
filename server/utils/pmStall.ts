@@ -1,6 +1,6 @@
 // A stalled task, on each engine pass (pm/blocked.ts): its stall saved on the
 // task, the agent nudged once per cause, restarted once if that did not do,
-// then handed to the user once (Tasks to handle, a 'needs-you' notification).
+// then handed to the user once (Tasks to handle, a 'stuck' notification).
 // The nudge and the restart are the engine's tries (selfFix.ts): the
 // coordinator is woken only once both failed. Each step goes to the task's log.
 import { SCRIPT } from '../../shared/pm/actions'
@@ -22,7 +22,7 @@ import { killTerminal } from './pmProcs'
 export type StallNotify = (task: Task, s: Stall, shown: string) => Promise<number>
 
 const pushNotify: StallNotify = async (task, s, shown) =>
-  await notificationAllowed('needs-you', { workspaces: [] }, undefined, { machine: task.machine ?? '', project: task.project, board: true })
+  await notificationAllowed('stuck', { workspaces: [] }, undefined, { machine: task.machine ?? '', project: task.project, board: true })
     ? pushSend({ title: `${shown} needs you`, body: `${task.title}: stalled, ${s.reason}`, tag: `pm-stall-${task.id}`, url: `/#/board?task=${encodeURIComponent(task.id)}` })
     : 0
 

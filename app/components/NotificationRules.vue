@@ -4,6 +4,9 @@ import { LEVEL_EVENTS, compareEvents, exceptionLive, levelOf, sameNotificationTa
 useNotificationClock()
 useNotificationRekey()
 const rules = notificationRules
+// What an exception can get: a coordinator's own pushes and its project's, or one agent's.
+const COORDINATOR_TYPES: NotificationEvent[] = ['ask', 'review', 'stuck', 'finished', 'scheduled']
+const AGENT_TYPES: NotificationEvent[] = ['ask', 'finished']
 const now = notificationClock
 
 function setDefault(patch: { events?: NotificationEvent[], subagents?: boolean }) {
@@ -78,7 +81,7 @@ function removeAll() {
           <b>{{ name }}</b>
           <small class="notification-diff">{{ difference(e) }}</small>
         </div>
-        <NotificationLevel :events="eventsOf(e)" :muted="!!mutedUntil(e)" :label="tl(`Notifications: ${name}`, `Notifications : ${name}`)" @change="events => setException(e, { events, until: null })" />
+        <NotificationLevel :events="eventsOf(e)" :muted="!!mutedUntil(e)" :types="e.kind === 'coordinator' ? COORDINATOR_TYPES : AGENT_TYPES" :label="tl(`Notifications: ${name}`, `Notifications : ${name}`)" @change="events => setException(e, { events, until: null })" />
         <button type="button" class="settings-action" @click="removeException(e)">
           <UIcon name="i-lucide-x" />{{ t('Remove exception') }}<small class="muted">{{ tl(`Back to the default: ${defaultLevelLabel()}`, `Retour au défaut : ${defaultLevelLabel()}`) }}</small>
         </button>
