@@ -209,7 +209,10 @@ const countedCoordinators = computed(() => [
 ])
 // A machine's tab shows its initials; every known machine counts, shown or not,
 // so that a code stays the same when a tab is hidden or a machine goes offline.
-const barCodes = computed(() => machineCodes(machineBaseKeys.value.map(id => ({ id, name: barItemLabel(id) }))))
+// Herdr's state may list no machine: then it is the one shown in the session row.
+const barCodes = computed(() => machineCodes(machineBaseKeys.value.length
+  ? machineBaseKeys.value.map(id => ({ id, name: barItemLabel(id) }))
+  : [{ id: soloMachine.value.key, name: soloMachine.value.label }]))
 const barEntries = computed(() => machineBarShown.value.map((id) => {
   const n = countsTotal(tabCounts(countedRows.value, machineBarCoordinators.value ? countedCoordinators.value : [], barMachineSelection(id, machineGroups.value)))
   if (id === BAR_ALL) return { id, label: t('All'), code: undefined, status: null, title: undefined, n }
@@ -557,7 +560,7 @@ function resetListWidth() {
         >
           <UIcon v-if="machineGroups.some(g => g.id === b.id)" name="i-lucide-group" class="machine-bar-group" aria-hidden="true" />
           <i v-if="b.status" class="machine-bar-state" aria-hidden="true" />
-          <span class="machine-bar-label">{{ b.code ?? b.label }}</span>
+          <span class="machine-bar-label" :class="{ code: b.code }">{{ b.code ?? b.label }}</span>
           <b class="machine-bar-count">{{ b.n }}</b>
         </button>
       </UContextMenu>

@@ -198,6 +198,25 @@ describe('the machine bar on the home list', () => {
     expect(labels()).toEqual(['All', 'My-Studio', 'Laptop', 'ASAN'])
   })
 
+  it('shows the only machine\'s initials when the state lists no machine', async () => {
+    machineGroups.value = [{ id: '*group:studio', name: 'Studio', machines: [''] }]
+    herdrState.value = { ok: true, workspaces: workspaces.slice(0, 2), panes: panes.slice(0, 2) }
+    hostLabel.value = 'acme-syd-alice'
+    const w = await mountHome()
+    expect(w.findAll('.machine-bar-label').map(i => i.text())).toEqual(['All', 'Studio', 'ASA'])
+    expect(w.get('[data-bar-id=""]').attributes('aria-label')).toBe('acme-syd-alice 2')
+    hostLabel.value = ''
+  })
+
+  it('never caps the width of initials, only of names: a code\'s last character can be what differs', async () => {
+    const parts = 'a b c d e f g h i j k l m n o p'.split(' ')
+    herdrState.value = { ok: true, workspaces, panes, machines: [machine('', parts.join('-')), machine('laptop', parts.join('_')), machine('devbox', 'averyveryverylongname')] } as never
+    const w = await mountHome()
+    const labels = w.findAll('.machine-bar-label')
+    expect(labels.map(l => l.text())).toEqual(['All', 'ABCDEFGHIJKLMNOP1', 'ABCDEFGHIJKLMNOP2', 'averyveryverylongname'])
+    expect(labels.map(l => l.classes('code'))).toEqual([false, true, true, false])
+  })
+
   it('a tap shows that machine only, and the choice is kept on the device', async () => {
     const w = await mountHome()
     const shown = () => w.findAll('.state-group .card').map(c => c.attributes('data-pane'))

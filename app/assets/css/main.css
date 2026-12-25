@@ -569,6 +569,8 @@ body.short-bottom { --safe-bottom: 0px; }
 .machine-bar-indicator { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); pointer-events: none; transition: transform 260ms cubic-bezier(.22,.68,0,1), width 260ms cubic-bezier(.22,.68,0,1); }
 #home:has(.home-dragging) .machine-bar-indicator { transition: none; }
 .machine-bar-label { max-width: 16ch; overflow: hidden; text-overflow: ellipsis; }
+/* Initials show whole: what tells two machines apart can be their last character. */
+.machine-bar-label.code { max-width: none; }
 .machine-bar-state { width: 6px; height: 6px; flex: none; background: var(--green); }
 .machine-bar-item.connecting .machine-bar-state { background: var(--ochre); animation: pulse 1.2s ease-in-out infinite; }
 .machine-bar-item.offline .machine-bar-state { background: var(--rose); }
