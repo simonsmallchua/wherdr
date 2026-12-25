@@ -13,8 +13,9 @@ export const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 // The shell line that runs `codex <args>`: a plain exit ends the terminal as
 // before; an exit with a new Codex version leaves the label and a plain sh
 // (whatever the user's shell, so that the restart line is always sh's).
-export function codexLine(args: string[]): string {
-  return `v=$(codex --version 2>/dev/null); ${['codex', ...CODEX_NO_UPDATE, ...args].map(quote).join(' ')}; s=$?; `
+// `run`: shell words Codex is started through (KEEP, shared/sleepKeeper.ts).
+export function codexLine(args: string[], run = ''): string {
+  return `v=$(codex --version 2>/dev/null); ${run && `${run} `}${['codex', ...CODEX_NO_UPDATE, ...args].map(quote).join(' ')}; s=$?; `
     + `if [ "$(codex --version 2>/dev/null)" != "$v" ]; then hc label "$HC_TERMINAL_ID" ${CODEX_UPDATED_LABEL}=1 >/dev/null 2>&1; exec sh -i; fi; exit $s`
 }
 

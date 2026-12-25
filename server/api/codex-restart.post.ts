@@ -1,4 +1,5 @@
 import { CODEX_UPDATED_LABEL, codexLine, quote } from '../../shared/codexLaunch'
+import { KEEP } from '../../shared/sleepKeeper'
 import { PATH_SETUP } from '../utils/coreCreate'
 
 // "Your turn" card of a Codex that exited after updating itself: starts it again
@@ -17,7 +18,7 @@ export default defineApi(async (_event, b) => {
   }
   try {
     await deps.call('terminal.label', { terminal: p.coreAddress, labels: { [CODEX_UPDATED_LABEL]: '' } }, 8000)
-    await deps.call('terminal.send', { terminal: p.coreAddress, text: `exec sh -c ${quote(`${PATH_SETUP}; ${codexLine(args)}`)}` }, 30000)
+    await deps.call('terminal.send', { terminal: p.coreAddress, text: `exec sh -c ${quote(`${PATH_SETUP}; ${codexLine(args, KEEP)}`)}` }, 30000)
   } catch (e) { failure(e) } finally { deps.refresh() }
   return { ok: true }
 })

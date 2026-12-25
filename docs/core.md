@@ -481,6 +481,27 @@ Settings › Machines lists core's machines with their state, reconnects one
 SSH (`machine.add` with a target and an optional name, like `hc machine add`). The target must already accept this host's SSH login: wherdr never
 asks for a password, installs core on the machine, or accepts a `via` command.
 
+### The keeper
+
+Claude, Codex and omp, started from New or as a coordinator (Alfred included), run through a small
+Perl program, the keeper (`shared/sleepKeeper.ts`): the terminal's own process, with the agent as its
+foreground program. It ends as the agent ends, with the same exit code or signal, so nothing
+changes in use. The line runs on the terminal's own machine, so an agent started on a core machine has its
+keeper there. Where Perl is missing or the keeper fails to start, the agent runs directly. The keeper is
+handed over in the line itself, so it needs neither wherdr nor a file: agents go on through a wherdr
+restart, update or rollback. Task workers never go through it.
+
+It is there so that an idle agent can later give its memory back. **Nothing puts an agent to sleep
+yet.** When an agent ends while `~/.local/state/wherdr/sleep/<id>` exists on its machine
+(`<id>` is the terminal's `wherdr.keeper` label; the file holds the words of the command that takes
+the conversation up again, separated by NUL bytes), the keeper stays:
+
+- the terminal keeps its address, and core reports it idle;
+- the next message (a paste or typed text, then Enter) deletes the file and starts that command once,
+  with the message as its prompt. Opening the terminal, focus, mouse and arrow keys do not wake it;
+- messages sent while the agent starts are held until it is ready, then typed in order. For this a
+  woken agent runs in a terminal of its own, which the keeper relays.
+
 ## Agent actions
 
 The **…** menu of an agent holds Take control of this terminal, Reconnect, **Rename pane**,

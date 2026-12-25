@@ -11,6 +11,7 @@ import { runAlfredCommand } from '../server/utils/alfredCli'
 import { REMOTE_SCRIPT } from '../server/utils/pmVisibility'
 import { inTurn } from '../server/utils/terminalTurns'
 import { CREATE_SCRIPT, launched } from '../server/utils/pmLaunch'
+import { KEEP, KEEPER_LABEL, keeperSetup } from '../shared/sleepKeeper'
 import { forgetMemory } from '../server/utils/pmMemory'
 import { wakeReleased } from '../server/utils/pmRelease'
 import { execFileSync } from 'node:child_process'
@@ -418,7 +419,7 @@ describe('the main coordinator (WHR-398)', () => {
     expect(await fs.readFile(path.join(home, 'AGENTS.md'), 'utf8')).toContain('never type into its terminal')
     expect(runs[0]).toMatchObject({ cwd: home, labels: { 'wherdr.coordinator': MAIN }, env: { WHERDR_URL: 'http://127.0.0.1:7690' } })
     expect(runs[0]!.on).toBeUndefined()
-    expect(runs[0]!.line).toMatch(/exec 'claude' 'Follow .*give me another name\?"'$/)
+    expect(runs[0]!.line).toMatch(/} 'claude' 'Follow .*give me another name\?"'$/)
     // Renamed by Alfred, then restarted with another agent: same home, its files kept, the old session stopped.
     await fs.writeFile(path.join(home, 'identity.md'), 'Name: Jeeves\n')
     await fs.writeFile(path.join(home, 'memory.md'), '- likes short answers\n')
@@ -430,7 +431,7 @@ describe('the main coordinator (WHR-398)', () => {
     expect(await alfredView(d)).toEqual({ name: 'Jeeves', program: 'codex', ran: 'codex', terminal: 'host/t2' })
     // No program given: the one picked last.
     await startCoordinator(d, MAIN, {}, { local: 'http://127.0.0.1:7690' })
-    expect(runs[2]!.line).toMatch(/exec 'codex' '-c' 'check_for_update_on_startup=false' '-C'/)
+    expect(runs[2]!.line).toMatch(/} 'codex' '-c' 'check_for_update_on_startup=false' '-C'/)
     // Card outcomes saved while it was stopped: one Codex prompt argument, its turn a card's (WHR-512).
     await store.saveCoordinator({ ...(await store.coordinator(MAIN))!, cardNotes: ['Applied: New project WEB'] })
     await startCoordinator(d, MAIN, {}, { local: 'http://127.0.0.1:7690' })
@@ -456,7 +457,7 @@ describe('the main coordinator (WHR-398)', () => {
     }
     const d = { store, call, machines: () => [], alfredHome: path.join(dir, 'alfred'), pollMs: 1 } as never
     await startCoordinator(d, MAIN, { program: 'omp' }, { local: 'http://127.0.0.1:7690' })
-    expect(lines[0]).toMatch(/exec 'omp'$/)
+    expect(lines[0]).toMatch(/} 'omp'$/)
     await vi.waitFor(() => expect(sent).toEqual([expect.stringContaining('give me another name?')]))
   })
 
@@ -819,7 +820,10 @@ describe('role files', () => {
     // Its memory is its own: created only when missing, so a restart or another program keeps it.
     expect(scripts.get('/h/.wherdr/pm/coordinators/CO/memory.md')).toBe(CREATE_SCRIPT)
     expect(runs[0]).toMatchObject({ cwd: '/h/.wherdr/pm/coordinators/CO', labels: { 'wherdr.coordinator': 'CO' }, env: { DISABLE_AUTOUPDATER: '1', WHERDR_URL: urls.local } })
-    expect(runs[0]!.line).toContain(`export PATH='/h/.wherdr/pm/coordinators/CO/bin':"$PATH"; exec 'claude' '--model' 'opus' '--add-dir' '/src/co'`)
+    // Through its keeper, named by the terminal's label (shared/sleepKeeper.ts).
+    const keeper = (runs[0]!.labels as Record<string, string>)[KEEPER_LABEL]!
+    expect(keeper).toMatch(/^k[0-9a-f]{32}$/)
+    expect(runs[0]!.line).toContain(`export PATH='/h/.wherdr/pm/coordinators/CO/bin':"$PATH"; ${keeperSetup(keeper)}; exec ${KEEP} 'claude' '--model' 'opus' '--add-dir' '/src/co'`)
     const fresh = (runs[0]!.env as { WHERDR_PM_TOKEN: string }).WHERDR_PM_TOKEN
     await refused(cli(['list']), 'Unknown coordinator token')
     await expect(cli(['list'], undefined, fresh)).resolves.toBeTruthy()
@@ -876,7 +880,7 @@ describe('role files', () => {
     await store.saveTask({ ...task, state: 'working', step: state(5, { since: 1, yourTurn: { reason: 'timeout', badge: 'Check deploy: over 90m' } }) })
     await askCoordinator({ ...deps, call } as typeof deps, task.id, urls)
     expect(runs.map(r => r.method)).toEqual(['terminal.run', 'terminal.kill'])
-    expect(runs[0]!.line).toMatch(/exec 'claude' .*'Check where CO-1 \(Fix\) stands at its deploy step/)
+    expect(runs[0]!.line).toMatch(/} 'claude' .*'Check where CO-1 \(Fix\) stands at its deploy step/)
     expect(runs[1]).toMatchObject({ terminal: 'host/t2' })
   })
 
@@ -887,7 +891,7 @@ describe('role files', () => {
     await setCoordinatorAgent(store, 'CO', { program: 'claude', model: 'sonnet' })
     await startCoordinator(deps, 'CO', {}, urls)
     // Its model chosen with it (the setup window's step 2), kept for a resume; an invalid one is dropped.
-    expect(runs[0]!.line).toMatch(/exec 'claude' '--model' 'sonnet' '--add-dir' '\/src\/co'$/)
+    expect(runs[0]!.line).toMatch(/} 'claude' '--model' 'sonnet' '--add-dir' '\/src\/co'$/)
     expect(await store.coordinator('CO')).toMatchObject({ ran: { program: 'claude', model: 'sonnet' } })
     expect((await setCoordinatorAgent(store, 'CO', { program: 'claude', model: '-rf /' })).agent).toEqual({ program: 'claude' })
     await setCoordinatorAgent(store, 'CO', { program: 'codex' })
@@ -915,11 +919,11 @@ describe('role files', () => {
     await startCoordinator(deps, 'CO', { resume: true }, urls, ['A task was reported'])
     expect(runs[1]).toMatchObject({ cwd: '/h/.wherdr/pm/coordinators/CO', labels: { 'wherdr.coordinator': 'CO' } })
     // Its message is typed once it is ready: a word after `resume --last` would be read as a session.
-    expect(runs[1]!.line).toMatch(/exec 'codex' '-c' 'check_for_update_on_startup=false' '-C' '\/h\/\.wherdr\/pm\/coordinators\/CO' .*'permissions\.wherdr\.network\.enabled=true' 'resume' '--last'$/)
+    expect(runs[1]!.line).toMatch(/} 'codex' '-c' 'check_for_update_on_startup=false' '-C' '\/h\/\.wherdr\/pm\/coordinators\/CO' .*'permissions\.wherdr\.network\.enabled=true' 'resume' '--last'$/)
     expect(await store.coordinator('CO')).toMatchObject({ ran: { program: 'codex' }, agent: { program: 'claude' }, terminal: 'host/t6' })
     await startCoordinator(deps, 'CO', {}, urls)
     await startCoordinator(deps, 'CO', { resume: true }, urls)
-    expect(runs.filter(r => r.method === 'terminal.run').at(-1)!.line).toMatch(/exec 'claude' '--continue' '--add-dir' '\/src\/co'$/)
+    expect(runs.filter(r => r.method === 'terminal.run').at(-1)!.line).toMatch(/} 'claude' '--continue' '--add-dir' '\/src\/co'$/)
   })
 
   it('preflights a custom Antigravity model on the project host, then saves it and types the first message', async () => {
@@ -1026,10 +1030,10 @@ describe('role files', () => {
     const { runs, deps } = fakeCore()
     const line = () => String(runs.filter(r => r.method === 'terminal.run').at(-1)!.line)
     await startCoordinator(deps, 'CO', { program: 'omp' }, urls, ['A task was reported'])
-    expect(line()).toMatch(new RegExp(`exec 'omp' '--tools' '${OMP_COORDINATOR_TOOLS}' '--add-dir' '/src/co' '--append-system-prompt' '[^']*coordinator, not a worker[^']*' '[^]*A task was reported[^]*'$`))
+    expect(line()).toMatch(new RegExp(`} 'omp' '--tools' '${OMP_COORDINATOR_TOOLS}' '--add-dir' '/src/co' '--append-system-prompt' '[^']*coordinator, not a worker[^']*' '[^]*A task was reported[^]*'$`))
     expect(line()).not.toContain('--continue')
     await startCoordinator(deps, 'CO', { resume: true }, urls)
-    expect(line()).toMatch(new RegExp(`exec 'omp' '--tools' '${OMP_COORDINATOR_TOOLS}' '--add-dir' '/src/co' '--append-system-prompt' '[^']*coordinator, not a worker[^']*' '--resume=/h/.omp/agent/sessions/x/CO.jsonl'$`))
+    expect(line()).toMatch(new RegExp(`} 'omp' '--tools' '${OMP_COORDINATOR_TOOLS}' '--add-dir' '/src/co' '--append-system-prompt' '[^']*coordinator, not a worker[^']*' '--resume=/h/.omp/agent/sessions/x/CO.jsonl'$`))
   })
 
   it('a restart of omp with no session file yet starts a new conversation, for a coordinator and for Alfred', async () => {
@@ -1046,7 +1050,7 @@ describe('role files', () => {
     await vi.waitFor(() => expect(greetings()).toBeGreaterThan(0))
     const before = greetings()
     await startCoordinator(noSession, MAIN, { resume: true }, urls)
-    expect(line()).toMatch(/exec 'omp'$/)
+    expect(line()).toMatch(/} 'omp'$/)
     await vi.waitFor(() => expect(greetings()).toBeGreaterThan(before))
   })
 
@@ -1073,7 +1077,7 @@ describe('role files', () => {
     await startCoordinator(deps, 'NW', { program: 'claude' }, urls)
     const line = String(runs[0]!.line)
     const quoted = `'${FIRST_REPLY.replace(/'/g, `'\\''`)}'`
-    expect(line).toContain(`exec 'claude' '--add-dir' '/src/nw' '--' ${quoted}`)
+    expect(line).toContain(`} 'claude' '--add-dir' '/src/nw' '--' ${quoted}`)
     expect(line.endsWith(quoted)).toBe(true)
     // Its delivery logs in the background: wait for it, or afterEach removes the folder under it (ENOTEMPTY).
     await expect.poll(async () => (await store.projectLog('NW')).map(e => e.text)).toContain('first message given at its start, its session is up')

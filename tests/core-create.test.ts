@@ -93,7 +93,7 @@ describe('core creation', () => {
   it('starts an installed agent CLI through the machine shell, not an uninstalled one', async () => {
     const t = setup(() => ({ address: 't3' }))
     expect(await coreCreate(t.deps, { kind: 'claude', cwd: '/home/u' })).toMatchObject({ pane_id: 'w2:p2', name: 'claude' })
-    expect(t.runs()[0]![1].line).toMatch(/exec claude$/)
+    expect(t.runs()[0]![1].line).toMatch(/} claude$/)
     expect(t.runs()[0]![1].on).toBeUndefined()
     await expect(coreCreate(t.deps, { kind: 'gemini', cwd: '/home/u' })).rejects.toMatchObject({ code: 'not_installed' })
     expect(t.runs()).toHaveLength(1)
@@ -185,14 +185,14 @@ describe('resume and first message', () => {
   it('resumes through the CLI argv, only for the agents that have one and only when asked', async () => {
     let t = setup(() => ({ address: 't3' }))
     await coreCreate(t.deps, { kind: 'claude', cwd: '/home/u', resume: true })
-    expect(t.runs()[0]![1].line).toMatch(/exec claude --continue$/)
+    expect(t.runs()[0]![1].line).toMatch(/} claude --continue$/)
     t = setup(() => ({ address: 't3' }))
     await coreCreate(t.deps, { kind: 'codex', cwd: '/home/u', resume: true })
     // Codex: its update check off, and a line that keeps the terminal when an update ends it.
     expect(t.runs()[0]![1].line).toContain(`'codex' '-c' 'check_for_update_on_startup=false' 'resume' '--last'; s=$?;`)
     t = setup(() => ({ address: 't3' }))
     await coreCreate(t.deps, { kind: 'claude', cwd: '/home/u' })
-    expect(t.runs()[0]![1].line).toMatch(/exec claude$/)
+    expect(t.runs()[0]![1].line).toMatch(/} claude$/)
   })
   it('sends the first message once, after the answer, when the agent is idle', async () => {
     const t = setup(idle())
