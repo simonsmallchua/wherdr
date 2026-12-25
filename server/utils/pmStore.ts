@@ -52,6 +52,7 @@ import { FEATURE, SHARED_FIELDS, backToWorkspace, effectiveProject, followShared
 import type { MapFile } from '../../shared/pm/workspaceMap'
 import { DATA_DIR } from './env'
 import { writeFileAtomic, writeJsonAtomic } from './atomicWrite'
+import type { EnvApproval } from './pmEnvTrust'
 import { createWorkflowRenameTransaction } from './pmWorkflowRenameTransaction'
 import { automationTypeReferences, keepRenameProposalState, readRenameBase, recordWorkflowAnswer, renameProposalAnswer, workflowRenameWrites, type WorkflowRenameLog } from './pmWorkflowRenameReferences'
 
@@ -167,7 +168,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     tasks: path.join(dir, 'tasks'), runs: path.join(dir, 'runs'), receipts: path.join(dir, 'receipts'), shots: path.join(dir, 'shots'),
     workflows: path.join(dir, 'workflows'), workflowLog: path.join(dir, 'workflow-log'),
     coordinators: path.join(dir, 'coordinators'), replies: path.join(dir, 'replies'), wakes: path.join(dir, 'wakes.jsonl'), automations: path.join(dir, 'automations'),
-    incidents: path.join(dir, 'incidents.json'), maps: path.join(dir, 'maps'),
+    incidents: path.join(dir, 'incidents.json'), maps: path.join(dir, 'maps'), envTrust: path.join(dir, 'env-trust'),
   }
   const renameTransaction = createWorkflowRenameTransaction(dir)
   const read = renameTransaction.read
@@ -241,6 +242,8 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   const workflowLogFile = (key: string) => path.join(files.workflowLog, `${key}.json`)
   const coordinatorFile = (key: string) => path.join(files.coordinators, `${key}.json`)
   const readCoordinator = (key: string) => readJson<CoordinatorRecord>(coordinatorFile(key))
+  // The recipes the user approved: a file each. Its project removed, they go with it.
+  const dropEnvApprovals = (key: string) => fs.rm(path.join(files.envTrust, key), { recursive: true, force: true })
   const readLog = async (file: string) => (await readJson<{ entries?: LogEntry[] }>(file))?.entries ?? []
   const appendLog = async (file: string, line: LogEntry) => {
     const before = await readJson<WorkflowRenameLog>(file)
@@ -902,6 +905,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       if (list.some(p => p.machine === project.machine && p.path === folder && !(isWorkspace(p) && p.key === ws.fields.workspace))) throw new HerdrError('exists', 'This folder is already a project')
       // A removed project's workflow and log under the same key are not the new one's.
       await Promise.all([workflowFile(fields.key), workflowLogFile(fields.key)].map(f => fs.rm(f, { force: true })))
+      await dropEnvApprovals(fields.key)
       let added: Project = ws.fields.workspace
         ? { key: fields.key, name: fields.name, color: fields.color ?? defaultColor(list, ws.fields.workspace), machine: fields.machine, path: folder, workspace: ws.fields.workspace, addedAt: Date.now() }
         : { ...fields, ...ws.fields, color: fields.color ?? defaultColor(list), path: folder, ...(git && !ws.fields.kind ? {} : { git: false as const }), addedAt: Date.now() }
@@ -1099,8 +1103,17 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       const { list, i } = await findProject(key)
       const why = removeRefusal(list[i]!.key, list, await tasks())
       if (why) throw new HerdrError('refused', why)
-      list.splice(i, 1)
+      const [gone] = list.splice(i, 1)
       await saveProjects(list)
+      await dropEnvApprovals(gone!.key)
+    }),
+
+    // name: a valid recipe's (envRecipe.ts). A file that cannot be read is no approval.
+    envApproval: (key: string, name: string) => readJson<EnvApproval>(path.join(files.envTrust, key, `${name}.json`)).catch(() => null),
+    envApproved: async (key: string) => (await fs.readdir(path.join(files.envTrust, key)).catch(() => [])).length > 0,
+    saveEnvApproval: (key: string, name: string, a: EnvApproval) => write(async () => {
+      const { list, i } = await findProject(key)
+      await writeJson(path.join(files.envTrust, list[i]!.key, `${name}.json`), { v: 1, ...a })
     }),
 
     // replace: the caller opened this template and means to change it. Without

@@ -49,6 +49,7 @@ const inherited = ref('') // a member's workspace, when it runs that workspace's
 const loadedRename = shallowRef<CoordinatorView['proposal']>()
 const log = ref<LogEntry[]>([])
 const ready = ref<Record<string, string>>({}) // each other machine's last readiness check
+const envApproved = ref(false) // an environment recipe was approved: read again when shown
 const loaded = ref(false)
 const error = ref('')
 const busy = ref('')
@@ -60,12 +61,13 @@ const others = computed(() => (props.projects ?? []).filter(x => x.key !== p.val
 const last = shallowRef(props.project)
 watch(() => props.project, (v) => { last.value = v })
 async function read() {
-  const r = await api<{ workflow: Template | null, inherited?: string, log: LogEntry[], ready?: Record<string, string>, proposal?: CoordinatorView['proposal'] }>(`/api/pm/project?key=${encodeURIComponent(p.value.key)}`)
+  const r = await api<{ workflow: Template | null, inherited?: string, log: LogEntry[], ready?: Record<string, string>, envApproved?: boolean, proposal?: CoordinatorView['proposal'] }>(`/api/pm/project?key=${encodeURIComponent(p.value.key)}`)
   workflow.value = r.workflow
   inherited.value = r.inherited ?? ''
   loadedRename.value = r.proposal?.renames ? r.proposal : undefined
   log.value = r.log
   ready.value = r.ready ?? {}
+  envApproved.value = r.envApproved === true
 }
 async function load(x = p.value) {
   await read()
@@ -339,6 +341,10 @@ watch(() => `${props.tab}|${route.query.target}|${!!sheet.value}`, async () => {
   if (el && uiTarget(route.query.target) === id) { el.scrollIntoView({ block: 'nearest' }); endHalo = showHalo(el) }
 }, { immediate: true })
 onBeforeUnmount(() => endHalo())
+const showBase = () => {
+  const el = sheet.value!.querySelector<HTMLElement>('[data-testid="pm-base"]')!
+  el.scrollIntoView({ block: 'center' }); endHalo(); endHalo = showHalo(el)
+}
 const reviewed = (accepted: boolean) => {
   if (accepted) workflowChanged()
   else loadedRename.value = undefined
@@ -592,6 +598,10 @@ async function remove() {
           <span class="field-label pm-later">{{ tl('Machines') }}</span>
           <ProjectFollow :project="last" field="machines" :workspace="wsName" @followed="followed" />
           <ProjectMachines :project="p" :ready="ready" :workspace="wsName" @changed="emit('changed')" />
+          <template v-if="loaded && p.git !== false">
+            <span class="field-label pm-later">{{ tl('Environment recipes') }}</span>
+            <EnvRecipes :key="last.base" :project="p.key" :inherits="follows('base') ? wsName : ''" :auto="envApproved" @base="showBase" />
+          </template>
           <span class="field-label pm-later">{{ tl('Shown in') }}</span>
           <ProjectShownIn :project="p" />
         </template>

@@ -9,16 +9,22 @@ export const ENV_FILE = 'recipe.json'
 export const ENV_SCRIPTS = ['create', 'destroy', 'list'] as const
 export const MAX_ENV_FILE = 64 * 1024 // bytes: its files are shown before a yes
 export const MAX_ENV_FILES = 50 // per recipe
+export const MAX_ENV_READ = 2 * 1024 * 1024 // bytes, a project's recipes together
 
 // A line of `git ls-tree -r -l`, its path from the recipe's folder ('' : the folder itself is a link or a submodule).
 export interface EnvEntry { path: string, mode: string, sha: string, size: number }
+// mode: git's. text: its content (a link's target); none when it cannot be read, always an error.
+export interface EnvFile { path: string, size: number, mode: string, text?: string }
 export interface EnvRecipe {
   name: string
   description?: string
   env?: string[] // variables of the wherdr host its scripts ask for, by name
-  files: { path: string, size: number }[]
+  files: EnvFile[]
   errors: WorkflowError[] // none: the recipe is valid
 }
+// As the user sees it. hash: what a yes answers, on a valid recipe only. approved: when,
+// for these very files. was: the files last approved, when they differ.
+export interface EnvRecipeView extends EnvRecipe { hash?: string, approved?: number, was?: EnvFile[] }
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
 const PATH_RE = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/
@@ -65,13 +71,13 @@ function readSettings(text: string, errors: WorkflowError[]): Pick<EnvRecipe, 'd
   return { ...(text200 ? { description: description as string } : {}), ...(names ? { env: [...new Set(env as string[])] } : {}) }
 }
 
-// contents: the text of recipe.json and each link's target, by sha.
+// contents: the text of each file and each link's target, by sha; none for one that is not text.
 export function checkEnvRecipe(name: string, entries: EnvEntry[], contents: Map<string, string>): EnvRecipe {
   const errors: WorkflowError[] = []
   const add = (path: string, message: string) => { errors.push({ path, message }) }
   const files = new Map(entries.map(e => [e.path, e]))
   if (!NAME_RE.test(name)) add(name, 'a recipe\'s name has a-z, 0-9 and -, 32 at most')
-  const listed = entries.map(({ path, size }) => ({ path, size })).slice(0, MAX_ENV_FILES)
+  const listed = entries.map(({ path, size, mode, sha }) => ({ path, size, mode, text: contents.get(sha) })).slice(0, MAX_ENV_FILES)
   if (files.has('')) { add(name, 'must be a folder, not a link or a submodule'); return { name, files: [], errors } }
   if (entries.length > MAX_ENV_FILES) add(name, `more than ${MAX_ENV_FILES} files`)
   for (const e of entries.slice(0, MAX_ENV_FILES)) {
@@ -79,6 +85,7 @@ export function checkEnvRecipe(name: string, entries: EnvEntry[], contents: Map<
     else if (isLink(e)) { const why = linkError(e, contents.get(e.sha), files); if (why) add(e.path, why) }
     else if (!isFile(e)) add(e.path, 'not a file (a submodule)')
     else if (e.size > MAX_ENV_FILE) add(e.path, `larger than ${MAX_ENV_FILE / 1024} KB`)
+    else if (!contents.has(e.sha)) add(e.path, 'not text: you could not read it before you approve it')
   }
   const script = (s: string) => {
     const e = files.get(s)

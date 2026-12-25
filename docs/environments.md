@@ -1,7 +1,7 @@
 # Environment recipes
 
 A recipe says how to make and remove a disposable environment, such as a container, for one task.
-**wherdr only reads and checks recipes for now: it runs none, and no task can use one.** The
+**wherdr only reads, checks and has you approve recipes: it runs none, and no task can use one.** The
 scripts' contract below may still change until it does.
 
 ## Where a recipe lives
@@ -25,8 +25,8 @@ a folder). The read uses a temporary repository of its own, so the clone's git c
 objects play no part. Your own git config on that machine (`~/.gitconfig`: ssh command, credential
 helpers) still applies, to log in to origin: a login set only in the clone's config is not used.
 
-A file is 64 KB at most, and a recipe has 50 files at most. A link must point directly to a file
-of the same folder.
+A file is text (UTF-8), 64 KB at most; a recipe has 50 files at most, and a project's recipes 2 MB
+together. A link must point directly to a file of the same folder.
 
 `recipe.json` takes these fields and no other:
 
@@ -35,10 +35,19 @@ of the same folder.
 - `env`: optional, the names of the variables the scripts need from the wherdr host. Names only,
   never a value; none starts with `WHERDR_`.
 
-## Check a project's recipes
+## Check and approve a project's recipes
 
-Open `/api/pm/env-recipes?key=<KEY>` on your wherdr while signed in. It answers the base branch,
-the commit it read and each recipe with its files and `errors`; an empty `errors` is a valid recipe.
+Settings › Projects › the project › General › **Environment recipes**. *Read recipes* fetches the base
+branch and shows each recipe's errors, or its files and **Approve**. It is read by itself only once
+you approved a recipe of the project.
+
+- The approval covers the content, name and mode of every file, not what a script downloads. wherdr
+  keeps the approved copy in its data folder; only that copy will ever run. When a file changes on
+  the base branch, before or after your yes, the recipe shows what changed and asks again.
+- A character that does not show (a control or direction mark) is written out, as `⟨U+202E⟩`.
+- Only you approve: an agent's token is refused, Alfred's too.
+- If the base branch is not on origin (a workspace's member takes its workspace's), nothing can be
+  read: the card leads to the **Base branch** setting.
 
 ## What the scripts will get and answer
 

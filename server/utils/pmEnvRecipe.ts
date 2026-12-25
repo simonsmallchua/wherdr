@@ -1,7 +1,7 @@
 // A project's environment recipes (shared/pm/envRecipe.ts), read from its base
 // branch's commit on origin, fetched now: never its clone's working files, a local
 // branch or a task's, which an agent can change. Reads and checks only: nothing runs.
-import { ENV_DIR, ENV_FILE, MAX_ENV_FILE, checkEnvRecipe, parseEnvTree, type EnvRecipe } from '../../shared/pm/envRecipe'
+import { ENV_DIR, MAX_ENV_FILE, MAX_ENV_READ, checkEnvRecipe, parseEnvTree, type EnvRecipe } from '../../shared/pm/envRecipe'
 import { taskBase, workflowBase } from '../../shared/pm/run'
 import type { Template } from '../../shared/pm/workflow'
 import type { Project } from '../../shared/pm/project'
@@ -17,7 +17,7 @@ const MAX_LINES = 1000
 // helpers are how they log in to origin. ext:: and other helper addresses are refused.
 // It gets one commit without its files, then the recipes' files: the base (else origin's
 // default branch), its commit, the recipes' files as ls-tree lists them, then "=<sha>
-// <base64>" for each recipe.json and link.
+// <base64>" for each file and link not too large.
 const ENV_READ_SCRIPT = `export GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 GIT_ALLOW_PROTOCOL=file:git:http:https:ssh LC_ALL=C
 base=$2
 git -C "$1" -c core.fsmonitor=false rev-parse --git-dir >/dev/null 2>&1 || exit 3
@@ -46,7 +46,9 @@ awk '$2 == "blob" { print $3 }' "$t/tree" | sort -u >"$t/want"
 g -c fetch.negotiationAlgorithm=noop fetch -q --filter=blob:none --no-tags --no-write-fetch-head --no-recurse-submodules --stdin o <"$t/want" 2>/dev/null || exit 7
 g -c core.quotePath=true ls-tree -r -l --full-tree "$c" -- ${ENV_DIR}/ >"$t/tree" || exit 7
 cat "$t/tree"
-for s in $(awk '$1 == "120000" && $4 <= 4096 || $4 <= ${MAX_ENV_FILE} && $5 ~ "^${ENV_DIR}/[^/]+/${ENV_FILE}$" { print $3 }' "$t/tree" | sort -u); do
+awk '$2 == "blob" && $4 <= ($1 == "120000" ? 4096 : ${MAX_ENV_FILE}) { print $3, $4 }' "$t/tree" | sort -u >"$t/want"
+awk '{ n += $2 } END { exit (n > ${MAX_ENV_READ}) }' "$t/want" || exit 10
+for s in $(cut -d' ' -f1 "$t/want"); do
   g cat-file blob "$s" >"$t/blob" || exit 7
   printf '=%s %s\\n' "$s" "$(base64 <"$t/blob" | tr -d '\\n')"
 done`
@@ -58,6 +60,7 @@ const WHY: Record<number, string> = {
   7: 'Could not read the recipes from origin',
   8: `More than ${MAX_LINES} files in ${ENV_DIR}`,
   9: 'Origin\'s address starts with a dash: git would read it as an option',
+  10: `The files in ${ENV_DIR} are larger than ${MAX_ENV_READ / 1024 / 1024} MB together`,
 }
 
 export async function envRecipes(deps: Pick<CoreAdminDeps, 'call' | 'machines'>, p: Pick<Project, 'machine' | 'path' | 'base' | 'git'>, t: Template | null): Promise<{ base: string, commit: string, recipes: EnvRecipe[] }> {
@@ -65,12 +68,13 @@ export async function envRecipes(deps: Pick<CoreAdminDeps, 'call' | 'machines'>,
   // The branch new tasks start from (startBase), whatever their type.
   const base = taskBase({}, p) ?? Object.keys(t?.taskTypes ?? {}).map(k => workflowBase(t, k)).find(Boolean) ?? ''
   const r = await exec(deps, machineOn(deps, p.machine).on, ENV_READ_SCRIPT, [p.path, base], undefined, 60)
-  if (r.code === 6) throw new HerdrError('refused', `The base branch ${r.out} is not on origin`)
+  if (r.code === 6) throw new HerdrError('no_base', `The base branch ${r.out} is not on origin`)
   if (r.code !== 0) throw new HerdrError('refused', WHY[r.code ?? 5] ?? WHY[7]!)
   const [from = '', commit = '', ...lines] = r.out.split('\n')
-  const contents = new Map(lines.filter(l => l.startsWith('=')).map((l) => {
-    const [sha = '', text = ''] = l.slice(1).split(' ')
-    return [sha, Buffer.from(text, 'base64').toString('utf8')]
+  const contents = new Map(lines.filter(l => l.startsWith('=')).flatMap((l) => {
+    const [sha = '', b64 = ''] = l.slice(1).split(' ')
+    const bytes = Buffer.from(b64, 'base64'), text = bytes.toString('utf8')
+    return bytes.includes(0) || !Buffer.from(text).equals(bytes) ? [] : [[sha, text] as const]
   }))
   return { base: from, commit, recipes: [...parseEnvTree(lines.join('\n'))].map(([name, entries]) => checkEnvRecipe(name, entries, contents)) }
 }

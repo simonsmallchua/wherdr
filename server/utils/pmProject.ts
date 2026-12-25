@@ -45,7 +45,7 @@ export async function projectView(store: PmStore, key: string) {
   const shared = !saved && p.workspace ? await store.workflow(p.key) : null
   const inherited = shared && !isDefaultWorkflow(shared) ? ownWorkflow(shared) : null
   return {
-    project: p, workflow: saved ?? inherited, ...(inherited ? { inherited: p.workspace } : {}), log: await store.workflowLog(p.key), ready,
+    project: p, workflow: saved ?? inherited, ...(inherited ? { inherited: p.workspace } : {}), log: await store.workflowLog(p.key), ready, ...(await store.envApproved(p.key) ? { envApproved: true } : {}),
     ...(proposal ? { proposal: {
       diff: proposal.diff, at: proposal.at, base: proposal.base, ...(proposal.said ? { said: proposal.said } : {}),
       ...(proposal.renames ? { id: proposal.id, renames: proposal.renames, by: proposal.by, saidAt: proposal.saidAt, template: proposal.template, changes: proposal.changes } : {}),

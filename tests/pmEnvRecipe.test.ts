@@ -6,13 +6,18 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ENV_DIR, MAX_ENV_FILE } from '../shared/pm/envRecipe'
 import type { Template } from '../shared/pm/workflow'
 import { envRecipes } from '../server/utils/pmEnvRecipe'
+import { approveEnvRecipe, envRecipesView } from '../server/utils/pmEnvTrust'
+import { ALFRED_TOKEN_FILE, issueAlfredToken, issueToken } from '../server/utils/pmCoordinator'
+import { projectView } from '../server/utils/pmProject'
+import { createPmStore } from '../server/utils/pmStore'
+import { envDiff } from '../app/utils/envDiff'
 
 const EXAMPLE = path.resolve(__dirname, '../docs/examples/environments/docker')
 let dir: string, repo: string, clone: string
 
 const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=user@example.com', '-c', 'commit.gpgsign=false', ...a], { stdio: 'pipe' }).toString().trim()
 const at = (name: string, file: string) => path.join(repo, ENV_DIR, name, file)
-const put = (name: string, file: string, text: string, mode = 0o644) => {
+const put = (name: string, file: string, text: string | Buffer, mode = 0o644) => {
   fs.mkdirSync(path.dirname(at(name, file)), { recursive: true })
   fs.writeFileSync(at(name, file), text)
   fs.chmodSync(at(name, file), mode)
@@ -28,7 +33,7 @@ const push = (branch = 'main') => { git(repo, 'add', '-A'); git(repo, 'commit', 
 const deps = {
   machines: () => [{ key: '', label: 'host', local: true }],
   call: (_m: string, p: { argv: string[] }) => new Promise((resolve) => {
-    execFile(p.argv[0]!, p.argv.slice(1), (e, stdout, stderr) => resolve({ code: e ? Number(e.code) : 0, stdout: Buffer.from(stdout).toString('base64'), stderr: Buffer.from(stderr).toString('base64') }))
+    execFile(p.argv[0]!, p.argv.slice(1), { maxBuffer: 8e6 }, (e, stdout, stderr) => resolve({ code: e ? Number(e.code) : 0, stdout: Buffer.from(stdout).toString('base64'), stderr: Buffer.from(stderr).toString('base64') }))
   }),
 } as unknown as Parameters<typeof envRecipes>[0]
 const read = (p: { base?: string, git?: false, path?: string } = {}, t: Template | null = null) => envRecipes(deps, { machine: '', path: clone, ...p }, t)
@@ -232,6 +237,89 @@ describe('environment recipes', () => {
     await expect(read()).rejects.toThrow('has no origin')
     await expect(read({ git: false })).rejects.toThrow('not a git repository')
     await expect(read({ path: '/' })).rejects.toThrow('not a git repository')
+  })
+})
+
+describe('the approval of a recipe', () => {
+  let store: ReturnType<typeof createPmStore>
+  const see = async () => (await envRecipesView(deps, store, 'WEB')).recipes[0]!
+  const approve = (hash?: string, token?: string, name = 'docker') => approveEnvRecipe(deps, store, { key: 'WEB', name, hash }, token)
+  beforeEach(async () => {
+    recipe('docker'); push()
+    store = createPmStore(path.join(dir, 'projects'))
+    await store.setEnabled(true)
+    fs.writeFileSync(store.files.projects, JSON.stringify({ v: 1, projects: [{ key: 'WEB', name: 'Web', machine: '', path: clone, addedAt: 1 }] }))
+  })
+
+  it('holds for the files shown, and one changed byte of a script removes it', async () => {
+    const first = await see()
+    expect([first.errors, first.approved, first.was, (await projectView(store, 'WEB')).envApproved]).toEqual([[], undefined, undefined, undefined])
+    expect((await approve(first.hash)).recipes[0]!.approved).toBeGreaterThan(0)
+    expect([(await see()).approved! > 0, (await projectView(store, 'WEB')).envApproved]).toEqual([true, true])
+    put('docker', 'create', '#!/bin/zh\n', 0o755); push()
+    const next = await see()
+    expect([next.approved, next.was!.find(f => f.path === 'create')!.text]).toEqual([undefined, '#!/bin/sh\n'])
+    expect((await approve(next.hash)).recipes[0]!.approved).toBeGreaterThan(0)
+  })
+
+  it('is asked again for a new file, a removed one, or another mode', async () => {
+    put('docker', 'notes', 'a'); push()
+    await approve((await see()).hash)
+    for (const change of [() => put('docker', 'extra', '', 0o755), () => fs.rmSync(at('docker', 'notes')), () => put('docker', 'extra', '')]) {
+      change(); push()
+      const r = await see()
+      expect([r.approved, !!r.was]).toEqual([undefined, true])
+      await approve(r.hash)
+    }
+  })
+
+  it('is refused when the recipe changed after it was shown, is not valid, or is not there', async () => {
+    const { hash } = await see()
+    put('docker', 'list', '#!/bin/sh\nrm x\n', 0o755); push()
+    await expect(approve(hash)).rejects.toMatchObject({ code: 'changed' })
+    put('docker', 'list', '#!/bin/sh\n'); push()
+    expect((await see()).hash).toBeUndefined()
+    await expect(approve(undefined)).rejects.toMatchObject({ code: 'changed' })
+    await expect(approve(hash, undefined, '../WEB')).rejects.toMatchObject({ code: 'changed' })
+    expect(fs.existsSync(store.files.envTrust)).toBe(false)
+  })
+
+  it('is never given with an agent\'s token, Alfred\'s included', async () => {
+    const { hash } = await see()
+    await issueAlfredToken(store, dir)
+    for (const token of [await issueToken(store, 'WEB'), fs.readFileSync(path.join(dir, ALFRED_TOKEN_FILE), 'utf8').trim(), ''])
+      await expect(approve(hash, `Bearer ${token}`)).rejects.toMatchObject({ code: 'forbidden' })
+    expect((await see()).approved).toBeUndefined()
+  })
+
+  it('goes with its project, and a damaged one is no approval', async () => {
+    await approve((await see()).hash)
+    const file = path.join(store.files.envTrust, 'WEB/docker.json')
+    fs.writeFileSync(file, '{')
+    expect((await see()).approved).toBeUndefined()
+    await store.removeProject('WEB')
+    expect(fs.existsSync(path.dirname(file))).toBe(false)
+  })
+
+  it('takes no file that cannot be shown, nor more than 2 MB in all', async () => {
+    put('docker', 'blob', Buffer.from([0x23, 0xff, 0x0a]), 0o755); put('docker', 'nul', 'a\0b', 0o755); push()
+    expect((await see()).errors.map(e => e.path)).toEqual(['blob', 'nul'])
+    for (let i = 0; i < 33; i++) put('docker', `f${i}`, String(i).padEnd(64 * 1024, 'x'))
+    push()
+    await expect(see()).rejects.toThrow('larger than 2 MB together')
+  })
+})
+
+describe('envDiff', () => {
+  const f = (path: string, text: string, mode = '100644') => ({ path, text, mode, size: text.length })
+  it('shows every line, the changed files first, and a new mode', () => {
+    const rows = envDiff([f('a', 'x'), f('b', '1\n3'), f('c', 'n'), f('d', 's', '100755')], [f('a', 'x'), f('b', '1\n2'), f('d', 's'), f('e', 'gone')])
+    expect(rows.map(r => [r.path, r.kind, r.mode, r.lines.map(l => l.l)])).toEqual([
+      ['b', 'changed', 'file', ['  1', '- 2', '+ 3']], ['c', 'new', 'file', ['+ n']], ['d', 'changed', 'file → executable', ['  s']], ['e', 'removed', 'file', ['- gone']], ['a', 'same', 'file', ['x']],
+    ])
+  })
+  it('writes out the characters that do not show', () => {
+    expect(envDiff([f('a', 'rm\u202E x\u200B\r\u00A0\t')])[0]!.lines[0]!.l).toBe('rm⟨U+202E⟩ x⟨U+200B⟩⟨U+000D⟩⟨U+00A0⟩\t')
   })
 })
 

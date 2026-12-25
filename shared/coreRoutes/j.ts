@@ -1,2 +1,2 @@
 // Core-mode routes added by v3 project management (lot 2). See shared/coreRoutes.ts.
-export default ['GET pm/overview', 'pm/enabled', 'pm/project', 'pm/project-visibility', 'pm/project-base', 'pm/project-update', 'pm/project-machine-check', 'GET pm/project-machines', 'pm/project-workflow', 'pm/project-guards', 'pm/project-remove', 'GET pm/folder', 'GET pm/repos', 'GET pm/branches', 'GET pm/env-recipes'] as string[]
+export default ['GET pm/overview', 'pm/enabled', 'pm/project', 'pm/project-visibility', 'pm/project-base', 'pm/project-update', 'pm/project-machine-check', 'GET pm/project-machines', 'pm/project-workflow', 'pm/project-guards', 'pm/project-remove', 'GET pm/folder', 'GET pm/repos', 'GET pm/branches', 'GET pm/env-recipes', 'pm/env-approve'] as string[]

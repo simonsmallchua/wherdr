@@ -1,0 +1,54 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import { mountSuspended } from '@nuxt/test-utils/runtime'
+import EnvRecipes from '~/components/EnvRecipes.vue'
+
+const file = (path: string, text: string) => ({ path, text, mode: '100755', size: 1 })
+const view = (r: object) => ({ base: 'main', commit: 'abcdef0123', recipes: [{ name: 'docker', errors: [], hash: 'h1', files: [file('create', 'one\ntwo'), file('list', 'ls')], ...r }] })
+afterEach(() => { vi.unstubAllGlobals() })
+
+async function mount(answers: [number, object][], props = {}) {
+  const calls: [string, unknown][] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    calls.push([url, init?.body && JSON.parse(String(init.body))])
+    const [status, body] = answers.shift()!
+    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  }))
+  const w = await mountSuspended(EnvRecipes, { props: { project: 'WEB', ...props } })
+  const press = async (id: string) => { await w.get(`[data-testid="${id}"]`).trigger('click'); await flushPromises() }
+  return { w, calls, press, state: () => w.get('[data-testid="env-state"]').text() }
+}
+
+it('reads nothing before it is asked, then shows every file and sends the yes for what it showed', async () => {
+  const { w, calls, press, state } = await mount([[200, view({})], [200, view({ approved: 1 })]])
+  expect(calls).toEqual([])
+  await press('env-read')
+  expect(state()).toBe('Needs your approval')
+  expect(w.findAll('details[open]').map(d => d.get('pre').text())).toEqual(['one\ntwo', 'ls'])
+  await press('env-approve')
+  expect(calls[1]).toEqual(['/api/pm/env-approve', { key: 'WEB', name: 'docker', hash: 'h1' }])
+  expect(state()).toContain('Approved')
+  expect(w.find('[data-testid="env-approve"]').exists()).toBe(false)
+})
+
+it('once approved, reads at once and opens only what changed; changed again under the yes, shows it anew', async () => {
+  const was = [file('create', 'one'), file('list', 'ls')]
+  const { w, press, state } = await mount([[200, view({ was })], [400, { error: 'The recipe changed since it was shown', code: 'changed' }], [200, view({ was, hash: 'h2', files: [file('create', 'three'), file('list', 'ls')] })]], { auto: true })
+  await flushPromises()
+  expect(state()).toBe('Changed since your approval')
+  expect(w.findAll('details[open]').map(d => d.attributes('data-file'))).toEqual(['create'])
+  expect(w.get('pre .add').text()).toBe('+ two')
+  await press('env-approve')
+  expect(w.get('[role="alert"]').text()).toContain('changed since it was shown')
+  expect([state(), w.get('pre .add').text()]).toEqual(['Changed since your approval', '+ three'])
+})
+
+it('a base branch not on origin: says where it comes from, leads to its setting, a recipe with errors takes no yes', async () => {
+  const { w, press } = await mount([[400, { error: 'The base branch staging is not on origin', code: 'no_base' }], [200, view({ hash: undefined, errors: [{ path: 'list', message: 'missing' }] })]], { inherits: 'Shop' })
+  await press('env-read')
+  expect(w.get('[role="alert"]').text()).toMatch(/staging is not on origin.*comes from Shop/)
+  for (const id of ['env-base', 'env-read']) await press(id)
+  expect(w.emitted('base')).toHaveLength(1)
+  expect(w.get('[data-testid="env-errors"]').text()).toBe('list: missing')
+  expect(w.find('[data-testid="env-approve"]').exists()).toBe(false)
+})
