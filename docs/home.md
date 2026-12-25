@@ -242,7 +242,8 @@ machine wherdr runs on, shown by its host name with a **HOST** badge, and each c
 online or offline) with its count: its rows by default; **Settings › Machine tabs › Show coordinators in machine count**
 also adds the live Alfred and project coordinators running on that machine (never stopped ones; their rows
 stay where they are). A machine's tab shows the initials of its name, split on `-`, `_`, `.` and
-spaces (`build-box-east`: **BBE**), and its full name on hover and to screen readers; a name of one
+spaces (`build-box-east`: **BBE**); its full name, then its state, show in a tooltip on hover or
+keyboard focus, and screen readers read the full name; a name of one
 part (`laptop`) stays as it is. Machines with the same initials get more letters, else a number.
 Groups and **All** keep their names, and so do machines everywhere else.
 A tap shows that machine alone, with its projects' coordinators

@@ -552,17 +552,20 @@ function resetListWidth() {
         v-for="b in barEntries" :key="b.id" :disabled="sheetMenus || b.id === BAR_ALL"
         :items="sheetMenus || b.id === BAR_ALL ? [] : toDropdown(barMenuItems(b.id))" :ui="{ content: 'hw-dropdown' }"
       >
-        <button
-          type="button" class="machine-bar-item" :class="[b.status, { on: b.id === machineBarPick }]" :data-bar-id="b.id"
-          :aria-pressed="b.id === machineBarPick" :title="b.title" :aria-label="b.code && `${b.label} ${b.n}`"
-          @pointerdown="onBarDown($event, b.id, b.label)" @pointermove="barLp.move" @pointerup="barLp.cancel" @pointercancel="barLp.cancel"
-          @contextmenu="sheetMenus && $event.preventDefault()" @click="pickBar(b.id, $event)"
-        >
-          <UIcon v-if="machineGroups.some(g => g.id === b.id)" name="i-lucide-group" class="machine-bar-group" aria-hidden="true" />
-          <i v-if="b.status" class="machine-bar-state" aria-hidden="true" />
-          <span class="machine-bar-label" :class="{ code: b.code }">{{ b.code ?? b.label }}</span>
-          <b class="machine-bar-count">{{ b.n }}</b>
-        </button>
+        <!-- Mouse and keyboard only: no tooltip on a touch, nor on the focus a menu gives back after one. -->
+        <UTooltip :text="b.title" :delay-duration="150" ignore-non-keyboard-focus>
+          <button
+            type="button" class="machine-bar-item" :class="[b.status, { on: b.id === machineBarPick }]" :data-bar-id="b.id"
+            :aria-pressed="b.id === machineBarPick" :aria-label="b.code && `${b.label} ${b.n}`"
+            @pointerdown="onBarDown($event, b.id, b.label)" @pointermove="barLp.move" @pointerup="barLp.cancel" @pointercancel="barLp.cancel"
+            @contextmenu="sheetMenus && $event.preventDefault()" @click="pickBar(b.id, $event)"
+          >
+            <UIcon v-if="machineGroups.some(g => g.id === b.id)" name="i-lucide-group" class="machine-bar-group" aria-hidden="true" />
+            <i v-if="b.status" class="machine-bar-state" aria-hidden="true" />
+            <span class="machine-bar-label" :class="{ code: b.code }">{{ b.code ?? b.label }}</span>
+            <b class="machine-bar-count">{{ b.n }}</b>
+          </button>
+        </UTooltip>
       </UContextMenu>
       <span class="machine-bar-indicator" aria-hidden="true" />
     </nav>

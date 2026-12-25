@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { UApp } from '#components'
 import HomeView from '~/components/HomeView.vue'
 import MachineBarSettings from '~/components/MachineBarSettings.vue'
 import { desk, eventsOpen, herdrState, hostLabel } from '~/composables/useHerdr'
@@ -178,7 +179,25 @@ describe('the machine bar on the home list', () => {
     expect(w.findAll('.state-away-item').map(a => a.attributes('data-machine'))).toEqual(['devbox'])
   })
 
-  it('shows a machine\'s initials, its full name in the tooltip and the accessible name', async () => {
+  it('shows a machine\'s full name, then its state, in the app\'s tooltip, never in a native one', async () => {
+    herdrState.value = { ok: true, workspaces, panes, machines: [machine('', 'acme-syd-alice'), machine('laptop', 'Laptop'), machine('devbox', 'acme-syd-anna', 'offline')] } as never
+    const w = track(await mountSuspended(defineComponent({ render: () => h(UApp, null, () => h(HomeView)) })))
+    const tab = w.get('[data-bar-id="devbox"]')
+    const tip = () => document.querySelector('[data-slot="content"] [data-slot="text"]')?.textContent
+    expect(tab.attributes('title')).toBeUndefined()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await tab.trigger('pointermove', { pointerType: 'touch' })
+      await vi.advanceTimersByTimeAsync(200)
+      expect(tip()).toBeUndefined()
+      await tab.trigger('pointermove', { pointerType: 'mouse' })
+      await vi.advanceTimersByTimeAsync(200)
+      expect(tip()).toBe('acme-syd-anna · offline')
+    }
+    finally { vi.useRealTimers() }
+  })
+
+  it('shows a machine\'s initials, its full name in the accessible name', async () => {
     machineGroups.value = [{ id: '*group:studio', name: 'My-Studio', machines: ['laptop'] }]
     const named = (status: MachineInfo['status']) => ({ ok: true, workspaces, panes, machines: [machine('', 'acme-syd-alice'), machine('laptop', 'Laptop'), machine('devbox', 'acme-syd-anna', status)] }) as never
     herdrState.value = named('offline')
@@ -186,7 +205,6 @@ describe('the machine bar on the home list', () => {
     const labels = () => w.findAll('.machine-bar-label').map(i => i.text())
     expect(labels()).toEqual(['All', 'My-Studio', 'ASAL', 'Laptop', 'ASAN'])
     const tab = w.get('[data-bar-id="devbox"]')
-    expect(tab.attributes('title')).toBe('acme-syd-anna · offline')
     expect(tab.attributes('aria-label')).toBe('acme-syd-anna 0')
     expect(w.get('[data-bar-id="laptop"]').attributes('aria-label')).toBeUndefined()
     // The cards keep the full name.
