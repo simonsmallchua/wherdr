@@ -13,6 +13,7 @@ import { sentSplit } from '~/utils/attachTiles'
 import { folderGuesses } from '~/utils/pathFallback'
 import { uploadNames, uploadSrc } from '#shared/queuedMatch'
 import { userMessageParts } from '~/utils/userMessage'
+import { AGENT_MESSAGE, isAgentMessage, senderOf } from '#shared/agentMessage'
 import { type PendingMessage, type WaitingOn, inputShown, pendingLabel, pendingQueue, rememberSent } from '~/utils/pendingQueue'
 import { clampRange, createSelectionSettler, lastLineRect, selectionReplyPos } from '~/utils/selectionReply'
 import { addAnswer, addQuote, answerEnd, answerOf, forgetReply, isQuoted, replyTargets, rowOf, rowRef, rowSettled, tableRank, tableRef, tappedAnswer, toggleOkAll, unansweredCount, withQuestions, type Answer } from '~/utils/questionReply'
@@ -747,6 +748,7 @@ const NOTICE: Record<string, [string, string]> = {
   'async-result': ['Background job done', 'i-lucide-circle-check'],
   'async-notify': ['Job output', 'i-lucide-terminal'],
   'irc:incoming': ['Agent message', 'i-lucide-message-square'],
+  [AGENT_MESSAGE]: ['Agent message', 'i-lucide-message-square'],
   'launch-completion': ['Process', 'i-lucide-cpu'],
   'lsp-late-diagnostic': ['Diagnostics', 'i-lucide-triangle-alert'],
   'background-tan-dispatch': ['Background task', 'i-lucide-bot'],
@@ -771,7 +773,8 @@ type Block = ({ k: 'day', key: string, label: string }
   | { k: 'recap', key: string, text: string, html: string, latest?: boolean }
   // `folds`: one line when Notices is Compacted. Not the advisor's findings, which are meant to be read,
   // nor a scheduled prompt, which has its own fold.
-  | { k: 'notice', key: string, label: string, icon: string, text: string, html: string, long: boolean, folds: boolean, scheduled?: boolean, ms?: number }
+  // `from`: another agent's message (hc send): who sent it, its photos and files; it starts a turn, as the user's does.
+  | { k: 'notice', key: string, label: string, icon: string, text: string, html: string, long: boolean, folds: boolean, scheduled?: boolean, ms?: number, from?: string, srcs?: string[], files?: { path: string, name: string }[], ts?: string | null }
   // The agent's turn failed (omp: usage limit, credit balance, stalled stream…).
   | { k: 'error', key: string, text: string, long: boolean }
   | { k: 'ompRun', key: string, tool: ChatItem & { omp: OmpToolView }, ms?: number }
@@ -873,7 +876,8 @@ const noticeShown = (b: NoticeBlock) => isOpen(b.key) || searching.value
 // and the title, never the number (`pr`) or what the title ends with (`state`: MERGED, CLOSED…).
 const noticeLine = weakMemo((b: NoticeBlock) => {
   const irc = b.text.match(/^Incoming IRC message from agent `([^`\n]+)`[^\n]*:\s*\n(?:#+\s+)?([^\n]+)/)
-  const first = irc ? `${irc[1]}: ${irc[2]}` : b.text.split('\n', 1)[0]!.replace(/^(?:\[PR Monitor\]|#+)\s+/, '')
+  const said = b.from ? b.text.split('\n').find(l => l.trim())?.replace(/^\s*#+\s+/, '') || (b.srcs?.length ? t('Photo') : b.files?.[0]?.name || '') : null
+  const first = said !== null ? said : irc ? `${irc[1]}: ${irc[2]}` : b.text.split('\n', 1)[0]!.replace(/^(?:\[PR Monitor\]|#+)\s+/, '')
   const m = first.match(/^\[([^\]/]+\/)([^\]#]+)(#\d+)\]\((https:\/\/[^)\s]+)\) — (".*")(?: — ([^"]+))?$/)
   return {
     pr: m ? { owner: m[1], repo: m[2], number: m[3], url: m[4] } : null,
@@ -884,7 +888,7 @@ const noticeLine = weakMemo((b: NoticeBlock) => {
 // From what shows, not isOpen: closing during a search leaves it folded after.
 const toggleNotice = (b: NoticeBlock) => setOpen(b.key, !noticeShown(b))
 function onNoticeLine(e: MouseEvent, b: NoticeBlock) {
-  if ((e.target as HTMLElement).closest('a')) return
+  if ((e.target as HTMLElement).closest('a, .msg-stamp')) return
   // Releasing the mouse after selecting the line's text also clicks it.
   const sel = window.getSelection()
   if (sel && !sel.isCollapsed && (e.currentTarget as Node).contains(sel.focusNode)) return
@@ -1020,7 +1024,7 @@ const blocks = computed<Block[]>(() => {
         lastDay = day
       }
     }
-    if (it.role === 'user' || it.role === 'cmd' || it.role === 'bash' || (it.role === 'notice' && it.name === 'scheduled')) {
+    if (it.role === 'user' || it.role === 'cmd' || it.role === 'bash' || (it.role === 'notice' && it.name === 'scheduled') || isAgentMessage(it)) {
       flush()
       closeTurn()
       needWho = true
@@ -1077,6 +1081,10 @@ const blocks = computed<Block[]>(() => {
     } else if (it.role === 'notice' && it.name === 'error' && it.error) {
       // The provider's own message (often raw JSON): shown as plain text.
       out.push({ k: 'error', key, text: it.text, long: it.text.split('\n').length > SHELL_LINES || it.text.length > 1200 })
+    } else if (isAgentMessage(it)) {
+      const [label, icon] = NOTICE[AGENT_MESSAGE]!, { name, role } = senderOf(it)
+      const { text, srcs, files } = userMessageParts(it.text, itemImageSrcs(it))
+      out.push(lazyHtml({ k: 'notice' as const, key, label: t(label), icon, text, folds: true, long: text.split('\n').length > SHELL_LINES || text.length > 1200, from: role ? `${name} ${t(role)}` : name, srcs, files, ts: it.ts, ...msOf(it) }, () => md(text)))
     } else if (it.role === 'notice') {
       const [label, icon] = NOTICE[it.name || ''] || [it.name || 'Note', 'i-lucide-info']
       // A scheduled prompt starts folded: it is not what the user wrote.
@@ -1130,7 +1138,7 @@ const changes = (it: ChatItem) => /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(i
 // Its answer asks the user: a question line, or questions the reply bar offers.
 const asks = (b: Block & { k: 'assistant' }) => /\?\s*$/m.test(b.text) || replyTargets(b.html).questions.length > 0
 // A block the user started: it ends a wake's turn.
-const fromUser = (b: Block) => b.k === 'user' || b.k === 'card' || b.k === 'ompRun' || (b.k === 'notice' && !!b.scheduled) || (b.k === 'system' && !!b.cmd)
+const fromUser = (b: Block) => b.k === 'user' || b.k === 'card' || b.k === 'ompRun' || (b.k === 'notice' && (!!b.scheduled || !!b.from)) || (b.k === 'system' && !!b.cmd)
 const plainLine = (text: string) => text.replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim()
 // Ends a wake's turn: the user's input, or a turn the agent took by itself.
 const endsWakeTurn = (b: Block) => fromUser(b) || (b.k === 'who' && !!b.own)
@@ -2412,10 +2420,11 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                   <span>{{ isOpen(b.key) ? t('Collapse') : t('Show all') }}</span>
                 </button>
               </div>
-              <div v-else-if="b.k === 'notice' && b.folds && conversationNotices === 'compact'" class="msg-notice folds" :class="{ open: noticeShown(b) }">
+              <div v-else-if="b.k === 'notice' && b.folds && conversationNotices === 'compact'" class="msg-notice folds" :class="{ open: noticeShown(b) }" :data-hit-key="b.from ? b.key : undefined">
                 <div class="msg-notice-line" @click="onNoticeLine($event, b)">
                   <UIcon :name="b.icon" class="msg-notice-icon" />
                   <span class="msg-notice-label">{{ b.label }}</span>
+                  <span v-if="b.from" class="msg-notice-from">{{ b.from }}<template v-if="!noticeShown(b)">:</template></span>
                   <template v-if="!noticeShown(b)">
                     <a v-if="noticeLine(b).pr" class="msg-notice-pr" :href="noticeLine(b).pr!.url" target="_blank" rel="noopener noreferrer"><span class="msg-notice-repo"><span class="msg-notice-owner">{{ noticeLine(b).pr!.owner }}</span>{{ noticeLine(b).pr!.repo }}</span><span>{{ noticeLine(b).pr!.number }}</span></a>
                     <!-- eslint-disable vue/no-v-html -- HTML sanitized by DOMPurify (utils/markdown.ts) -->
@@ -2423,15 +2432,20 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                     <!-- eslint-enable vue/no-v-html -->
                     <span v-if="noticeLine(b).state" class="msg-notice-state"><span class="msg-notice-dash">— </span>{{ noticeLine(b).state }}</span>
                   </template>
+                  <MsgStamp v-if="b.ts" :ts="b.ts" />
                   <button type="button" class="msg-notice-toggle" :aria-expanded="noticeShown(b)" :aria-label="`${b.label}: ${noticeShown(b) ? t('Show less') : t('Show all')}`" @click.stop="toggleNotice(b)">
                     <UIcon :name="noticeShown(b) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
                   </button>
                 </div>
-                <ChatMarkdown v-if="noticeShown(b)" class="msg-notice-body md" :html="b.html" :typing="null" />
+                <template v-if="noticeShown(b)">
+                  <ChatMarkdown v-if="b.text" class="msg-notice-body md" :html="b.html" :typing="null" />
+                  <MsgAttachments v-if="b.from" :srcs="b.srcs!" :files="b.files!" text="" :offline="readOnly" @file="openPathMenu" />
+                </template>
               </div>
-              <div v-else-if="b.k === 'notice'" class="msg-notice" :class="{ long: b.long, open: isOpen(b.key), scheduled: b.scheduled }">
-                <div class="msg-notice-head"><UIcon :name="b.icon" /><span>{{ b.label }}</span></div>
-                <ChatMarkdown class="msg-notice-body md" :html="b.html" :typing="null" />
+              <div v-else-if="b.k === 'notice'" class="msg-notice" :class="{ long: b.long, open: isOpen(b.key), scheduled: b.scheduled }" :data-hit-key="b.from ? b.key : undefined">
+                <div class="msg-notice-head"><UIcon :name="b.icon" /><span>{{ b.label }}</span><span v-if="b.from" class="msg-notice-from">{{ b.from }}</span><MsgStamp v-if="b.ts" :ts="b.ts" /></div>
+                <ChatMarkdown v-if="b.text || !b.from" class="msg-notice-body md" :html="b.html" :typing="null" />
+                <MsgAttachments v-if="b.from" :srcs="b.srcs!" :files="b.files!" text="" :offline="readOnly" @file="openPathMenu" />
                 <button v-if="b.long" type="button" class="msg-shell-more" :aria-expanded="isOpen(b.key)" @click="setOpen(b.key, !isOpen(b.key))">
                   <UIcon :name="isOpen(b.key) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
                   <span>{{ isOpen(b.key) ? t('Collapse') : t('Show all') }}</span>

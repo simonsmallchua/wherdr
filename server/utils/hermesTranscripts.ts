@@ -6,6 +6,7 @@
 // read-only in place; otherwise the main file alone is the whole database and
 // opens `immutable=1`, which creates nothing. Locally through node:sqlite,
 // remotely by Hermes' own Python (sqlite3, same rules) over the machine's shell.
+import { isAgentMessage } from '../../shared/agentMessage'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
@@ -229,12 +230,12 @@ export function createHermesTranscripts({ fs = localFs, sqlite }: {
 
   async function search(loc: HermesLoc, text: string, deadline: number) {
     const doc = Date.now() < deadline ? await load(loc).catch(e => { if (isMissing(e) || isSqliteUnsupported(e)) return null; throw e }) : null
-    const hits: { role: 'user' | 'assistant', text: string, excerpt: string, ts: string | null, offset: number }[] = []
+    const hits: { role: ChatItem['role'], text: string, excerpt: string, ts: string | null, offset: number }[] = []
     const steps = doc?.steps || []
     for (let i = steps.length - 1; i >= 0; i--) {
       if (Date.now() >= deadline) return { hits, limited: true, kind: 'hermes' }
       for (const item of steps[i]!.items) {
-        if (item.role !== 'user' && item.role !== 'assistant') continue
+        if (item.role !== 'user' && item.role !== 'assistant' && !isAgentMessage(item)) continue
         const at = matchAt(item.text || '', text)
         if (at < 0) continue
         hits.push({ role: item.role, text: item.text!.slice(0, 180), excerpt: excerpt(item.text!, at, 120, text), ts: item.ts ?? null, offset: steps[i]!.idx })

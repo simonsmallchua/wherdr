@@ -383,8 +383,10 @@ log (terminal and Enter count; when it failed, the sizes of what the box held an
 was expected: characters, images, lines, never the text). A send in progress is noted in
 `data/submitting.json` until it ends: if wherdr restarts meanwhile (an update), it resumes
 it at startup, the same way and only on a box that holds that message alone.
-A message another terminal sent with `hc send` (wrapped in `<hc from="…">`, whatever its other attributes) is shown
-without that wrapper, its photos as photos.
+A message another terminal sent with `hc send` (wrapped in `<hc from="…">`, whatever its other attributes) is another
+agent's, not yours: it shows without that wrapper as an *Agent message* notice that names its sender, its photos as
+photos ([Notices](conversation.md#settings)). Text of yours that quotes such a wrapper, and a wrapper that is broken or
+names no terminal, show as written. Only the display changes: the agent gets the message as it was sent.
 A message only tells what wherdr knows: from the tap until it is in the agent's transcript,
 its bubble reads **Sending…** with a small turning loader, whatever the send answered or the
 screen shows, also on another device or after a reload (the server marks the terminal as

@@ -5,6 +5,7 @@ import type { TranscriptPane } from './transcripts'
 import type { CodexRpc } from './codexDaemonRpc'
 import { codexModelLabel } from './models'
 import { clip, isNoise } from './transcriptText'
+import { saidItems } from './agentMessages'
 
 interface Thread {
   id: string
@@ -58,7 +59,7 @@ export function codexHistoryItems(entries: Entry[]): ChatItem[] {
     const completed = completedAt != null && Number.isFinite(completedAt) && completedAt > 0
     if (item.type === 'userMessage') {
       const text = (item.content || []).filter(p => p.type === 'text').map(p => p.text || '').join('\n').trim()
-      if (text && !isNoise(text)) result.push({ role: 'user', text: clip(text), ts })
+      if (text && !isNoise(text)) result.push(...saidItems({ role: 'user', text: clip(text), ts }, text))
     } else if (item.type === 'agentMessage' && item.text?.trim()) {
       const reply: ChatItem = { role: 'assistant', text: clip(item.text), ts }
       replyKeys.set(reply, `codex-daemon:${item.id}`)

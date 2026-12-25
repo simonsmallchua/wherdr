@@ -59,8 +59,9 @@ import { automationTypeReferences, keepRenameProposalState, readRenameBase, reco
 // project's default agent, the agent its conversation ran with, and a template
 // change waiting for the user.
 export interface CoordinatorRecord {
+  // past: its earlier terminals, latest last: who sent an agent message (agentSenders.ts).
   // cliHash: Alfred's `wherdr alfred` token (the main coordinator's record only).
-  project: string, tokenHash: string, cliHash?: string, terminal?: string, turn?: { kind: NotedTurn, at: number, said?: string, look?: true }
+  project: string, tokenHash: string, cliHash?: string, terminal?: string, past?: string[], turn?: { kind: NotedTurn, at: number, said?: string, look?: true }
   // answers: the last answers to its proposals, oldest first (answered: the one
   // kept before there were several).
   agent?: CoordinatorAgent, ran?: CoordinatorAgent, proposal?: Proposal, answers?: ProposalAnswer[], answered?: ProposalAnswer
@@ -92,6 +93,13 @@ export interface CoordinatorRecord {
 // A whole-record save from an older copy does not drop the Stop saved meanwhile.
 const keepRested = (c: CoordinatorRecord, now: CoordinatorRecord | null): CoordinatorRecord =>
   now?.rested && now.rested.terminal === c.terminal && (c.rested?.terminal !== c.terminal || c.rested!.guessed) ? { ...c, rested: now.rested } : c
+
+const PAST_TERMINALS = 100
+const keepPast = (c: CoordinatorRecord, now: CoordinatorRecord | null): CoordinatorRecord => {
+  const left = now?.terminal && now.terminal !== c.terminal ? now.terminal : undefined
+  const past = left ? [...(now!.past ?? []).filter(t => t !== left), left].slice(-PAST_TERMINALS) : now?.past
+  return past ? { ...c, past } : c
+}
 
 export interface AutomationsFile { automations: Automation[], seen?: Record<string, Mark>, proposals?: AutomationProposal[] }
 
@@ -733,13 +741,14 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     // Alfred (the main coordinator) also runs with projects off: its record is saved then too.
     saveCoordinator: (c: CoordinatorRecord) => (c.project === MAIN ? serial : write)(async () => {
       const now = await readCoordinator(c.project)
-      await writeJson(coordinatorFile(c.project), keepRested(keepRenameProposalState(c, now), now))
+      await writeJson(coordinatorFile(c.project), keepPast(keepRested(keepRenameProposalState(c, now), now), now))
     }),
     // A change of a coordinator's record as it is on disk, in the store's queue: two changes at once both stay.
     // It gets null for a project with no record yet. null back: nothing is saved.
     updateCoordinator: (key: string, change: (c: CoordinatorRecord | null) => CoordinatorRecord | null) => (key === MAIN ? serial : write)(async () => {
       if (key !== MAIN && !KEY_RE.test(key)) throw new HerdrError('not_found', 'Unknown project')
-      const next = change(await readCoordinator(key))
+      const now = await readCoordinator(key), changed = change(now && { ...now })
+      const next = changed && keepPast(changed, now)
       if (next) await writeJson(coordinatorFile(key), next)
       return next
     }),

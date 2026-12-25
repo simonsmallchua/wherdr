@@ -476,11 +476,16 @@ in another tab. Search still finds tool actions in every mode, even when their d
 shown. The setting does not change transcript collection or Terminal behavior.
 
 **Notices** also follows you across devices. It covers what omp shows outside its replies (PR
-monitor reports, agent messages, processes, diagnostics), whatever Tool actions is set to:
+monitor reports, agent messages, processes, diagnostics) and, with every agent, the messages other
+agents sent it with `hc send`, whatever Tool actions is set to:
 
 - **Compacted** (default): one line per notice: its icon, its label and its first line, with a PR
   monitor report's link, title and state (*MERGED*), and an agent message's sender and the first
   line of what it says. Select the line to read the rest.
 - **Expanded**: shows each notice in full.
+
+A message sent with `hc send` names its sender: the task and role (*SHOP-12 worker*), the coordinator
+(*Shop coordinator*), else the terminal (*t7*, *host-b/t7* on another machine), also once that terminal
+is finished. It keeps its time (on a phone, once opened), its photos and files. While it waits in Claude's queue it is not shown.
 
 Advisor findings, errors and compactions look the same with both.

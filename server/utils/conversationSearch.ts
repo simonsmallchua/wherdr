@@ -1,4 +1,5 @@
 import type { ChatItem, ConversationHit } from '../../shared/types'
+import { isAgentMessage } from '../../shared/agentMessage'
 import { parseLines } from './transcripts'
 import type { MachineFs } from './fsx'
 import { excerpt, matchAt } from '../../shared/searchText'
@@ -12,7 +13,7 @@ export { foldSearch, matchAt, excerpt } from '../../shared/searchText'
 
 export function hitsInLine(line: string, kind: string, base: number, query: string, home = ''): Omit<ConversationHit, 'pane' | 'agent' | 'title'>[] {
   const items = parseLines(line + '\n', kind, base, home)
-  return items.filter((item: ChatItem) => item.role === 'user' || item.role === 'assistant').flatMap(item => {
+  return items.filter((item: ChatItem) => item.role === 'user' || item.role === 'assistant' || isAgentMessage(item)).flatMap(item => {
     const at = matchAt(item.text, query)
     return at < 0 ? [] : [{ role: item.role, text: item.text.slice(0, 180), excerpt: excerpt(item.text, at, 120, query), ts: item.ts, offset: base }]
   })

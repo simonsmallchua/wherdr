@@ -4,6 +4,7 @@
 // never consulted: Hermes only adds columns, so a newer or older database still reads.
 import type { ChatItem } from '../../shared/types'
 import { clip } from './transcriptText'
+import { saidItems } from './agentMessages'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = Record<string, any>
@@ -147,7 +148,7 @@ export function parseHermes(rows: HermesMessage[], sessions: HermesSession[] = [
     const ref = (slot: string) => `${m.id}:${slot}`
     const { text, images } = contentOf(m.content)
     if (m.role === 'user') {
-      if (text || images) items.push({ role: 'user', text: clip(text), ts, ref: ref('u'), ...(images ? { images } : {}) })
+      if (text || images) items.push(...saidItems({ role: 'user', text: clip(text), ts, ref: ref('u'), ...(images ? { images } : {}) }, text))
       continue
     }
     if (m.role !== 'assistant') continue

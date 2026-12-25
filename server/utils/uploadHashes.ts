@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import type { ChatItem } from '../../shared/types'
+import { isAgentMessage } from '../../shared/agentMessage'
 import { uploadNames } from '../../shared/queuedMatch'
 import { UPLOAD_DIR } from './env'
 
@@ -29,7 +30,7 @@ async function uploadHash(dir: string, name: string): Promise<string | null> {
 
 export async function addUploadHashes(items: ChatItem[], dir = UPLOAD_DIR): Promise<void> {
   for (const it of items) {
-    if (it.role === 'user') {
+    if (it.role === 'user' || isAgentMessage(it)) {
       const names = uploadNames(it.text)
       if (!names.length) continue
       const own = (await Promise.all(names.map(n => uploadHash(dir, n)))).filter((h): h is string => !!h)

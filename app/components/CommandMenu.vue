@@ -39,7 +39,7 @@ const badgeOf = (p: Pane) => {
 }
 // The title leaves the task's key out when its badge shows it.
 const paneTitle = (p: Pane) => paneTaskTitle(p, !badgeOf(p)) || homeTitle(p, space(p))
-const roleLabel = (hit: ConversationHit) => (hit.role === 'user' ? t('You') : kindLabel(hit.agent))
+const roleLabel = (hit: ConversationHit) => (hit.role === 'user' ? t('You') : hit.role === 'notice' ? t('Agent message') : kindLabel(hit.agent))
 const agentItem = (p: Pane): Item => ({ id: `agent:${p.id}`, label: paneTitle(p), slot: 'agent', pane: p, badge: badgeOf(p), onSelect: () => go(`/a/${encodeURIComponent(p.id)}`) })
 
 const recent = computed(() => herdrState.value.panes.filter(p => p.agent).sort((a, b) => (b.since ?? 0) - (a.since ?? 0) || (b.stateSeq ?? 0) - (a.stateSeq ?? 0)).slice(0, 6))

@@ -156,6 +156,8 @@ export function pendingQueue(o: {
   // (never once idle), and not once in the conversation (a scheduled prompt
   // shows there as a note).
   for (const q of o.idle ? [] : o.claude) {
+    // Another agent's message: shown once the agent takes it, as a notice.
+    if (q.agent) continue
     const images = q.images || 0
     if (!q.text) {
       if (!images) continue

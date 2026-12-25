@@ -12,6 +12,7 @@ import { resumesAfterRestart, type EndedTerminal } from '../../shared/pm/coordin
 import { answeredElsewhere, type Elsewhere } from '../../shared/pm/elsewhere'
 import type { Project } from '../../shared/pm/project'
 import { WAKE, startingWake, wakesSettled } from '../../shared/pm/wakes'
+import { isAgentMessage } from '../../shared/agentMessage'
 import { asksIn } from '../../shared/questions'
 import type { ChatItem, Pane } from '../../shared/types'
 import { coreMachineConfigs, kindsOf, type CoreAdminDeps } from './coreCreate'
@@ -157,7 +158,7 @@ export async function startForWake(deps: Deps, c: Coord, now: number): Promise<b
 export function leftOpen(items: ChatItem[], since: number, elsewhere: readonly Elsewhere[] = []): boolean {
   const recent = items.filter(i => Date.parse(i.ts ?? '') >= since)
   if (!recent.some(i => i.role === 'assistant' || i.role === 'tool')) return true
-  const words = recent.findLastIndex(i => i.role === 'assistant' || i.role === 'user')
+  const words = recent.findLastIndex(i => i.role === 'assistant' || i.role === 'user' || isAgentMessage(i))
   if (recent.some((i, n) => n > words && i.toolPending)) return true
   return recent.some((i) => {
     if (i.role !== 'assistant') return false

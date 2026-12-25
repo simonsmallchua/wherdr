@@ -115,6 +115,43 @@ describe('conversation rendering', () => {
     } finally { w.unmount() }
   })
 
+  it.each(['omp', 'claude'] as const)('%s: shows a message sent with hc send as a notice, the user\'s quote of one as theirs', async (kind) => {
+    const idle: Pane = { ...pane, agent: kind, status: 'idle' }
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    const say = (text: string, i: number) => JSON.stringify({ type: kind === 'omp' ? 'message' : 'user', timestamp: `2026-01-01T00:00:0${i}Z`, message: { role: 'user', content: [{ type: 'text', text }] } })
+    const photo = '/home/user/.cache/herdr-web/uploads/1700000000000-abcdef.png'
+    items = parseLines([
+      '<hc from="t7">## Rebase first\n\nThen **run** the tests.</hc>',
+      'What is <hc from="t7">this</hc>?',
+      `<hc from="host-b/t9">${photo}</hc>`,
+    ].map(say).join('\n'), kind)
+    items[0]!.sender = { name: 'SHOP-12', role: 'worker' }
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [] } })
+    try {
+      await expect.poll(() => w.findAll('.msg-notice')).toHaveLength(2)
+      const notice = (i: number) => w.findAll('.msg-notice')[i]!
+      expect(w.findAll('.msg-user').map(b => b.text())).toEqual(['What is <hc from="t7">this</hc>?'])
+      expect(notice(0).get('.msg-notice-from').text()).toBe('SHOP-12 worker:')
+      expect(notice(0).get('.msg-notice-first').text()).toBe('Rebase first')
+      expect(notice(0).get('.msg-stamp').attributes('title')).toBe(fmtDateTime(items[0]!.ts!))
+      expect(notice(0).text()).not.toContain('Then run')
+      expect(notice(1).get('.msg-notice-from').text()).toBe('host-b/t9:')
+      expect(notice(1).get('.msg-notice-first').text()).toBe('Photo')
+      // Its time shows the full date, it does not open the message.
+      await notice(0).get('.msg-stamp').trigger('click')
+      expect(notice(0).find('.msg-notice-body').exists()).toBe(false)
+      await notice(0).get('.msg-notice-line').trigger('click')
+      expect(notice(0).get('.msg-notice-body').text()).toContain('Then run the tests.')
+      expect(notice(0).get('.msg-notice-from').text()).toBe('SHOP-12 worker')
+
+      conversationNotices.value = 'expanded'
+      await nextTick()
+      expect(notice(0).get('.msg-notice-head').text()).toContain('SHOP-12 worker')
+      expect(notice(0).find('.msg-notice-body strong').exists()).toBe(true)
+      expect(notice(1).findAll('.msg-atts img')).toHaveLength(1)
+    } finally { w.unmount() }
+  })
+
   it('keeps a pending action live in Full and preserves its approval controls in None', async () => {
     const waiting: Pane = {
       ...pane,

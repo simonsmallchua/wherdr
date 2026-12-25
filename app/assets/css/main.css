@@ -1448,6 +1448,12 @@ button.omp-tool-head:hover .omp-tool-chev { color: var(--text-strong); }
 .msg-notice-line:hover { background: var(--surface); }
 .msg-notice-icon { flex: none; width: 13px; height: 13px; color: var(--muted); }
 .msg-notice-label { flex: none; font: 500 10.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+/* An agent message: its sender as written, its time at the end, its photos under the text. */
+.msg-notice-from { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 13px/1.4 var(--sans, inherit); letter-spacing: normal; text-transform: none; color: var(--text); }
+.msg-notice .msg-stamp { margin-left: auto; padding-left: 8px; }
+.msg-notice-head .msg-stamp { padding-right: 0; }
+.msg-stamp + .msg-notice-toggle { margin-left: 0; }
+.msg-notice > .msg-atts { justify-content: flex-start; max-width: none; padding: 4px 12px 10px; }
 .msg-notice-first { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-notice-first a, .msg-notice-pr { color: var(--accent); }
 .msg-notice-pr { flex: none; display: flex; max-width: 50%; white-space: nowrap; }
@@ -1455,11 +1461,14 @@ button.omp-tool-head:hover .omp-tool-chev { color: var(--text-strong); }
 .msg-notice-state { flex: none; white-space: nowrap; }
 .msg-notice-toggle { flex: none; align-self: stretch; display: flex; align-items: center; justify-content: center; width: 32px; margin-left: auto; color: var(--dim); }
 @media (pointer: coarse) { .msg-notice-line { min-height: 44px; } .msg-notice-toggle { width: 44px; } }
-/* Phone width: the repository gives way, so the PR's number and the start of its title show. */
+/* Phone width: an agent message keeps its sender and text (its time shows once opened); the repository gives way, so the PR's number and the start of its title show. */
 .msg-notice.folds { container-type: inline-size; }
 @container (max-width: 480px) {
   .msg-notice-line { gap: 6px; padding-left: 8px; }
   .msg-notice-label { letter-spacing: .02em; }
+  .msg-notice-label:has(+ .msg-notice-from) { display: none; }
+  .msg-notice.folds:not(.open) .msg-stamp { display: none; }
+  .msg-notice.folds:not(.open) .msg-notice-toggle { margin-left: auto; }
   .msg-notice-owner, .msg-notice-dash { display: none; }
   .msg-notice-repo { max-width: 3.2em; }
 }

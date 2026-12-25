@@ -5,6 +5,7 @@ import { clearTimeout, setTimeout } from 'node:timers'
 import type { ChatItem, ChatResponse, ModelInfo } from '../../shared/types'
 import type { TranscriptPane } from './transcripts'
 import { excerpt, matchAt } from '../../shared/searchText'
+import { saidItems } from './agentMessages'
 import { ompModelLabel } from './models'
 import { HerdrError } from './herdr'
 import { type MachineFs, localFs } from './fsx'
@@ -173,9 +174,9 @@ export function parseDevin(steps: Step[], all: Step[] = steps, imagesByRef?: Map
     if (isUserStep(step)) {
       const parts = step.message
       const blocks = extraBlocks(step)
-      const text = clip(contentText(parts) || contentText(blocks))
+      const raw = contentText(parts) || contentText(blocks), text = clip(raw)
       const count = imagesByRef ? imagesByRef.get(ref('u'))?.length || 0 : payloads(parts).length + payloads(blocks).length
-      if (text || count) items.push({ role: 'user', text, ts, ref: ref('u'), ...(count ? { images: count } : {}), ...(imageHashes(ref('u')) ? { hashes: imageHashes(ref('u')) } : {}) })
+      if (text || count) items.push(...saidItems({ role: 'user', text, ts, ref: ref('u'), ...(count ? { images: count } : {}), ...(imageHashes(ref('u')) ? { hashes: imageHashes(ref('u')) } : {}) }, raw))
       continue
     }
     if (step.source !== 'agent' && step.source !== undefined) continue
@@ -501,7 +502,7 @@ export function createDevinTranscripts({
     if (!pane.agentSession || Date.now() >= deadline) return { hits: [], limited: Date.now() >= deadline, kind: 'devin' }
     const got = await load(pane.agentSession).catch(e => { if (isMissing(e)) return null; throw e })
     if (!got) return { hits: [], limited: false, kind: 'devin' }
-    const hits: { role: 'user' | 'assistant', text: string, excerpt: string, ts: string | null, offset: number }[] = []
+    const hits: { role: ChatItem['role'], text: string, excerpt: string, ts: string | null, offset: number }[] = []
     const steps = got.doc.steps
     for (let i = steps.length - 1, scanned = 0; i >= 0; i--, scanned++) {
       if (scanned && scanned % 256 === 0) await new Promise<void>(resolve => setImmediate(resolve))
@@ -511,12 +512,14 @@ export function createDevinTranscripts({
       if (step.is_copied_context === true || step.source === 'system' || !Number.isSafeInteger(id) || id < 1) continue
       const user = isUserStep(step)
       if (!user && step.source !== 'agent' && step.source !== undefined) continue
-      const message = clip(contentText(step.message) || (user ? contentText(extraBlocks(step)) : ''))
+      const raw = contentText(step.message) || (user ? contentText(extraBlocks(step)) : '')
+      const said: ChatItem = { role: user ? 'user' : 'assistant', text: clip(raw), ts: null }
+      const { role, text: message } = (user ? saidItems(said, raw) : [said]).find(i => matchAt(i.text, text) >= 0) ?? said
       const at = matchAt(message, text)
       if (at < 0) continue
       const ts = typeof step.timestamp === 'string' ? step.timestamp
         : typeof step.metadata?.created_at === 'string' ? step.metadata.created_at : null
-      hits.push({ role: user ? 'user' : 'assistant', text: message.slice(0, 180), excerpt: excerpt(message, at, 120, text), ts, offset: id })
+      hits.push({ role, text: message.slice(0, 180), excerpt: excerpt(message, at, 120, text), ts, offset: id })
       if (hits.length === 8) return { hits, limited: i > 0, kind: 'devin' }
     }
     return { hits, limited: false, kind: 'devin' }
