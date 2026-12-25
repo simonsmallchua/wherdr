@@ -3,7 +3,7 @@
 // files, or what changed since the user's yes, and Approve. Nothing runs one. A base branch
 // origin lacks is said, with a way to its setting (`base`). inherits: the workspace it is from.
 import type { EnvRecipeView } from '#shared/pm/envRecipe'
-import { envDiff } from '~/utils/envDiff'
+import { envBudget, envDiff } from '~/utils/envDiff'
 
 const props = defineProps<{ project: string, inherits?: string, auto?: boolean }>()
 const emit = defineEmits<{ base: [] }>()
@@ -27,12 +27,14 @@ const read = () => run('read', () => api<View>(`/api/pm/env-recipes?key=${encode
 const approve = (r: EnvRecipeView) => run(r.name, () => api<View>('/api/pm/env-approve', { key: props.project, name: r.name, hash: r.hash }))
 onMounted(() => { if (props.auto) read() })
 
-const rows = computed(() => view.value?.recipes.map(r => ({
-  r, files: envDiff(r.files, r.was),
+// A file's lines are in the page only while it is open: what the user did, else what asks for a yes.
+const opened = reactive(new Map<string, boolean>())
+const rows = computed(() => { const left = envBudget(); return view.value?.recipes.map(r => ({
+  r, files: envDiff(r.files, r.was, left).map(f => ({ ...f, id: `${r.name} ${r.hash} ${r.approved} ${f.path}`, open: !r.approved && f.kind !== 'same' })),
   state: r.errors.length ? { dot: 'unknown', text: tl('Cannot be used') }
     : r.approved ? { dot: 'done', text: tl(`Approved ${new Date(r.approved).toLocaleDateString()}`) }
     : { dot: 'blocked', text: r.was ? tl('Changed since your approval') : tl('Needs your approval') },
-})))
+})) })
 </script>
 
 <template>
@@ -59,9 +61,9 @@ const rows = computed(() => view.value?.recipes.map(r => ({
       <small v-if="r.description">{{ r.description }}</small>
       <small v-if="r.env?.length" class="muted">{{ tl('Reads from the wherdr host:') }} <span class="mono">{{ r.env.join(', ') }}</span></small>
       <ul v-if="r.errors.length" class="form-error m-0 list-none p-0" data-testid="env-errors"><li v-for="(e, i) in r.errors" :key="i">{{ e.path }}: {{ e.message }}</li></ul>
-      <details v-for="f in files" v-else :key="`${r.hash} ${f.path}`" :open="(!r.approved && f.kind !== 'same') || undefined" :data-file="f.path">
+      <details v-for="f in files" v-else :key="f.id" :open="(opened.get(f.id) ?? f.open) || undefined" :data-file="f.path" @toggle="opened.set(f.id, ($event.target as HTMLDetailsElement).open)">
         <summary><span class="mono">{{ f.path }}</span> <small class="mono-label">{{ tl(f.mode) }}<template v-if="f.kind"> · {{ tl(f.kind === 'same' ? 'not changed' : f.kind) }}</template></small></summary>
-        <pre><span v-for="(d, i) in f.lines" :key="i" :class="d.k">{{ d.l }}
+        <pre v-if="opened.get(f.id) ?? f.open"><span v-for="(d, i) in f.runs" :key="i" :class="d.k">{{ d.t }}
 </span></pre>
       </details>
       <UButton v-if="r.hash && !r.approved" color="primary" size="lg" class="min-h-[44px] justify-self-start" :loading="busy === r.name" :disabled="busy !== ''" data-testid="env-approve" @click="approve(r)">{{ r.was ? tl('Approve these changes') : tl('Approve these files') }}</UButton>
@@ -74,7 +76,7 @@ const rows = computed(() => view.value?.recipes.map(r => ({
 .env-head, .env-title, .env-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .env-recipe { padding: 14px 16px; border: 1px solid var(--line); background: var(--bg-2); }
 .env-recipe summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
-.env-recipe pre { margin: 0; padding: 8px; border: 1px solid var(--line); background: var(--bg); font: 12px/1.5 var(--font-mono); font-variant-ligatures: none; white-space: pre-wrap; }
+.env-recipe pre { margin: 0; padding: 8px; border: 1px solid var(--line); background: var(--bg); font: 12px/1.5 var(--font-mono); font-variant-ligatures: none; white-space: pre-wrap; content-visibility: auto; contain-intrinsic-size: auto 200px; }
 .env-recipe pre .add { color: var(--green); }
 .env-recipe pre .del { color: var(--rose); }
 </style>

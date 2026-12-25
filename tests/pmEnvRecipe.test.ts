@@ -301,6 +301,55 @@ describe('the approval of a recipe', () => {
     expect(fs.existsSync(path.dirname(file))).toBe(false)
   })
 
+  it('does not hold for a saved copy that was edited or is incomplete', async () => {
+    await approve((await see()).hash)
+    const file = path.join(store.files.envTrust, 'WEB/docker.json'), saved = fs.readFileSync(file, 'utf8')
+    // The same edit in the copy and on origin: never seen by the user, so not approved.
+    fs.writeFileSync(file, saved.replaceAll('#!/bin/sh', '#!/bin/zh'))
+    for (const s of ['create', 'destroy', 'list']) put('docker', s, fs.readFileSync(at('docker', s), 'utf8').replaceAll('#!/bin/sh', '#!/bin/zh'), 0o755)
+    push()
+    expect(await see()).toMatchObject({ errors: [], hash: expect.any(String) })
+    const { files, ...rest } = JSON.parse(saved)
+    for (const bad of [null, JSON.parse(fs.readFileSync(file, 'utf8')), { v: 1 }, [], { ...rest, files: {} }, { ...rest, files: [null] }, { ...rest, files: [{ path: 'create' }] }, { ...rest, files, hash: undefined }]) {
+      fs.writeFileSync(file, JSON.stringify(bad))
+      const r = await see()
+      expect([r.approved, r.was]).toEqual([undefined, undefined])
+    }
+    // An intact copy with a broken date or commit, on the very files approved.
+    for (const s of ['create', 'destroy', 'list']) put('docker', s, fs.readFileSync(at('docker', s), 'utf8').replaceAll('#!/bin/zh', '#!/bin/sh'), 0o755)
+    push()
+    fs.writeFileSync(file, saved)
+    expect((await see()).approved).toBe(rest.at)
+    for (const bad of [{ at: true }, { at: { toString: null } }, { at: '1' }, { at: [1] }, { at: null }, { at: 0 }, { at: -1 }, { at: 1.5 }, { at: 9e15 }, { commit: 1 }]) {
+      fs.writeFileSync(file, JSON.stringify({ ...rest, files, ...bad }))
+      expect((await see()).approved).toBeUndefined()
+    }
+  })
+
+  it('never passes to another project that takes the key', async () => {
+    const { hash } = await see()
+    const replace = async (addedAt: number) => {
+      await store.removeProject('WEB')
+      fs.writeFileSync(store.files.projects, JSON.stringify({ v: 1, projects: [{ key: 'WEB', name: 'Other', machine: '', path: clone, addedAt }] }))
+    }
+    // Replaced while origin is read, after the project was looked up.
+    const during = { ...deps, call: async (...a: Parameters<typeof deps.call>) => { const r = await deps.call(...a); await replace(2); return r } } as typeof deps
+    await expect(approveEnvRecipe(during, store, { key: 'WEB', name: 'docker', hash }, undefined)).rejects.toMatchObject({ code: 'changed' })
+    expect(fs.existsSync(store.files.envTrust)).toBe(false)
+    // Replaced between showing and approving: the yes was for the other one.
+    await expect(approve(hash)).rejects.toMatchObject({ code: 'changed' })
+    // Its approval left behind does not count either.
+    await approve((await see()).hash)
+    fs.writeFileSync(store.files.projects, fs.readFileSync(store.files.projects, 'utf8').replace('"addedAt":2', '"addedAt":3'))
+    expect((await see()).approved).toBeUndefined()
+  })
+
+  it('counts a file once per path against the 2 MB', async () => {
+    for (let i = 0; i < 33; i++) put('docker', `f${i}`, 'x'.repeat(64 * 1024))
+    push()
+    await expect(see()).rejects.toThrow('larger than 2 MB together')
+  })
+
   it('takes no file that cannot be shown, nor more than 2 MB in all', async () => {
     put('docker', 'blob', Buffer.from([0x23, 0xff, 0x0a]), 0o755); put('docker', 'nul', 'a\0b', 0o755); push()
     expect((await see()).errors.map(e => e.path)).toEqual(['blob', 'nul'])
@@ -314,12 +363,33 @@ describe('envDiff', () => {
   const f = (path: string, text: string, mode = '100644') => ({ path, text, mode, size: text.length })
   it('shows every line, the changed files first, and a new mode', () => {
     const rows = envDiff([f('a', 'x'), f('b', '1\n3'), f('c', 'n'), f('d', 's', '100755')], [f('a', 'x'), f('b', '1\n2'), f('d', 's'), f('e', 'gone')])
-    expect(rows.map(r => [r.path, r.kind, r.mode, r.lines.map(l => l.l)])).toEqual([
+    expect(rows.map(r => [r.path, r.kind, r.mode, r.runs.map(l => l.t)])).toEqual([
       ['b', 'changed', 'file', ['  1', '- 2', '+ 3']], ['c', 'new', 'file', ['+ n']], ['d', 'changed', 'file → executable', ['  s']], ['e', 'removed', 'file', ['- gone']], ['a', 'same', 'file', ['x']],
     ])
   })
   it('writes out the characters that do not show', () => {
-    expect(envDiff([f('a', 'rm\u202E x\u200B\r\u00A0\t')])[0]!.lines[0]!.l).toBe('rm⟨U+202E⟩ x⟨U+200B⟩⟨U+000D⟩⟨U+00A0⟩\t')
+    expect(envDiff([f('a', 'rm\u202E x\u200B\r\u00A0\t')])[0]!.runs[0]!.t).toBe('rm⟨U+202E⟩ x⟨U+200B⟩⟨U+000D⟩⟨U+00A0⟩⟨U+0009⟩')
+  })
+  it('never shows two different lines alike', () => {
+    const shown = (a: string, b: string) => envDiff([f('a', b)], [f('a', a)])[0]!.runs.map(r => r.t.slice(2))
+    for (const [a, b] of [['x\r', 'x⟨U+000D⟩'], ['x', 'x '], ['x ', 'x\t'], ['x  ', 'x⟨U+0020 ×2⟩'], ['a\tb', 'a       b'], ['\u00e9', 'e\u0301'], ['\u200b\u200b', '\u200b']]) {
+      const [del, add] = shown(a!, b!)
+      expect(del).not.toBe(add)
+    }
+    expect(shown('x\r', 'x⟨U+000D⟩')).toEqual(['x⟨U+000D⟩', 'x⟨U+27E8⟩U+000D⟩'])
+    expect(shown('x', 'x   ')[1]).toBe('x⟨U+0020 ×3⟩')
+    expect(shown('x\r', 'x  \r')).toEqual(['x⟨U+000D⟩', 'x⟨U+0020 ×2⟩⟨U+000D⟩'])
+    expect(shown('x', 'x \u200B\t\u{E0020}')[1]).toBe('x⟨U+0020⟩⟨U+200B⟩⟨U+0009⟩⟨U+E0020⟩')
+    expect(shown('x', 'a b \u{1F600}')[1]).toBe('a b \u{1F600}')
+  })
+  it('is a few runs whatever the number of lines, in every file together', () => {
+    const lines = '\n'.repeat(64 * 1024)
+    expect(envDiff([f('a', lines)])[0]!.runs).toHaveLength(1)
+    expect(envDiff([f('a', lines)], [f('a', 'x')])[0]!.runs.length).toBeLessThan(4)
+    const many = (odd: string) => Array.from({ length: 50 }, (_, i) => f(`f${i}`, Array.from({ length: 280 }, (_, n) => (n % 2 ? `${odd}${n}` : `k${n}`)).join('\n')))
+    const rows = envDiff(many('b'), many('a'))
+    expect(rows.reduce((n, r) => n + r.runs.length, 0)).toBeLessThan(4200)
+    expect(rows[49]!.runs.map(r => r.k)).toEqual(['del', 'add'])
   })
 })
 

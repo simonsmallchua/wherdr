@@ -46,9 +46,9 @@ awk '$2 == "blob" { print $3 }' "$t/tree" | sort -u >"$t/want"
 g -c fetch.negotiationAlgorithm=noop fetch -q --filter=blob:none --no-tags --no-write-fetch-head --no-recurse-submodules --stdin o <"$t/want" 2>/dev/null || exit 7
 g -c core.quotePath=true ls-tree -r -l --full-tree "$c" -- ${ENV_DIR}/ >"$t/tree" || exit 7
 cat "$t/tree"
-awk '$2 == "blob" && $4 <= ($1 == "120000" ? 4096 : ${MAX_ENV_FILE}) { print $3, $4 }' "$t/tree" | sort -u >"$t/want"
+awk '$2 == "blob" && $4 <= ($1 == "120000" ? 4096 : ${MAX_ENV_FILE}) { print $3, $4 }' "$t/tree" >"$t/want" # a line per path: each is shown
 awk '{ n += $2 } END { exit (n > ${MAX_ENV_READ}) }' "$t/want" || exit 10
-for s in $(cut -d' ' -f1 "$t/want"); do
+for s in $(cut -d' ' -f1 "$t/want" | sort -u); do
   g cat-file blob "$s" >"$t/blob" || exit 7
   printf '=%s %s\\n' "$s" "$(base64 <"$t/blob" | tr -d '\\n')"
 done`

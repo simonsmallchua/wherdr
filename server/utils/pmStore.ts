@@ -1111,11 +1111,13 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       await dropEnvApprovals(gone!.key)
     }),
 
-    // name: a valid recipe's (envRecipe.ts). A file that cannot be read is no approval.
+    // name: a valid recipe's (envRecipe.ts). As it is on disk, null when it cannot be read: pmEnvTrust.ts checks it.
     envApproval: (key: string, name: string) => readJson<EnvApproval>(path.join(files.envTrust, key, `${name}.json`)).catch(() => null),
     envApproved: async (key: string) => (await fs.readdir(path.join(files.envTrust, key)).catch(() => [])).length > 0,
-    saveEnvApproval: (key: string, name: string, a: EnvApproval) => write(async () => {
-      const { list, i } = await findProject(key)
+    // project: as it was when the recipe was read. Another one that took its key since gets no approval.
+    saveEnvApproval: (project: Pick<Project, 'key' | 'addedAt'>, name: string, a: EnvApproval) => write(async () => {
+      const { list, i } = await findProject(project.key)
+      if (list[i]!.addedAt !== project.addedAt) throw new HerdrError('changed', 'The project changed since the recipe was shown: nothing was approved')
       await writeJson(path.join(files.envTrust, list[i]!.key, `${name}.json`), { v: 1, ...a })
     }),
 

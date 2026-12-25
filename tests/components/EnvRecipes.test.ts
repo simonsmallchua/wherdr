@@ -43,6 +43,19 @@ it('once approved, reads at once and opens only what changed; changed again unde
   expect([state(), w.get('pre .add').text()]).toEqual(['Changed since your approval', '+ three'])
 })
 
+it('holds the lines of a file only while it is open, in one element however many', async () => {
+  const { w, press } = await mount([[200, view({ approved: 1, files: [file('create', '\n'.repeat(5000)), file('list', 'ls')] })]])
+  await press('env-read')
+  expect([w.findAll('details').length, w.findAll('pre').length]).toEqual([2, 0])
+  const d = w.get('[data-file="create"]')
+  ;(d.element as HTMLDetailsElement).open = true
+  await d.trigger('toggle')
+  expect([w.findAll('pre').length, d.findAll('pre span').length]).toEqual([1, 1])
+  ;(d.element as HTMLDetailsElement).open = false
+  await d.trigger('toggle')
+  expect(w.findAll('pre').length).toBe(0)
+})
+
 it('a base branch not on origin: says where it comes from, leads to its setting, a recipe with errors takes no yes', async () => {
   const { w, press } = await mount([[400, { error: 'The base branch staging is not on origin', code: 'no_base' }], [200, view({ hash: undefined, errors: [{ path: 'list', message: 'missing' }] })]], { inherits: 'Shop' })
   await press('env-read')

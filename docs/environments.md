@@ -26,7 +26,7 @@ objects play no part. Your own git config on that machine (`~/.gitconfig`: ssh c
 helpers) still applies, to log in to origin: a login set only in the clone's config is not used.
 
 A file is text (UTF-8), 64 KB at most; a recipe has 50 files at most, and a project's recipes 2 MB
-together. A link must point directly to a file of the same folder.
+together, a file that is there twice counted twice. A link must point directly to a file of the same folder.
 
 `recipe.json` takes these fields and no other:
 
@@ -44,7 +44,10 @@ you approved a recipe of the project.
 - The approval covers the content, name and mode of every file, not what a script downloads. wherdr
   keeps the approved copy in its data folder; only that copy will ever run. When a file changes on
   the base branch, before or after your yes, the recipe shows what changed and asks again.
-- A character that does not show (a control or direction mark) is written out, as `⟨U+202E⟩`.
+- A character that does not show (a control or direction mark, a space at the end of a line) is
+  written out, as `⟨U+202E⟩` or `⟨U+0020 ×3⟩`, and so are tabs in a changed line. A `⟨` of the file
+  itself shows as `⟨U+27E8⟩`.
+- A saved copy that was damaged or edited is no approval, and neither is one of a removed project.
 - Only you approve: an agent's token is refused, Alfred's too.
 - If the base branch is not on origin (a workspace's member takes its workspace's), nothing can be
   read: the card leads to the **Base branch** setting.
