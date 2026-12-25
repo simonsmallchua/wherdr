@@ -671,7 +671,8 @@ or `agy` (Antigravity). The engine starts the program with a pinned model and a 
 written it (with its first reply), and takes the same conversation up again
 (`omp --resume=<file>`, with the same model and named agent) wherever it does a
 Claude worker's: after a pause for room, a park, a release or
-[an incident](#the-engine-resumes-the-work). It also does when you or the
+[an incident](#the-engine-resumes-the-work). It also does when its agent ended
+in the middle of a step, and when you or the
 coordinator continue a stopped omp task, unless its agent or model was changed.
 The file is the one omp names for its own terminal, never a guess between two
 sessions of the folder. With none recorded, or the file gone, a new agent starts
@@ -2272,7 +2273,7 @@ wherdr also watches every task under way: when the agent that holds its
 current step has not been running for 3 minutes (released, ended on its own,
 gone in a wherdr restart, or a start herdr-core never confirmed: found by its
 labels after a minute, else counted gone), wherdr starts it again in its worktree, with a
-note on where the work stands, and the log says so. When it cannot, the card's
+note on where the work stands (an omp worker in its same conversation), and the log says so. When it cannot, the card's
 status says why (*Waits for its machine (offline)*, *Waits for its machine
 (paused)*, no room on the machine), wherdr tries again every 3 minutes, and at
 the second failure the project's coordinator is woken once (its autopilot on).

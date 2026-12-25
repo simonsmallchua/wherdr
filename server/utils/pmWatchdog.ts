@@ -1,13 +1,13 @@
 // The engine's watchdog, every minute after the other passes: a working task
 // whose current step's holder has had no running agent for AGENTLESS_MS is
-// started again (the worker in its worktree with a handover; the reviewer by
-// the next advance pass). Its machine offline or paused, no room, or the start
+// started again (the worker in its worktree with a handover, an omp one in its
+// conversation; the reviewer by the next advance pass). Its machine offline or paused, no room, or the start
 // refused: the status line says why; at the second failure the coordinator is
 // woken once. The rules are in shared/pm/watchdog.ts.
 import { LABEL, staleStarts, taskPlan, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { MACHINE_OFFLINE, MACHINE_PAUSED } from '../../shared/pm/release'
 import { isReadHold } from '../../shared/pm/sentinel'
-import { AGENTLESS_WHY, agentNeeded, reviewRestartRefusal, reviewRestarted, watchAgent, watchFailed, type AgentWatch } from '../../shared/pm/watchdog'
+import { AGENTLESS_WHY, agentlessText, agentNeeded, reviewRestartRefusal, reviewRestarted, watchAgent, watchFailed, type AgentWatch } from '../../shared/pm/watchdog'
 import { isPaused, type Project } from '../../shared/pm/project'
 import { showIds } from '../../shared/pm/projectKey'
 import { reviveWorker } from './pmRelease'
@@ -99,7 +99,7 @@ export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: st
     }
     if (run && run.state !== 'ended') await store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
     let hold: string | undefined
-    const started = await reviveWorker(deps, task.id, 'its agent was not running', undefined, (h) => { hold = h }, AGENTLESS_WHY)
+    const started = await reviveWorker(deps, task.id, 'its agent was not running', undefined, (h) => { hold = h }, AGENTLESS_WHY, worker!.program === 'omp' ? agentlessText(worker!.instructions) : undefined)
       .then(x => x ?? null, (e: Error) => (e instanceof HerdrError && e.code === 'busy' ? undefined : e))
     // Started another way meanwhile: looked at again on the next pass.
     if (started === undefined) continue

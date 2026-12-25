@@ -11,6 +11,9 @@ export const AGENTLESS_MS = 3 * 60_000
 
 // Why a worker the watchdog starts again was stopped (its handover note).
 export const AGENTLESS_WHY = 'its agent was no longer running while the task was under way, so the engine started a new one'
+// The first message instead, when its conversation is taken up again (an omp worker's).
+export const agentlessText = (instructions: string) =>
+  `Your agent was no longer running while your task was under way, so the engine started it again. Check git status and continue where you left off; your instructions are in ${instructions}.`
 
 // The role whose agent the task needs now: working, its step under way and held
 // by an agent, nothing asked of the user, no engine action or handed work

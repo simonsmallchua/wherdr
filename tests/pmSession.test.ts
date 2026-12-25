@@ -9,6 +9,8 @@ import { interruptTask, resumeInterrupted } from '../server/utils/pmRecovery'
 import { wakeReleased } from '../server/utils/pmRelease'
 import { inSessionFolder, noteSessions } from '../server/utils/pmSession'
 import { endAgents, pauseForRoom, resumeTask, stopTask } from '../server/utils/pmStop'
+import { watchAgents } from '../server/utils/pmWatchdog'
+import { AGENTLESS_MS } from '../shared/pm/watchdog'
 import { wherdr } from '../shared/pm/examples'
 
 // An omp task on m1: its worker's session as its terminal names it (`found`),
@@ -105,6 +107,21 @@ it.each(['taken up', 'gone', 'never recorded'] as const)('after a crash, its ses
   expect(Object.values(files).at(-1)).toContain('## Handover')
   expect((await run()).session).toBeUndefined()
   expect(await log()).toContain(`its conversation could not be taken up again (${kind === 'gone' ? 'its omp session file is gone' : 'its omp session was never recorded'}): a new agent reads a handover note`)
+})
+
+it('ended in the middle of its step, an omp worker goes on in its session; its file gone, a new agent', async () => {
+  const { deps, env, lines, files, run, log } = await setup()
+  await noteSessions(deps)
+  const now = Date.now(), pass = (at: number) => watchAgents(deps, async () => [], now + at * AGENTLESS_MS)
+  await pass(0)
+  expect(await pass(1)).toEqual(['WH-1'])
+  expect(lines[1]).toContain(`${RESUMED} 'Your agent was no longer running`)
+  expect(await run()).toMatchObject({ state: 'running', session: FILE })
+  env.gone = true
+  expect(await pass(2)).toEqual(['WH-1'])
+  expect(lines[2]).not.toContain('--resume')
+  expect(Object.values(files).at(-1)).toContain('## Handover')
+  expect(await log()).toContain('its agent was not running; its conversation could not be taken up again (its omp session file is gone)')
 })
 
 it('omp refusing its session at once: a new agent with the handover, said in the log', async () => {
