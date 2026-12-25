@@ -324,6 +324,8 @@ export interface ChatItem {
   // A message sent with `hc send` (shared/agentMessage.ts): its `from`, and the sender it names.
   from?: string
   sender?: MessageSender
+  // Its text as typed, wrapper included: the server's only (ownSends).
+  raw?: string
 }
 // An omp tool call: omp's own title ("Bash", "Grep"…), its target (command,
 // path with its line range, pattern, query), counts, wall time, and the end
@@ -349,7 +351,7 @@ export interface OmpToolView {
 // `sent`: the message as wherdr sent it (photo and file paths included), when
 // the entry is one of wherdr's messages with photos.
 // agent: another agent's message (`hc send`), not the user's.
-export interface ClaudeQueueEntry { text: string, ts: string | null, images?: number, sent?: string, agent?: true }
+export interface ClaudeQueueEntry { text: string, ts: string | null, images?: number, sent?: string, agent?: true, raw?: string }
 
 // Outcome of a tool call appended after its call was served (see
 // ChatResponse.toolUpdates). Not specific to one reader: any transcript that

@@ -74,13 +74,14 @@ function isUserStep(step: Step): boolean {
   return step.source === 'user'
 }
 
+// The whole text: an agent's message is cut inside its wrapper (saidItems).
 function contentText(value: unknown): string {
-  if (typeof value === 'string') return clip(value)
+  if (typeof value === 'string') return value
   if (Array.isArray(value)) return value.map(contentText).filter(Boolean).join('\n')
   if (!value || typeof value !== 'object') return ''
   const obj = value as Json
-  if (obj.type === 'text') return clip(obj.text)
-  if (obj.type === 'resource') return clip(obj.resource?.text)
+  if (obj.type === 'text') return typeof obj.text === 'string' ? obj.text : ''
+  if (obj.type === 'resource') return typeof obj.resource?.text === 'string' ? obj.resource.text : ''
   if (obj.type === 'content') return contentText(obj.content)
   return ''
 }
@@ -514,9 +515,9 @@ export function createDevinTranscripts({
       if (!user && step.source !== 'agent' && step.source !== undefined) continue
       const raw = contentText(step.message) || (user ? contentText(extraBlocks(step)) : '')
       const said: ChatItem = { role: user ? 'user' : 'assistant', text: clip(raw), ts: null }
-      const { role, text: message } = (user ? saidItems(said, raw) : [said]).find(i => matchAt(i.text, text) >= 0) ?? said
-      const at = matchAt(message, text)
-      if (at < 0) continue
+      const found = (user ? saidItems(said, raw) : [said]).find(i => matchAt(i.text, text) >= 0)
+      if (!found) continue
+      const { role, text: message } = found, at = matchAt(message, text)
       const ts = typeof step.timestamp === 'string' ? step.timestamp
         : typeof step.metadata?.created_at === 'string' ? step.metadata.created_at : null
       hits.push({ role, text: message.slice(0, 180), excerpt: excerpt(message, at, 120, text), ts, offset: id })

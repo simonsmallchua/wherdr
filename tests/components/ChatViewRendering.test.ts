@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import AgentView from '~/components/AgentView.vue'
@@ -10,6 +12,7 @@ import ompErrors from '../fixtures/omp-errors.jsonl?raw'
 import devinAtif from '../fixtures/devin-atif-v1.7-real.json'
 import { parseDevin } from '../../server/utils/devinTranscripts'
 import { fmtDateTime, fmtTime } from '~/utils/format'
+import { messageId } from '#shared/reference'
 
 const pane: Pane = { id: 'w1:p1', workspace: 'w1', tab: 'w1:t1', tabLabel: null, agent: 'omp', name: null, label: null, status: 'blocked', title: null, cwd: '/tmp/demo', agentSession: null }
 let items: ChatItem[] = []
@@ -126,7 +129,7 @@ describe('conversation rendering', () => {
       `<hc from="host-b/t9">${photo}</hc>`,
     ].map(say).join('\n'), kind)
     items[0]!.sender = { name: 'SHOP-12', role: 'worker' }
-    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [] } })
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [] }, global: { stubs: { UTooltip: { template: '<slot />' } } } })
     try {
       await expect.poll(() => w.findAll('.msg-notice')).toHaveLength(2)
       const notice = (i: number) => w.findAll('.msg-notice')[i]!
@@ -149,6 +152,56 @@ describe('conversation rendering', () => {
       expect(notice(0).get('.msg-notice-head').text()).toContain('SHOP-12 worker')
       expect(notice(0).find('.msg-notice-body strong').exists()).toBe(true)
       expect(notice(1).findAll('.msg-atts img')).toHaveLength(1)
+    } finally { w.unmount() }
+  })
+
+  it('shows a long agent message whole in Expanded, with Copy and Reply once open', async () => {
+    const idle: Pane = { ...pane, id: 'w1:p7', status: 'idle' }
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    const text = Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`).join('\n')
+    items = [{ role: 'notice', name: 'hc', from: 't7', text, ts: '2026-01-01T00:00:00Z' }]
+    const draft = useDraft(idle.id)
+    draft.text = ''
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [] }, attachTo: document.body, global: { stubs: { UTooltip: { template: '<slot />' } } } })
+    try {
+      await expect.poll(() => w.findAll('.msg-notice')).toHaveLength(1)
+      const notice = () => w.get('.msg-notice')
+      expect(notice().find('.msg-reply').exists()).toBe(false)
+      await notice().get('.msg-notice-line').trigger('click')
+      expect(notice().find('[aria-label="Copy message"]').exists()).toBe(true)
+      await notice().get('.msg-reply').trigger('click')
+      expect(draft.text).toContain('Line 1')
+      // The quote names it, so a tap on it leads back.
+      expect(draft.text).toContain(messageId(items[0]!))
+
+      conversationNotices.value = 'expanded'
+      await nextTick()
+      expect(notice().classes()).not.toContain('long')
+      expect(notice().find('.msg-shell-more').exists()).toBe(false)
+      expect(notice().find('.msg-reply').exists()).toBe(true)
+    } finally { w.unmount(); draft.text = '' }
+  })
+
+  it('keeps an agent message\'s full date inside a phone, its time a full touch target', () => {
+    // The styles that make it so (the test DOM does no layout).
+    const css = readFileSync(resolve(__dirname, '../../app/assets/css/main.css'), 'utf8')
+    expect(/^\.msg-notice \.msg-stamp \{([^}]*)\}/m.exec(css)?.[1]).toMatch(/white-space: normal/)
+    expect(/^ {2}\.msg-notice \.msg-stamp \{([^}]*)\}/m.exec(css)?.[1]).toMatch(/min-width: 44px; max-width: \d+%; min-height: 44px/)
+  })
+
+  it('ends the turn before the new day when another agent\'s message starts it', async () => {
+    const idle: Pane = { ...pane, status: 'idle' }
+    herdrState.value = { ok: true, workspaces: [], panes: [idle] }
+    items = [
+      { role: 'user', text: 'Go', ts: new Date(2026, 0, 1, 23, 50).toISOString() },
+      { role: 'assistant', text: 'Done.', ts: new Date(2026, 0, 1, 23, 55).toISOString() },
+      { role: 'notice', name: 'hc', from: 't7', text: 'Next', ts: new Date(2026, 0, 2, 0, 5).toISOString() },
+    ]
+    const w = await mountSuspended(ChatView, { props: { pane: idle, localQueued: [] }, global: { stubs: { UTooltip: { template: '<slot />' } } } })
+    try {
+      await expect.poll(() => w.findAll('.msg-notice')).toHaveLength(1)
+      const order = [...w.element.querySelectorAll('.turn-end, .day-sep, .msg-notice')].map(e => e.classList[0])
+      expect(order).toEqual(['turn-end', 'day-sep', 'msg-notice'])
     } finally { w.unmount() }
   })
 

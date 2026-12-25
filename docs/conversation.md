@@ -487,5 +487,8 @@ agents sent it with `hc send`, whatever Tool actions is set to:
 A message sent with `hc send` names its sender: the task and role (*SHOP-12 worker*), the coordinator
 (*Shop coordinator*), else the terminal (*t7*, *host-b/t7* on another machine), also once that terminal
 is finished. It keeps its time (on a phone, once opened), its photos and files. While it waits in Claude's queue it is not shown.
+Open, it has **Copy** and **Reply**, and a selected passage can be quoted, as in the agent's own replies.
+A wrapper (`<hc from=…>`) you send from wherdr yourself stays your message (for three days after you send it: wherdr
+then forgets what it typed).
 
 Advisor findings, errors and compactions look the same with both.

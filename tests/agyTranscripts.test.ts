@@ -1031,3 +1031,11 @@ it('delta-syncs a checkpointed database that shrinks by a partial block', async 
   expect(remote.bytes.get(live.file) ?? 0).toBeGreaterThan(0)
   expect(remote.bytes.get(live.file) ?? 0).toBeLessThan(size3)
 })
+
+it('cuts a long message from another agent inside its wrapper, and searches only what it says', async () => {
+  const { home, reader } = fixture()
+  writeAgyFixture(home, { rows: [{ role: 'user', text: `<hc from="t7" reach="needle">${'a'.repeat(30_000)}</hc>` }] })
+  expect((await reader.chat(pane)).items).toMatchObject([{ role: 'notice', from: 't7' }])
+  expect((await reader.search(pane, 'needle', Date.now() + 5000)).hits).toEqual([])
+  expect((await reader.search(pane, 'aaaa', Date.now() + 5000)).hits).toMatchObject([{ role: 'notice' }])
+})

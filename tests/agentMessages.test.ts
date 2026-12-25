@@ -5,9 +5,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { agentMessages } from '../shared/agentMessage'
-import { pendingQueue } from '../app/utils/pendingQueue'
+import { landedIn, pendingQueue } from '../app/utils/pendingQueue'
 import { nameSenders } from '../server/utils/agentSenders'
-import { hitsInLine } from '../server/utils/conversationSearch'
+import { ownQueue, ownSends } from '../server/utils/agentMessages'
+import { hitsInLine, searchFile } from '../server/utils/conversationSearch'
+import { createDelivered } from '../server/utils/delivered'
+import { parseDevin } from '../server/utils/devinTranscripts'
+import { localFs } from '../server/utils/fsx'
+import { parseHermes } from '../server/utils/hermesParse'
 import { createPmStore } from '../server/utils/pmStore'
 import { parseLines } from '../server/utils/transcripts'
 import type { ChatItem } from '../shared/types'
@@ -44,6 +49,8 @@ describe('hc send in a conversation', () => {
   it('keeps wrappers the message itself quotes', () => {
     expect(agentMessages('<hc from="t7">It shows <hc from="t8">x</hc> raw.</hc>')).toEqual([{ from: 't7', text: 'It shows <hc from="t8">x</hc> raw.' }])
     expect(agentMessages('<hc from="t7">It starts with <hc from="t8">.</hc>')).toEqual([{ from: 't7', text: 'It starts with <hc from="t8">.' }])
+    expect(agentMessages('<hc from="t7">Use `</hc>` here.</hc>\n<hc from="t8">b</hc>')).toEqual([{ from: 't7', text: 'Use `</hc>` here.' }, { from: 't8', text: 'b' }])
+    expect(agentMessages('<hc from="t7">It got <hc from="t8">x</hc>\n<hc from="t9">y</hc></hc>')).toEqual([{ from: 't7', text: 'It got <hc from="t8">x</hc>\n<hc from="t9">y</hc>' }])
     expect(agentMessages('<hc from="t7">a</hc>\n<hc from="t8">b</hc>')).toEqual([{ from: 't7', text: 'a' }, { from: 't8', text: 'b' }])
   })
 
@@ -76,6 +83,72 @@ describe('hc send in a conversation', () => {
     expect(shown('claude', claude('<hc from="t7">Old</hc>', at), claude('New', { ...at, uuid: 'b' }))).toEqual([['user', null, 'New']])
   })
 
+  const queued = (content: string) => line({ type: 'queue-operation', operation: 'enqueue', content, timestamp: ts })
+
+  it('Claude: once given, the user may quote it in their own words', () => {
+    const sent = '<hc from="t7">Ship.</hc>', quote = `Why did ${sent} appear?`
+    for (const say of [claude(sent), claude(`Go on\n${sent}`)]) expect(shown('claude', queued(sent), say, claude(quote)).at(-1)).toEqual(['user', null, quote])
+  })
+
+  it('Claude: a photo the user queued stays theirs, next to an agent\'s message', () => {
+    const sent = '<hc from="t7">CI is green.</hc>', image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }
+    const items = parseLines([queued('[Image #1]'), queued(sent), claude([{ type: 'text', text: '[Image #1]' }, image, { type: 'text', text: sent }])].join('\n'), 'claude')
+    expect(items.map(i => [i.role, i.text, i.images ?? 0])).toEqual([['user', '', 1], ['notice', 'CI is green.', 0]])
+    expect(items.queue ?? []).toEqual([])
+  })
+
+  it.each(['omp', 'claude'] as const)('%s: a wrapper the user sent from wherdr stays theirs, another agent\'s same words do not', (kind) => {
+    const text = '<hc from="t7">Ship.</hc>', at = Date.parse(ts), say = kind === 'omp' ? omp : claude
+    const mem = createDelivered(undefined, () => at)
+    mem.record('t9', 'w-1', text)
+    const read = (terminal: string) => ownSends(parseLines([say(text), say(text)].join('\n'), kind), mem.to(terminal))
+    expect(read('t9').map(i => [i.role, i.text])).toEqual([['user', text], ['notice', 'Ship.']])
+    expect(read('t8').map(i => i.role)).toEqual(['notice', 'notice'])
+    expect(JSON.stringify(read('t9'))).not.toContain('"raw"')
+    expect(landedIn({ text, at }, read('t9'), true)).toBe(true)
+    // Sent later than the message: another one.
+    const later = createDelivered(undefined, () => at + 60_000)
+    later.record('t9', 'w-1', text)
+    expect(ownSends(parseLines(say(text), kind), later.to('t9')).map(i => i.role)).toEqual(['notice'])
+    // Several messages in one text, and one waiting in Claude's queue.
+    const two = `${text}\n<hc from="t8">Wait.</hc>`
+    mem.record('t9', 'w-2', two)
+    expect(ownSends(parseLines(say(two), kind), mem.to('t9')).map(i => [i.role, i.text])).toEqual([['user', two]])
+    const queue = ownQueue(parseLines(queued(text), 'claude').queue!, mem.to('t9'))
+    expect(pendingQueue({ mine: [], claude: queue, items: [], screen: null }).map(q => q.raw)).toEqual([text])
+  })
+
+  it('omp: its own notice of that name, with no sender, stays a plain notice', async () => {
+    const items = parseLines(line({ type: 'custom_message', customType: 'hc', display: true, content: 'Done', timestamp: ts }), 'omp')
+    expect(items).toMatchObject([{ role: 'notice', name: 'hc', text: 'Done' }])
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'senders-'))
+    try { expect(await nameSenders(items, { coreAddress: 't9' }, createPmStore(dir))).toEqual(items) }
+    finally { await fs.rm(dir, { recursive: true, force: true }) }
+  })
+
+  it('Hermes: each message of a row keeps the row, so the last one is not lost', () => {
+    const rows = [{ id: 1, session_id: 's', role: 'user', content: '<hc from="t7">a</hc>\n<hc from="t8">b</hc>', timestamp: 1767268900 }] as unknown as Parameters<typeof parseHermes>[0]
+    expect(parseHermes(rows).map(i => [i.from, i.ref])).toEqual([['t7', '1:u'], ['t8', '1:u']])
+  })
+
+  it('Devin: a long one is cut inside its wrapper', () => {
+    const items = parseDevin([{ step_id: 1, source: 'user', message: `<hc from="t7">${'a'.repeat(30_000)}</hc>` }] as Parameters<typeof parseDevin>[0])
+    expect(items).toMatchObject([{ role: 'notice', from: 't7' }])
+    expect(items[0]!.text.length).toBeLessThan(20_010)
+  })
+
+  it('the search of all conversations splits what Claude gave in one text, as the conversation does', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'search-')), file = path.join(dir, 'c.jsonl')
+    const sent = '<hc from="t7">CI is green.</hc>'
+    try {
+      for (const between of [[], [line({ type: 'progress', blob: 'y'.repeat(300 * 1024) })]]) {
+        await fs.writeFile(file, [queued('Ship it'), queued(sent), ...between, claude(`Ship it\n${sent}`), claude(`What is ${sent}?`)].join('\n') + '\n')
+        const { hits } = await searchFile(localFs, file, 'claude', '', 'green', Date.now() + 5000)
+        expect(hits.map(h => [h.role, h.text])).toEqual([['user', `What is ${sent}?`], ['notice', 'CI is green.']])
+      }
+    } finally { await fs.rm(dir, { recursive: true, force: true }) }
+  })
+
   it('is found by the search of all conversations', () => {
     expect(hitsInLine(omp('<hc from="t7">The invoice test fails.</hc>'), 'omp', 0, 'invoice')).toMatchObject([{ role: 'notice', text: 'The invoice test fails.' }])
   })
@@ -94,9 +167,9 @@ describe('the sender\'s name', () => {
     const run = { task: 'SHOP-12', program: 'omp', model: 'm', machine: '', worktree: '/w', branch: 'b', instructions: '/i', attempt: 1, startedAt: Date.parse(ts) - 60_000 } as const
     await store.saveRun({ ...run, id: 'r1', role: 'worker', terminal: 't7', state: 'ended' })
     await store.saveRun({ ...run, id: 'r2', role: 'reviewer', terminal: 'host-b/t7', state: 'running' })
-    await store.saveCoordinator({ project: 'SHOP', tokenHash: 'h', terminal: 't1' })
-    await store.updateCoordinator('SHOP', c => ({ ...c!, terminal: undefined }))
-    await store.saveCoordinator({ project: 'SHOP', tokenHash: 'h', terminal: 't2' })
+    // As kept before wherdr noted the times.
+    await store.saveCoordinator({ project: 'SHOP', tokenHash: 'h' })
+    await fs.writeFile(path.join(store.files.coordinators, 'SHOP.json'), JSON.stringify({ project: 'SHOP', tokenHash: 'h', terminal: 't2', past: ['t1'] }))
     const names = async (reader: string, ...f: string[]) => (await nameSenders(f.map(from), { coreAddress: reader }, store, 'host-a')).map(i => i.sender)
     const worker = { name: 'SHOP-12', role: 'worker' }, reviewer = { name: 'SHOP-12', role: 'reviewer' }, coordinator = { name: 'Shop', role: 'coordinator' }
     expect(await names('t9', 't7', 'host-b/t7', 't2', 't1', 't8', 'host-c/t8', 't8 lint')).toEqual([worker, reviewer, coordinator, coordinator, { name: 't8' }, { name: 'host-c/t8' }, { name: 't8 lint' }])
@@ -106,7 +179,37 @@ describe('the sender\'s name', () => {
     await store.saveRun({ ...run, id: 'r4', role: 'worker', terminal: 't8', state: 'ended', startedAt: Date.parse(ts) - 3 * 86_400_000, endedAt: Date.parse(ts) - 2 * 86_400_000 })
     await store.saveRun({ ...run, id: 'r5', role: 'worker', terminal: 't10', state: 'running', startedAt: long })
     expect(await names('t9', 't2', 't8', 't10')).toEqual([coordinator, { name: 't8' }, worker])
+    // One terminal, two coordinators: the one that had it then; neither when that is not known.
+    const files = store.files.coordinators, at = Date.parse(ts)
+    const record = (project: string, more: object) => fs.writeFile(path.join(files, `${project}.json`), JSON.stringify({ project, tokenHash: 'h', ...more }))
+    await fs.writeFile(store.files.projects, JSON.stringify({ v: 1, projects: ['SHOP', 'CART'].map(key => ({ key, name: key === 'SHOP' ? 'Shop' : 'Cart', machine: '', path: `/src/${key}`, template: 'x', addedAt: 1 })) }))
+    const pair = async (shop: object, cart: object) => { await record('SHOP', shop); await record('CART', cart); return (await names('t9', 't1'))[0]!.name }
+    const DAY = 86_400_000
+    expect(await pair({ past: ['t1'] }, { terminal: 't1' })).toBe('t1')
+    expect(await pair({ past: [{ terminal: 't1', from: at - DAY, to: at + DAY }] }, { terminal: 't1', since: at + 2 * DAY })).toBe('Shop')
+    expect(await pair({ past: [{ terminal: 't1', from: at - 3 * DAY, to: at - 2 * DAY }] }, { terminal: 't1', since: at - DAY })).toBe('Cart')
+    await record('CART', {})
+    await record('SHOP', { terminal: 't2' })
     // Read on host-b: a bare address is a terminal there, host-a is the wherdr host.
     expect(await names('host-b/t9', 't7', 'host-a/t7', 't8')).toEqual([reviewer, worker, { name: 'host-b/t8' }])
+    // Its task moved here from host-a since: a bare address was one of host-a's.
+    await store.saveRun({ ...run, id: 'r6', role: 'reviewer', task: 'SHOP-13', terminal: 't20', state: 'ended', startedAt: at - 9 * DAY })
+    await store.saveRun({ ...run, id: 'r7', role: 'reviewer', task: 'SHOP-13', terminal: 'host-b/t20', state: 'running', startedAt: at + DAY })
+    expect(await names('host-b/t20', 't7')).toEqual([worker])
+  })
+
+  it('notes when a coordinator had each terminal, and saves nothing itself', async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'senders-'))
+    const store = createPmStore(dir), t0 = Date.now()
+    await store.setEnabled(true)
+    await fs.writeFile(store.files.projects, JSON.stringify({ v: 1, projects: [{ key: 'SHOP', name: 'Shop', machine: '', path: '/src/shop', template: 'x', addedAt: 1 }] }))
+    const c = { project: 'SHOP', tokenHash: 'h' }
+    for (const terminal of ['t1', 't1', 't2', 't1']) await store.saveCoordinator({ ...c, terminal })
+    const saved = (await store.coordinator('SHOP'))!
+    expect(saved.since).toBeGreaterThanOrEqual(t0)
+    expect(saved.past).toEqual([{ terminal: 't1', from: expect.any(Number), to: expect.any(Number) }, { terminal: 't2', from: expect.any(Number), to: expect.any(Number) }])
+    const before = await fs.readFile(store.files.projects, 'utf8')
+    await nameSenders([from('t1')], { coreAddress: 't9' }, { ...store, projects: () => { throw new Error('may save') } })
+    expect(await fs.readFile(store.files.projects, 'utf8')).toBe(before)
   })
 })

@@ -270,11 +270,12 @@ function stepMeta(buf: Uint8Array | null | undefined, payload: Uint8Array | null
 // by machine context blocks that are not part of what was typed.
 const USER_REQUEST = /^\s*<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/
 const USER_CONTEXT = /\n\s*<(?:user|system|workspace|context|environment)[a-z_-]*[\s>][\s\S]*$/i
+// Whole: an agent's message is cut inside its wrapper (saidItems).
 export function agyUserText(f19: WireField | undefined): string {
   let text = textOf(subOf(f19).find(f => f.tag === 2)) || textOf(subOf(subOf(f19).find(f => f.tag === 3)).find(f => f.tag === 1))
   const wrapped = USER_REQUEST.exec(text)
   if (wrapped) text = wrapped[1]!
-  return clip(text.replace(USER_CONTEXT, '').trim())
+  return text.replace(USER_CONTEXT, '').trim()
 }
 
 interface AgyCall { id: string, name: string, args: string }
@@ -440,7 +441,7 @@ export function parseAgy(kept: AgyStep[], doc: AgyDoc): ChatItem[] {
   const items: ChatItem[] = []
   for (const s of kept) {
     const ref = (slot: string) => `${s.idx}:${slot}`
-    if (s.role === 'user') { items.push(...saidItems({ role: 'user', text: s.text, ts: s.ts, ref: ref('u') })); continue }
+    if (s.role === 'user') { items.push(...saidItems({ role: 'user', text: clip(s.text), ts: s.ts, ref: ref('u') }, s.text)); continue }
     if (s.role === 'agent') {
       if (s.thinking) items.push({ role: 'thinking', text: s.thinking, ts: s.ts, ref: ref('h'), ...(s.ms !== undefined ? { ms: s.ms } : {}) })
       if (s.text) items.push({ role: 'assistant', text: s.text, ts: s.ts, ref: ref('a') })
@@ -1018,10 +1019,10 @@ export function createAgyTranscripts({
       const s = steps[i]!
       const user = s.role === 'user'
       if (!s.text || (!user && s.role !== 'agent')) continue
-      const said: ChatItem = { role: user ? 'user' : 'assistant', text: s.text, ts: s.ts }
-      const { role, text: message } = (user ? saidItems(said) : [said]).find(i => matchAt(i.text, text) >= 0) ?? said
-      const at = matchAt(message, text)
-      if (at < 0) continue
+      const said: ChatItem = { role: user ? 'user' : 'assistant', text: clip(s.text), ts: s.ts }
+      const found = (user ? saidItems(said, s.text) : [said]).find(i => matchAt(i.text, text) >= 0)
+      if (!found) continue
+      const { role, text: message } = found, at = matchAt(message, text)
       hits.push({ role, text: message.slice(0, 180), excerpt: excerpt(message, at, 120, text), ts: s.ts, offset: s.idx })
       if (hits.length === 8) return { hits, limited: i > 0, kind: 'agy' }
     }

@@ -774,7 +774,7 @@ type Block = ({ k: 'day', key: string, label: string }
   // `folds`: one line when Notices is Compacted. Not the advisor's findings, which are meant to be read,
   // nor a scheduled prompt, which has its own fold.
   // `from`: another agent's message (hc send): who sent it, its photos and files; it starts a turn, as the user's does.
-  | { k: 'notice', key: string, label: string, icon: string, text: string, html: string, long: boolean, folds: boolean, scheduled?: boolean, ms?: number, from?: string, srcs?: string[], files?: { path: string, name: string }[], ts?: string | null }
+  | { k: 'notice', key: string, label: string, icon: string, text: string, html: string, long: boolean, folds: boolean, scheduled?: boolean, ms?: number, from?: string, srcs?: string[], files?: { path: string, name: string }[], ts?: string | null, time?: string | null, rid?: string }
   // The agent's turn failed (omp: usage limit, credit balance, stalled stream…).
   | { k: 'error', key: string, text: string, long: boolean }
   | { k: 'ompRun', key: string, tool: ChatItem & { omp: OmpToolView }, ms?: number }
@@ -1018,7 +1018,7 @@ const blocks = computed<Block[]>(() => {
       if (day !== lastDay) {
         if (it.role !== 'tool') {
           flush()
-          if (it.role === 'user') closeTurn()
+          if (it.role === 'user' || isAgentMessage(it)) closeTurn()
         }
         if (lastDay) out.push({ k: 'day', key: `d:${day}`, label: dayLabel(it.ts) })
         lastDay = day
@@ -1084,7 +1084,9 @@ const blocks = computed<Block[]>(() => {
     } else if (isAgentMessage(it)) {
       const [label, icon] = NOTICE[AGENT_MESSAGE]!, { name, role } = senderOf(it)
       const { text, srcs, files } = userMessageParts(it.text, itemImageSrcs(it))
-      out.push(lazyHtml({ k: 'notice' as const, key, label: t(label), icon, text, folds: true, long: text.split('\n').length > SHELL_LINES || text.length > 1200, from: role ? `${name} ${t(role)}` : name, srcs, files, ts: it.ts, ...msOf(it) }, () => md(text)))
+      const time = it.ts ? fmtTime(it.ts) : null, rid = messageId(it)
+      out.push(lazyHtml({ k: 'notice' as const, key, label: t(label), icon, text, folds: true, long: false, time, rid, from: role ? `${name} ${t(role)}` : name, srcs, files, ts: it.ts, ...msOf(it) }, () => md(text)))
+      replies.push({ key, time, text, rid })
     } else if (it.role === 'notice') {
       const [label, icon] = NOTICE[it.name || ''] || [it.name || 'Note', 'i-lucide-info']
       // A scheduled prompt starts folded: it is not what the user wrote.
@@ -1231,12 +1233,14 @@ function setOpen(key: string, v: boolean) {
 // question (utils/questionReply.ts): several references, each with its answer
 // (shared/reference.ts).
 const msgEl = (key: string) => [...(listEl.value?.querySelectorAll<HTMLElement>('[data-hit-key]') || [])].find(el => el.dataset.hitKey === key) || null
-// The agent message an element sits in, as a reference names it: the time
+// A message the user can reply to: the agent's, or one another agent sent it.
+const quotable = (b: Block | null | undefined) => (b && (b.k === 'assistant' || (b.k === 'notice' && b.from)) ? { key: b.key, text: b.text, time: b.time ?? null, rid: b.rid! } : null)
+// The message an element sits in, as a reference names it: the time
 // shown on it, and its code.
 const sourceAt = (el: Element | null) => {
   const key = el?.closest<HTMLElement>('[data-hit-key]')?.dataset.hitKey
-  const b = key ? blocks.value.find(x => x.key === key) : null
-  return b && b.k === 'assistant' ? { time: b.time, id: b.rid } : { time: null, id: null }
+  const b = key ? quotable(blocks.value.find(x => x.key === key)) : null
+  return { time: b?.time ?? null, id: b?.rid ?? null }
 }
 // What a button of a reply refers to: a row of a decision table, the whole
 // table ("OK to all"), or a question or point.
@@ -1248,8 +1252,8 @@ function refOf(el: HTMLElement): Reference | null {
   return el.dataset.q ? pointRef(el.dataset.q, time, id) : null
 }
 function replyTo(key: string) {
-  const b = blocks.value.find(x => x.key === key)
-  if (!b || b.k !== 'assistant') return
+  const b = quotable(blocks.value.find(x => x.key === key))
+  if (!b) return
   quote(messageRef(b.text, b.time, b.rid))
 }
 function quote(ref: Reference | null) {
@@ -1401,7 +1405,7 @@ function currentSelection() {
   const range = sel && !sel.isCollapsed && sel.rangeCount ? sel.getRangeAt(0) : null
   const start = range ? (range.startContainer.nodeType === 1 ? range.startContainer as Element : range.startContainer.parentElement) : null
   // Message at the start of the selection; the range is trimmed to its content (see clampRange).
-  const host = start?.closest<HTMLElement>('.msg-ai[data-hit-key]')
+  const host = start?.closest<HTMLElement>('.msg-ai[data-hit-key]') ?? start?.closest('.msg-notice-body')?.closest<HTMLElement>('.msg-notice[data-hit-key]')
   if (!range || !host || readOnly.value || !listEl.value?.contains(host)) return null
   const clamped = clampRange(range, host.querySelector('.md') || host)
   const text = clamped?.toString().trim() || ''
@@ -1443,7 +1447,7 @@ onUnmounted(() => {
 provide('gotoRef', (ref: Reference, el: HTMLElement) => {
   const key = el.closest<HTMLElement>('[data-hit-key]')?.dataset.hitKey
   const at = key ? blocks.value.findIndex(b => b.key === key) : -1
-  const replies = (at < 0 ? blocks.value : blocks.value.slice(0, at)).flatMap(b => (b.k === 'assistant' ? [{ key: b.key, time: b.time, text: b.text, rid: b.rid }] : []))
+  const replies = (at < 0 ? blocks.value : blocks.value.slice(0, at)).flatMap(b => quotable(b) ?? [])
   gotoOrigin(findReplyOrigin(replies, { time: ref.time || '', excerpt: ref.excerpt, id: ref.id && messageOf(ref.id) })?.key || null)
 })
 // Quote tapped: scrolls to the original message and highlights it.
@@ -2440,12 +2444,14 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                 <template v-if="noticeShown(b)">
                   <ChatMarkdown v-if="b.text" class="msg-notice-body md" :html="b.html" :typing="null" />
                   <MsgAttachments v-if="b.from" :srcs="b.srcs!" :files="b.files!" text="" :offline="readOnly" @file="openPathMenu" />
+                  <NoticeActions v-if="b.from" :reply="!readOnly" @reply="replyTo(b.key)" @copy="copyText(b.text)" />
                 </template>
               </div>
               <div v-else-if="b.k === 'notice'" class="msg-notice" :class="{ long: b.long, open: isOpen(b.key), scheduled: b.scheduled }" :data-hit-key="b.from ? b.key : undefined">
                 <div class="msg-notice-head"><UIcon :name="b.icon" /><span>{{ b.label }}</span><span v-if="b.from" class="msg-notice-from">{{ b.from }}</span><MsgStamp v-if="b.ts" :ts="b.ts" /></div>
                 <ChatMarkdown v-if="b.text || !b.from" class="msg-notice-body md" :html="b.html" :typing="null" />
                 <MsgAttachments v-if="b.from" :srcs="b.srcs!" :files="b.files!" text="" :offline="readOnly" @file="openPathMenu" />
+                <NoticeActions v-if="b.from" :reply="!readOnly" @reply="replyTo(b.key)" @copy="copyText(b.text)" />
                 <button v-if="b.long" type="button" class="msg-shell-more" :aria-expanded="isOpen(b.key)" @click="setOpen(b.key, !isOpen(b.key))">
                   <UIcon :name="isOpen(b.key) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
                   <span>{{ isOpen(b.key) ? t('Collapse') : t('Show all') }}</span>

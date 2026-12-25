@@ -16,13 +16,15 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { sentWrapperHash } from './agentMessages'
 import { uploadNames } from '../../shared/queuedMatch'
 import { writeJsonAtomicSync } from './atomicWrite'
 import { DATA_DIR } from './env'
 import { HerdrError } from './herdr'
 import type { QueuedMessage } from '../../shared/types'
 
-export interface DeliveredRecord { id: string, terminal: string, hash: string, textHash?: string, at: number, state?: 'sending' }
+// hc: the text reads as an agent's message (agentMessages.ts): the user's all the same.
+export interface DeliveredRecord { id: string, terminal: string, hash: string, textHash?: string, hc?: string, at: number, state?: 'sending' }
 // `required`: a failed write throws (the note before a paste), else it is only lost after a restart.
 export interface DeliveredStore { load: () => unknown, save: (list: DeliveredRecord[], required?: boolean) => void }
 
@@ -60,7 +62,8 @@ export function createDelivered(store?: DeliveredStore, now = Date.now) {
     return list
   }
   const put = (terminal: string, id: string, text: string, sending: boolean) => {
-    const r: DeliveredRecord = { id, terminal, hash: hashOf(text.trim()), textHash: exactHashOf(text), at: now(), ...(sending ? { state: 'sending' as const } : {}) }
+    const hc = sentWrapperHash(text)
+    const r: DeliveredRecord = { id, terminal, hash: hashOf(text.trim()), textHash: exactHashOf(text), ...(hc ? { hc } : {}), at: now(), ...(sending ? { state: 'sending' as const } : {}) }
     const next = [...fresh().filter(x => x.id !== id), r].slice(-DELIVERED_MAX)
     // Not on disk, a restart would forget it was pasted: nothing is typed.
     if (sending) {
@@ -91,6 +94,8 @@ export function createDelivered(store?: DeliveredStore, now = Date.now) {
     },
     // All of them: a device back after many sends still drops its records.
     ids: (terminal: string) => sent().filter(r => r.terminal === terminal).map(r => r.id),
+    // Those the agent has, or may have.
+    to: (terminal: string) => fresh().filter(r => r.terminal === terminal),
     // When the same text last went to this terminal, if it did.
     sentAt: (terminal: string, text: string) => {
       const h = hashOf(text.trim())

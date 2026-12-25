@@ -58,10 +58,11 @@ import { automationTypeReferences, keepRenameProposalState, readRenameBase, reco
 // address), where its current turn comes from (said: the user's message), the
 // project's default agent, the agent its conversation ran with, and a template
 // change waiting for the user.
+export interface PastTerminal { terminal: string, from?: number, to: number }
 export interface CoordinatorRecord {
-  // past: its earlier terminals, latest last: who sent an agent message (agentSenders.ts).
+  // since: when it took its terminal. past: its earlier ones, latest last (an address alone: when is not known). Who sent an agent message (agentSenders.ts).
   // cliHash: Alfred's `wherdr alfred` token (the main coordinator's record only).
-  project: string, tokenHash: string, cliHash?: string, terminal?: string, past?: string[], turn?: { kind: NotedTurn, at: number, said?: string, look?: true }
+  project: string, tokenHash: string, cliHash?: string, terminal?: string, since?: number, past?: (string | PastTerminal)[], turn?: { kind: NotedTurn, at: number, said?: string, look?: true }
   // answers: the last answers to its proposals, oldest first (answered: the one
   // kept before there were several).
   agent?: CoordinatorAgent, ran?: CoordinatorAgent, proposal?: Proposal, answers?: ProposalAnswer[], answered?: ProposalAnswer
@@ -96,9 +97,13 @@ const keepRested = (c: CoordinatorRecord, now: CoordinatorRecord | null): Coordi
 
 const PAST_TERMINALS = 100
 const keepPast = (c: CoordinatorRecord, now: CoordinatorRecord | null): CoordinatorRecord => {
-  const left = now?.terminal && now.terminal !== c.terminal ? now.terminal : undefined
-  const past = left ? [...(now!.past ?? []).filter(t => t !== left), left].slice(-PAST_TERMINALS) : now?.past
-  return past ? { ...c, past } : c
+  const { since: _, past: __, ...rest } = c
+  const same = now?.terminal === c.terminal, at = Date.now()
+  const since = c.terminal ? (same ? now?.since : at) : undefined
+  const past = now?.terminal && !same
+    ? [...(now.past ?? []), { terminal: now.terminal, ...(now.since !== undefined ? { from: now.since } : {}), to: at }].slice(-PAST_TERMINALS)
+    : now?.past
+  return { ...rest, ...(since !== undefined ? { since } : {}), ...(past ? { past } : {}) }
 }
 
 export interface AutomationsFile { automations: Automation[], seen?: Record<string, Mark>, proposals?: AutomationProposal[] }

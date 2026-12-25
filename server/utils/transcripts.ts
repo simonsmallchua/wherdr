@@ -328,9 +328,10 @@ export function claudeParser(home = '', split?: SplitTools<ChatItem>) {
   }
   // Agent messages Claude queued, as typed: Claude may give several queued
   // messages in one text, where only the queue tells them from a quoted wrapper.
-  const agentSent = new Set<string>()
+  // Each only until it is given: the user may quote it later.
+  let agentSent: { sent: string, entry: ClaudeQueueEntry }[] = []
   const splitSent = (raw: string): string[] => {
-    for (const sent of agentSent) {
+    for (const { sent } of agentSent) {
       const at = raw.indexOf(sent)
       if (at < 0 || raw.trim() === sent) continue
       return [...splitSent(raw.slice(0, at)), sent, ...splitSent(raw.slice(at + sent.length))].filter(p => p.trim())
@@ -338,25 +339,47 @@ export function claudeParser(home = '', split?: SplitTools<ChatItem>) {
     return [raw]
   }
   // What was typed into Claude, one entry per text: the user's in one message,
-  // each agent message as its own, in order. The images go with the user's.
+  // each agent message as its own, in order. The images go with the text whose
+  // "[Image #N]" tags name them, else with the user's.
   const pushSaid = (texts: { raw: string, text: string }[], at: Pick<ChatItem, 'ts' | 'images' | 'ref'>) => {
     const { images, ref, ts } = at
     const out: ChatItem[] = []
+    const tagged: { item: ChatItem, images: number }[] = []
     let mine: typeof texts = []
     const flush = () => {
       const text = mine.map(p => p.text).join('\n').trim()
-      if (text) out.push({ role: 'user', text: clip(text), ts, ...pastedOf(...mine.map(p => p.raw)) })
+      const photos = images ? mine.reduce((n, p) => n + imageTagCount(p.raw), 0) : 0
+      if (text || photos) {
+        const item: ChatItem = { role: 'user', text: clip(text), ts, ...pastedOf(...mine.map(p => p.raw)) }
+        if (photos) tagged.push({ item, images: photos })
+        out.push(item)
+      }
       mine = []
     }
     for (const p of texts) {
       if (!agentMessages(p.raw)) { mine.push(p); continue }
       flush()
-      out.push(...saidItems({ role: 'user', text: '', ts }, p.raw))
+      const sent = saidItems({ role: 'user', text: '', ts }, p.raw), photos = images ? imageTagCount(p.raw.split('<hc ')[0]!) : 0
+      if (photos) tagged.push({ item: sent[0]!, images: photos })
+      out.push(...sent)
     }
     flush()
     if (!out.length) out.push({ role: 'user', text: '', ts })
-    if (images !== undefined) Object.assign(out.find(i => i.role === 'user') ?? out[0]!, { images, ref })
+    if (tagged.length > 1 && tagged.reduce((n, t) => n + t.images, 0) === images) {
+      let first = 0
+      for (const t of tagged) {
+        Object.assign(t.item, { images: t.images, ref, ...(first ? { imageAt: first } : {}) })
+        first += t.images
+      }
+    } else if (images !== undefined) Object.assign(tagged[0]?.item ?? out.find(i => i.role === 'user') ?? out[0]!, { images, ref })
     items.push(...out)
+    agentSent = agentSent.filter(s => queue.includes(s.entry) && !texts.some(p => p.raw.trim() === s.sent))
+    return out
+  }
+  // They leave the queue: one entry each when Claude gave several in one text.
+  const given = (out: ChatItem[], text: string, ts: string | null, images = 0) => {
+    if (out.length < 2) said(text, ts, images)
+    else for (const i of out) said(i.text, ts, i.images)
   }
   // Prompt injected by Claude Code itself (scheduled task, task notification…):
   // it leaves the queue, never typed by the user. Scheduled ones are shown
@@ -458,8 +481,9 @@ export function claudeParser(home = '', split?: SplitTools<ChatItem>) {
         const images = imageTagCount(raw)
         if (d.operation === 'enqueue') {
           const agent = Boolean(agentMessages(String(d.content || '')))
-          if (agent) agentSent.add(String(d.content).trim())
-          queue.push({ text, ts: d.timestamp || null, ...(images ? { images } : {}), ...(agent ? { agent } : {}) })
+          const entry: ClaudeQueueEntry = { text, ts: d.timestamp || null, ...(images ? { images } : {}), ...(agent ? { agent, raw: String(d.content) } : {}) }
+          if (agent) agentSent.push({ sent: String(d.content).trim(), entry })
+          queue.push(entry)
           const p = popped.findIndex(q => q.text === text)
           if (p >= 0) popped.splice(p, 1)
         } else {
@@ -491,9 +515,9 @@ export function claudeParser(home = '', split?: SplitTools<ChatItem>) {
         const text = stripImageTags(unwrapPasted(texts.join('\n')))
         const images = parts.filter(p => p.type === 'image').length
         if (text || images) {
-          pushSaid(texts.flatMap(splitSent).map(raw => ({ raw, text: stripImageTags(unwrapPasted(raw)) })), { images, ref: images ? ref : undefined, ts: d.attachment.timestamp || ts })
+          const out = pushSaid(texts.flatMap(splitSent).map(raw => ({ raw, text: stripImageTags(unwrapPasted(raw)) })), { images, ref: images ? ref : undefined, ts: d.attachment.timestamp || ts })
           pendingCmd = null
-          said(text, d.attachment.timestamp || ts, images)
+          given(out, text, d.attachment.timestamp || ts, images)
         }
         continue
       }
@@ -564,9 +588,9 @@ export function claudeParser(home = '', split?: SplitTools<ChatItem>) {
             if (text) {
               notePhotoPaths(d.uuid, ts, text)
               const parts = splitSent(content)
-              pushSaid(parts.length > 1 ? parts.map(raw => ({ raw, text: unwrapPasted(raw) })) : [{ raw: content, text }], { ts })
+              const out = pushSaid(parts.length > 1 ? parts.map(raw => ({ raw, text: unwrapPasted(raw) })) : [{ raw: content, text }], { ts })
               pendingCmd = null
-              said(text, ts)
+              given(out, text, ts)
               noteSaid(d)
             }
           }
@@ -611,9 +635,9 @@ export function claudeParser(home = '', split?: SplitTools<ChatItem>) {
           } else if (part.type === 'image') images++
         }
         if (text.trim() || images) {
-          pushSaid(typed, { images, ref: images ? ref : undefined, ts })
+          const out = pushSaid(typed, { images, ref: images ? ref : undefined, ts })
           pendingCmd = null
-          said(text, ts, images)
+          given(out, text, ts, images)
           noteSaid(d)
         }
       } else if (Array.isArray(content)) {

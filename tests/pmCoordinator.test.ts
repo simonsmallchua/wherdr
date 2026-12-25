@@ -983,7 +983,7 @@ describe('role files', () => {
     } } as typeof deps
     await refused(startCoordinator(d, 'CO', { program: 'agy', model: 'gemini-4-neon-medium' }, urls), 'unknown flag --settings')
     expect(runs.map(r => r.method)).toEqual(['terminal.run'])
-    expect(await store.coordinator('CO')).toEqual(before)
+    expect(await store.coordinator('CO')).toMatchObject(before)
     await expect(cli(['list'])).resolves.toBeTruthy()
   })
 

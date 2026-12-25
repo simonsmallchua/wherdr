@@ -644,3 +644,10 @@ it('yields during a large cached search and stops when its deadline expires', as
     expect(capped.limited).toBe(true)
   } finally { time.mockRestore() }
 })
+
+it('searches only what another agent\'s message says, not its wrapper', async () => {
+  const { home, reader } = fixture()
+  writeDevinFixture(home, { rows: [{ id: 1, message: devinMessage('user', '<hc from="t7" reach="needle">CI is green.</hc>') }] })
+  expect((await reader.search(pane, 'needle', Date.now() + 5000)).hits).toEqual([])
+  expect((await reader.search(pane, 'green', Date.now() + 5000)).hits).toMatchObject([{ role: 'notice', text: 'CI is green.' }])
+})
