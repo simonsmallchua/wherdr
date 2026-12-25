@@ -235,10 +235,10 @@ describe('parking on the server', () => {
 describe('pausing a task for room', () => {
   const started = { id: 'WEB-1', project: 'WEB', title: 't', description: '', type: 'feature', state: 'working', createdAt: 0, step: { at: 1, started: true, proofs: {}, rounds: {} } } as unknown as Task
   it('only a Claude or omp worker with its session is taken up again later: another is refused with why, never a crash', () => {
-    expect(roomPauseRefusal(started, 'worker', [{ role: 'worker', program: 'claude', session: 's1' }])).toBeUndefined()
+    expect(roomPauseRefusal(started, 'worker', true, { program: 'claude', session: 's1' })).toBeUndefined()
     const text = "WEB-1's worker conversation cannot be taken up again later (only a Claude or omp worker's can): stop it instead, or let it finish"
-    expect(roomPauseRefusal(started, 'worker', [{ role: 'worker', program: 'omp', session: '/s/a.jsonl' }])).toBeUndefined()
-    expect(roomPauseRefusal(started, 'worker', [{ role: 'worker', program: 'omp' }])).toContain('has no session wherdr knows yet')
-    expect(roomPauseRefusal(started, 'worker', [{ role: 'worker', program: 'codex' }])).toBe(text)
+    expect(roomPauseRefusal(started, 'worker', true, { program: 'omp', session: '/s/a.jsonl' })).toBeUndefined()
+    expect(roomPauseRefusal(started, 'worker', true, { program: 'omp' })).toContain('has no session wherdr knows yet')
+    expect(roomPauseRefusal(started, 'worker', true, { program: 'codex' })).toBe(text)
   })
 })

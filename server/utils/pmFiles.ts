@@ -15,6 +15,7 @@
 import { beyond, fileConflict, parseFiles } from '../../shared/pm/files'
 import { runFiles } from '../../shared/pm/advance'
 import { startBase, type Task } from '../../shared/pm/run'
+import { taskWorker } from '../../shared/pm/attempts'
 import type { Template } from '../../shared/pm/workflow'
 import { HerdrError } from './herdr'
 import { exec, mergingOf, noteWorkflowBase, runOn, startTask, type PmLaunchDeps } from './pmLaunch'
@@ -64,7 +65,7 @@ export async function syncFiles(deps: PmLaunchDeps, now = Date.now()) {
   const workflow = (key: string) => workflows.get(key) ?? workflows.set(key, store.workflow(key).catch(() => null)).get(key)!
   for (const task of await store.tasks()) {
     if (!task.step?.started || task.step.done || now - (readAt.get(task.id) ?? 0) < READ_EVERY_MS) continue
-    const run = runs.filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+    const run = taskWorker(runs, task)
     if (!run) continue
     readAt.set(task.id, now)
     let on: string | undefined

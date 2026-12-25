@@ -6,6 +6,7 @@ import { resolveAgent } from './namedAgents'
 import { reachLines } from './reach'
 import { WEIGHTS, isDefaultWorkflow, isWeight, isContextError, parseContext, validModel, type ContextSpec, type Holder, type Prefs, type Template, type Weight } from './workflow'
 import { SPEC_RULE, type Run, type Task } from './run'
+import { taskRun } from './attempts'
 import { wasReleased } from './release'
 import { CODEX_NO_UPDATE } from '../codexLaunch'
 import pkg from '../../package.json'
@@ -269,16 +270,16 @@ const AGENT_ROLES: AgentRole[] = ['worker', 'reviewer']
 // Which of a task's agents `tell` reaches: --to, else the holder of its current
 // step when that is an agent, else its worker (a step held by nobody or by the
 // coordinator: pr, merge, a user step; the latest agent there is often the
-// reviewer, who has nothing to change). run: its latest run of that role, if
+// reviewer, who has nothing to change). run: its run of that role (taskRun), if
 // still running; released: a worker the engine let go while the task waited
 // for the user (release.ts), started again with the message.
 // fix: a mechanical fix also starts again, at any step, a worker that ended
 // however it ended (a crash, a machine problem, a stop), as long as its
 // worktree is there (worktree false: removed); and a reviewer not running at
 // its step (review: the review starts again, pmWatchdog.ts).
-export function tellTarget(runs: Run[], task: string, holder: Holder | undefined, to?: AgentRole, fix = false, worktree = true) {
+export function tellTarget(runs: Run[], task: Pick<Task, 'id' | 'run'>, holder: Holder | undefined, to?: AgentRole, fix = false, worktree = true) {
   const role = to ?? (holder === 'reviewer' ? 'reviewer' : 'worker')
-  const last = runs.filter(r => r.task === task && r.role === role).sort((a, b) => b.startedAt - a.startedAt)[0]
+  const last = taskRun(runs, task, role)
   const run = last?.state !== 'ended' && last?.terminal ? last : undefined
   return { role, run, released: !run && role === 'worker' && !!last && (wasReleased(last) || (fix && worktree)), review: !run && role === 'reviewer' && fix && holder === 'reviewer' }
 }

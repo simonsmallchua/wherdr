@@ -4,6 +4,7 @@
 // snapshots may go. server/utils/pmLaunch.ts makes them, pmCleanup.ts removes them.
 import type { Project } from './project'
 import type { Run, Task } from './run'
+import { taskRun } from './attempts'
 import type { ContextSpec, Template } from './workflow'
 import { projectOf, shownKey } from './projectKey'
 import { membersOf, repoPath, workspaceOf } from './workspace'
@@ -80,17 +81,14 @@ export function contextLine(folders: ContextFolder[], skipped: { key: string, wh
   return `context: ${got}${skipped.length ? ` (skipped ${skipped.map(s => `${s.key}: ${s.why}`).join('; ')})` : ''}`
 }
 
-// The snapshots a run is told of, by member: its worker's and its reviewer's latest.
-const latest = (runs: Run[], task: string, role: Run['role']) => runs.filter(r => r.task === task && r.role === role).sort((a, b) => b.startedAt - a.startedAt)[0]
-
 // Snapshot folders under `root` on `machine` that no task still needs: those no
-// unfinished task's latest worker or reviewer run reads there. Anything not under root stays.
+// unfinished task's worker or reviewer run reads there. Anything not under root stays.
 export function staleSnapshots(found: string[], root: string, machine: string, tasks: Task[], runs: Run[]): string[] {
   const used = new Set<string>()
   for (const t of tasks) {
     if (cleanupOf(t)) continue
     for (const role of ['worker', 'reviewer'] as const) {
-      const r = latest(runs, t.id, role)
+      const r = taskRun(runs, t, role)
       if (r?.machine === machine) for (const f of r.context ?? []) used.add(f.dir)
     }
   }

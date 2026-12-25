@@ -12,6 +12,7 @@ import { MAIN } from '../../shared/pm/coordinator'
 import { inMergeQueue, mergeAfterWake, mergeOrder, ordinal, queueOut } from '../../shared/pm/mergeQueue'
 import { awaitsHolder } from '../../shared/pm/blocked'
 import { caughtUpSettled, onEvent, reviewedCommit, waitsToMerge, type PlannedStep, type StepEvent } from '../../shared/pm/steps'
+import { taskRun, taskWorker } from '../../shared/pm/attempts'
 import { LABEL, followsPr, isLoginPrompt, refusedModelOf, linkedMerge, linkedPr, prLink, taskPlan, trustKeys, waitOf, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { agyTrustKeys } from './agyLaunch'
 import { PATH_SETUP } from './coreCreate'
@@ -358,7 +359,7 @@ async function noteHandedWork(deps: PmLaunchDeps, task: Task, plan: PlannedStep[
 export async function startWorkerFor(deps: PmLaunchDeps, id: string, by = 'user'): Promise<Task> {
   const { store } = deps
   const task = await store.task(id), s = task?.step
-  const run = (await store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+  const run = task && taskWorker(await store.runs(), task)
   if (!s?.started || s.done || !run) throw new HerdrError('not_found', 'The task has no merge waiting on its worker')
   const base = s.catchUp?.base
   const text = s.agent?.text ?? (base
@@ -480,7 +481,7 @@ export async function startNext(deps: PmLaunchDeps, now = Date.now()) {
 export async function noteIdle(deps: PmLaunchDeps, task: Task, plan: PlannedStep[], runs: Run[], now: number): Promise<Task> {
   const open = task.step?.yourTurn?.reason === 'timeout' ? { ...task, step: { ...task.step, yourTurn: undefined } } : task
   const step = awaitsHolder(open, plan) ? plan[task.step!.at] : undefined
-  const holder = step && runs.filter(r => r.task === task.id && r.role === step.holder && r.state !== 'ended' && r.terminal).sort((a, b) => b.startedAt - a.startedAt)[0]
+  const holder = (step?.holder === 'worker' || step?.holder === 'reviewer') && taskRun(runs.filter(r => r.state !== 'ended' && r.terminal), task, step.holder)
   let idle: number | undefined
   if (holder) {
     const st = await deps.call<{ status?: string | { state?: string } }>('terminal.get', { terminal: holder.terminal }, 3000).catch(() => null)
@@ -559,7 +560,7 @@ async function followTask(deps: PmLaunchDeps, id: string, runs: Run[], now: numb
   // Parked on another task (park.ts): no move until it goes on.
   if (actionRunning(task.id) || task.parked) return
   if (!p || !t) { await noteCannotFollow(store, task, 'its project or workflow is missing'); return }
-  const run = runs.filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+  const run = taskWorker(runs, task)
   if (!run) { await noteCannotFollow(store, task, 'it has no worker run'); return }
   const plan = taskPlan(t, task, p)
   const guards = taskGuards(t, task.type)

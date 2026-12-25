@@ -740,22 +740,22 @@ it('tell goes to the step\'s agent, else the worker; --to picks one', () => {
   expect(parseCommand(['tell', 'CO-1', 'retry', '--fix', 'approve', '--reason', 'x'])).toEqual({ error: '--fix is one of base, ci, machine, stall' })
   expect(parseCommand(['tell', 'CO-1', 'retry', '--fix', 'ci'])).toEqual({ error: '--fix and --reason "<one sentence>" go together' })
   const run = (id: string, role: 'worker' | 'reviewer', startedAt: number, more = {}) => ({ id, task: 'CO-1', role, program: 'claude', model: 'opus', machine: '', worktree: '/w', branch: 'b', instructions: '', terminal: `host/${id}`, attempt: 1, state: 'running' as const, startedAt, ...more })
-  const runs = [run('w', 'worker', 1), run('r', 'reviewer', 2)] // the reviewer is the latest
-  for (const holder of ['none', 'coordinator', 'worker', undefined] as const) expect(tellTarget(runs, 'CO-1', holder)).toMatchObject({ role: 'worker', run: { id: 'w' } })
-  expect(tellTarget(runs, 'CO-1', 'reviewer')).toMatchObject({ role: 'reviewer', run: { id: 'r' } })
-  expect(tellTarget(runs, 'CO-1', 'none', 'reviewer')).toMatchObject({ role: 'reviewer', run: { id: 'r' } })
+  const CO1 = { id: 'CO-1' }, runs = [run('w', 'worker', 1), run('r', 'reviewer', 2)] // the reviewer is the latest
+  for (const holder of ['none', 'coordinator', 'worker', undefined] as const) expect(tellTarget(runs, CO1, holder)).toMatchObject({ role: 'worker', run: { id: 'w' } })
+  expect(tellTarget(runs, CO1, 'reviewer')).toMatchObject({ role: 'reviewer', run: { id: 'r' } })
+  expect(tellTarget(runs, CO1, 'none', 'reviewer')).toMatchObject({ role: 'reviewer', run: { id: 'r' } })
   // A worker let go while the task waited is started again; one that exited is not running.
-  expect(tellTarget([run('w', 'worker', 1, { state: 'ended', endedBy: 'released' })], 'CO-1', 'none')).toEqual({ role: 'worker', run: undefined, released: true, review: false })
-  expect(tellTarget([run('w', 'worker', 1, { state: 'ended', endedBy: 'exit' })], 'CO-1', 'none')).toEqual({ role: 'worker', run: undefined, released: false, review: false })
+  expect(tellTarget([run('w', 'worker', 1, { state: 'ended', endedBy: 'released' })], CO1, 'none')).toEqual({ role: 'worker', run: undefined, released: true, review: false })
+  expect(tellTarget([run('w', 'worker', 1, { state: 'ended', endedBy: 'exit' })], CO1, 'none')).toEqual({ role: 'worker', run: undefined, released: false, review: false })
   // A fix starts again a worker that ended, not only one let go.
-  expect(tellTarget([run('w', 'worker', 1, { state: 'ended', endedBy: 'exit' })], 'CO-1', 'none', undefined, true)).toEqual({ role: 'worker', run: undefined, released: true, review: false })
+  expect(tellTarget([run('w', 'worker', 1, { state: 'ended', endedBy: 'exit' })], CO1, 'none', undefined, true)).toEqual({ role: 'worker', run: undefined, released: true, review: false })
   // At any step (the merge: held by nobody), however it ended, a stop too; only a removed worktree is not running.
-  expect(tellTarget([run('w', 'worker', 1, { state: 'ended', endedBy: 'stopped' })], 'CO-1', 'none', undefined, true)).toEqual({ role: 'worker', run: undefined, released: true, review: false })
-  expect(tellTarget([run('w', 'worker', 1, { state: 'ended', endedBy: 'exit' })], 'CO-1', 'none', undefined, true, false)).toEqual({ role: 'worker', run: undefined, released: false, review: false })
+  expect(tellTarget([run('w', 'worker', 1, { state: 'ended', endedBy: 'stopped' })], CO1, 'none', undefined, true)).toEqual({ role: 'worker', run: undefined, released: true, review: false })
+  expect(tellTarget([run('w', 'worker', 1, { state: 'ended', endedBy: 'exit' })], CO1, 'none', undefined, true, false)).toEqual({ role: 'worker', run: undefined, released: false, review: false })
   // A fix at the review step, its reviewer not running: the review starts again; without a fix it is not running.
   const gone = [run('r', 'reviewer', 1, { state: 'ended', endedBy: 'exit' })]
-  expect(tellTarget(gone, 'CO-1', 'reviewer', undefined, true)).toMatchObject({ role: 'reviewer', run: undefined, review: true })
-  expect(tellTarget(gone, 'CO-1', 'reviewer')).toMatchObject({ role: 'reviewer', run: undefined, review: false })
+  expect(tellTarget(gone, CO1, 'reviewer', undefined, true)).toMatchObject({ role: 'reviewer', run: undefined, review: true })
+  expect(tellTarget(gone, CO1, 'reviewer')).toMatchObject({ role: 'reviewer', run: undefined, review: false })
 })
 
 

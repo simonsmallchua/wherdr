@@ -33,6 +33,7 @@ import { BESIDE, MOVE_CHECK_SCRIPT, MOVE_COMMIT_SCRIPT, MOVE_OUTGOING_SCRIPT, MO
 import { isNeedsHuman, parseNeedsHuman } from '../../shared/pm/needsHuman'
 import { keptHolds, type KeptTerminal } from '../../shared/pm/programResume'
 import { cloneOn, taskMachine } from '../../shared/pm/project'
+import { taskWorker } from '../../shared/pm/attempts'
 import { LABEL, STARTING_MS, TMP_DIR, taskAgents, taskPaths, waitOf, workerPlan, type Run, type Task } from '../../shared/pm/run'
 import { handoverText, stoppedText } from '../../shared/pm/stop'
 import { throttleHit, throttleOf } from '../../shared/pm/throttle'
@@ -44,8 +45,6 @@ const BACK_STARTS = 5 // at the source, one per pass: an agent that stops at onc
 const moving = new Holds('move of', 3 * 60 * 60_000)
 const wipText = (id: string) => `WIP: ${id} moves to another machine`
 
-const latestWorker = async (deps: PmLaunchDeps, id: string) =>
-  (await deps.store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
 const refuse = (why: string) => new HerdrError('refused', why)
 const saidBy = (r: { out: string, code: number | null }) => r.out.split('\n').pop()?.trim().slice(0, 400) || (r.code === null ? 'no answer in time' : `exit ${r.code}`)
 
@@ -135,7 +134,7 @@ export async function moveTask(deps: PmLaunchDeps, id: unknown, to: string, { by
   try {
     const { task, plan, workflow: t, project: p } = await load(deps, first.id)
     if (!p || !t) throw refuse('The project has no workflow')
-    const last = await latestWorker(deps, task.id)
+    const last = taskWorker(await store.runs(), task)
     // Stopped, its agent may have survived the kill, and changed conversation since.
     const alive = !!last?.terminal && last.state === 'ended' && (await agentOf(deps, last)).life === 'live'
     const worker = last && await noteSession(deps, last, alive)
@@ -381,7 +380,7 @@ async function back(deps: PmLaunchDeps, id: string, m: Move, why: string) {
   const handover = handoverText({ ...task, stopped: { by: 'the engine', why: say, at: Date.now() } }, plan, source.branch, session ? undefined : source)
   const started = await startTask(deps, id, { handover, revive: true, moving: true, ...(session ? { resume: { session, text: say, program: source.program, agent: source.agent, model: source.model } } : {}) })
     .catch((e: Error) => e)
-  const last = await latestWorker(deps, id), begun = !(started instanceof Error) && started.state === 'working'
+  const last = taskWorker(await store.runs(), (await store.task(id))!), begun = !(started instanceof Error) && started.state === 'working'
   // Over only once its agent is seen at work: one that ended at once (exit code 0 too), or a shell in its place, is not.
   const now: AtWork = !begun ? {} : last?.terminal ? await atWork(deps, m, last, m.fromLabel, true) : { waits: `whether its agent runs on ${m.fromLabel} is not known yet` }
   const ended = begun && !now.run && !now.waits

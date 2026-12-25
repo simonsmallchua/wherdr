@@ -7,6 +7,7 @@ import { cleanTask } from './pmCleanup'
 import { initialState, onEvent } from '../../shared/pm/steps'
 import { archivedStep, continueText, doneTurnRepair, stepShapeRepair, handoverText, removeRefusal, resumeRefusal, stopRefusal, stoppedTask, type Resume, type Stopper } from '../../shared/pm/stop'
 import { taskPlan, type Run, type Task } from '../../shared/pm/run'
+import { taskWorker } from '../../shared/pm/attempts'
 import { killTerminal } from './pmProcs'
 import { keptSession, lostNote, noteSession } from './pmSession'
 import { roomParked, roomPauseRefusal, roomResumeText } from '../../shared/pm/park'
@@ -39,10 +40,11 @@ export async function pauseForRoom(deps: PmLaunchDeps, id: string, why: string, 
   const { store } = deps
   const { task, plan } = await load(deps, id)
   const holder = task.step ? currentStep(plan, task.step)?.holder : undefined
-  const live = await Promise.all((await store.runs()).filter(r => r.task === task.id && r.state !== 'ended').sort((a, b) => b.startedAt - a.startedAt).map(r => noteSession(deps, r)))
-  const refused = roomPauseRefusal(task, holder, live)
+  const live = await Promise.all((await store.runs()).filter(r => r.task === task.id && r.state !== 'ended').map(r => noteSession(deps, r)))
+  const worker = taskWorker(live, task)
+  const refused = roomPauseRefusal(task, holder, live.length > 0, worker)
   if (refused) throw new HerdrError('refused', refused)
-  const machine = (live.find(r => r.role === 'worker') ?? live[0])!.machine
+  const machine = worker!.machine // refused without one
   const label = deps.machines().find(m => m.key === machine)?.label || machine || 'its machine'
   const reason = why.trim().slice(0, 300) || 'no reason given'
   const saved = await store.logTask(roomParked(task, machine, label, reason, Date.now()), by, `paused for room on ${label}: ${reason}`)
@@ -116,7 +118,7 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
     }
   }
   // Continue: a new agent for the step, in the same worktree; a worker reads a handover note first.
-  const worker = (await store.runs()).filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+  const worker = taskWorker(await store.runs(), task)
   const paused = room && !task.stopped ? { ...task, stopped: { by: 'the coordinator', why: `it paused the task to free room on ${room.room}: ${room.need}`, at: room.at } } : undefined
   const atWorker = plan[s.at]?.holder === 'worker' && !!worker
   // A stopped omp worker goes on in its conversation, unless the task's agent or model changed meanwhile (keptSession).

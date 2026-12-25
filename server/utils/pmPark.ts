@@ -3,6 +3,7 @@
 // The rules are in shared/pm/park.ts.
 import { BLOCKED_ON_CMD, canTakeUp, parkOf, parseBlockedOn, resumeText } from '../../shared/pm/park'
 import type { Run, Task } from '../../shared/pm/run'
+import { taskWorker } from '../../shared/pm/attempts'
 import type { Project } from '../../shared/pm/project'
 import { boardOrder } from '../../shared/pm/boardOrder'
 import { showIds, shownTaskId } from '../../shared/pm/projectKey'
@@ -114,7 +115,7 @@ async function resumeOne(deps: PmLaunchDeps, task: Task, tasks: Task[], projects
   const { store } = deps
   const text = resumeText(task, tasks, projects)
   if (!text) return
-  const worker = (await store.runs()).filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+  const worker = taskWorker(await store.runs(), task)
   const why = `${task.parked!.on} is done, the parked task goes on`
   if (worker?.terminal && worker.state !== 'ended') {
     await deps.call('terminal.send', { terminal: worker.terminal, text: showIds(projects, text) }, 30000)

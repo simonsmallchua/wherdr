@@ -12,6 +12,7 @@ import { projectPace } from './pmPace'
 import { currentStep, durationMs, pauseClock, recheckNews } from '../../shared/pm/steps'
 import { clockStops } from '../../shared/pm/blocked'
 import { taskPlan } from '../../shared/pm/run'
+import { taskRun } from '../../shared/pm/attempts'
 import { addSkip, enqueue, tickWakes, wakesFor, wakeText, type CoordStatus, type WakeFrom, type WakeSkip } from '../../shared/pm/wakes'
 import { healthRepeats, healthSummary, oneSchedule } from '../../shared/pm/health'
 import { adoptedSince } from '../../shared/pm/workspaceAdopt'
@@ -78,7 +79,7 @@ async function gather(deps: WakeDeps, now: number) {
     if (!task.step?.started || task.step.done || !t) continue
     const plan = taskPlan(t, task, projects.find(p => p.key === task.project))
     // Its holder cannot work (machine offline, an incident, no room): the step's clock stops.
-    const run = runs.filter(r => r.task === task.id && r.state !== 'ended').sort((a, b) => b.startedAt - a.startedAt)[0]
+    const run = taskRun(runs.filter(r => r.state !== 'ended'), task)
     const m = run && deps.machines().find(x => x.key === run.machine)
     // News on the task (its log, its CI, the user's message to the coordinator) resets the recheck's backoff.
     // A member's task: its workspace's coordinator.

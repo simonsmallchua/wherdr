@@ -9,6 +9,7 @@ import { errorText, prReady, taskGuards } from '../../shared/pm/actions'
 import { requiredChecks } from '../../shared/pm/board'
 import { mayMerge } from '../../shared/pm/guards'
 import { prLink, taskPlan, taskPr, type Task } from '../../shared/pm/run'
+import { taskWorker } from '../../shared/pm/attempts'
 import { waitsToMerge } from '../../shared/pm/steps'
 import { actionShell } from './pmActions'
 import { stepAction, userClose } from './pmBoard'
@@ -26,7 +27,7 @@ export async function checkOnGithub(deps: CoreAdminDeps & { store: PmStore }, id
   const plan = taskPlan(t, task, p), s = task.step!
   if (!checkable(plan, s)) throw new HerdrError('refused', 'Only a task with a PR, at its merge step or archived, is checked on GitHub')
   const url = taskPr(plan, s)!
-  const run = (await store.runs()).filter(x => x.task === task.id && x.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+  const run = taskWorker(await store.runs(), task)
   if (!run) throw new HerdrError('refused', 'The task never started')
   const r = await actionShell(deps, runOn(deps, run))(`gh pr view "$1" --json ${PR_VIEW_FIELDS}`, [url])
   let pr: PrView | undefined
@@ -71,7 +72,7 @@ export async function markDone(deps: CoreAdminDeps & { store: PmStore }, id: unk
   if (moving) throw new HerdrError('refused', moving)
   const url = prLink(task)
   if (!url) return userClose(store, task.id)
-  const run = (await store.runs()).filter(x => x.task === task.id && x.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+  const run = taskWorker(await store.runs(), task)
   if (!run) throw new HerdrError('refused', `Could not read its PR ${url}: the task never started here`)
   const r = await actionShell(deps, runOn(deps, run))('gh pr view "$1" --json state', [url])
   let state: PrView['state'] | undefined

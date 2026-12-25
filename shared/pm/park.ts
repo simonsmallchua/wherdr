@@ -90,15 +90,15 @@ export const canTakeUp = (r: { program?: string, session?: string }) => (r.progr
 // A started task a coordinator pauses to free its machine: why not, or undefined.
 // Only a worker's step: the worker is what the engine starts again.
 // Its worker's conversation must be one the engine takes up again (canTakeUp).
-export function roomPauseRefusal(task: Task, holder: string | undefined, live: { role: string, program?: string, session?: string }[]): string | undefined {
+// running: any agent of it runs; worker: its worker, when that one does.
+export function roomPauseRefusal(task: Task, holder: string | undefined, running: boolean, worker: { program?: string, session?: string } | undefined): string | undefined {
   if (task.step?.done) return `${task.id} is done`
   if (task.stopped) return `${task.id} is stopped: it holds no room`
   if (task.parked) return task.parked.room ? `${task.id} is already paused for room` : `${task.id} is parked: it holds no room`
   if (task.state === 'todo' || !task.step?.started) return `${task.id} has not started`
   if (task.state === 'waiting' || task.step.yourTurn) return `${task.id} waits for the user: pausing it would hide that from them`
   if (holder !== 'worker') return `${task.id} is at a step its worker does not hold: only a worker's step is paused for room`
-  if (!live.length) return `${task.id} has no agent running: it holds no room`
-  const worker = live.find(r => r.role === 'worker')
+  if (!running) return `${task.id} has no agent running: it holds no room`
   if (worker?.program === 'omp' && !worker.session) return `${task.id}'s omp worker has no session wherdr knows yet (omp writes it with its first reply): try again in a minute, or stop it instead`
   if (!worker || !canTakeUp(worker)) return `${task.id}'s worker conversation cannot be taken up again later (only a Claude or omp worker's can): stop it instead, or let it finish`
 }

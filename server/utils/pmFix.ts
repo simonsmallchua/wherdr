@@ -22,7 +22,7 @@ export async function askAgentFix(deps: PmLaunchDeps, id: unknown, by = 'user'):
   const reason = fixableBlock(task, stallOf(task, plan, Date.now()))
   if (!reason) throw new HerdrError('refused', 'The task waits for nothing its agent can fix')
   if (plan[task.step!.at]?.holder === 'reviewer') throw new HerdrError('refused', 'The review is blocked: restart the review')
-  const { run, released } = tellTarget(await store.runs(), task.id, 'worker', 'worker', true, !task.cleanup?.done)
+  const { run, released } = tellTarget(await store.runs(), task, 'worker', 'worker', true, !task.cleanup?.done)
   // The block's reason may name a task: with its project's shown key.
   const projects = await store.projects(), text = fixAskText(reason)
   if (released) {

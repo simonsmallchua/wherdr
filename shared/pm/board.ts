@@ -5,6 +5,7 @@
 import { actionField, type Holder } from './workflow'
 import { caughtUpSettled, stepLabels, waitsToMerge, type PlannedStep, type StepState } from './steps'
 import { followsPr, type Run, type SpecNote, type Task, type WaitKind } from './run'
+import { taskRun, taskWorker } from './attempts'
 import { notStarted, type Stopped } from './stop'
 import { movingNow, movingText, type CardMove } from './move'
 import { HANDLE_AFTER_MS, stallOf, stallTurn, type Stall } from './blocked'
@@ -124,14 +125,15 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
   const running = !started && task.state === 'working'
   const step = started ? plan[s!.at] : running ? plan.find(p => p.holder === 'worker') : undefined
   const holder: Holder = (!queued && !s?.done && step?.holder) || (running ? 'worker' : 'none')
-  // Each role's latest run that has not ended; the holder's is the card's terminal.
-  const live = (role: 'worker' | 'reviewer') => runs.filter(r => r.task === task.id && r.role === role && r.state !== 'ended').sort((a, b) => b.startedAt - a.startedAt)[0]
+  // Each role's run that has not ended; the holder's is the card's terminal.
+  const alive = runs.filter(r => r.task === task.id && r.state !== 'ended')
+  const live = (role: 'worker' | 'reviewer') => taskRun(alive, task, role)
   const run = holder === 'worker' || holder === 'reviewer' ? live(holder) : undefined
   const worker = live('worker')?.terminal
   const reviewer = live('reviewer')?.terminal
   const stall = queued ? undefined : stallOf(task, plan, now)
   const replied = repliedOpen(task)
-  const lastWorker = runs.filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+  const lastWorker = taskWorker(runs, task)
   const branch = lastWorker?.branch
   const log = (task.log ?? []).slice(-30)
   // The runs started since the log shown begins, for History's start lines.

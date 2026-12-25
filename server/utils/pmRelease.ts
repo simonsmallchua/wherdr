@@ -4,6 +4,7 @@
 // its worker starts again in the same worktree when the task needs it: a
 // send-back, a conflict, red CI, or the user opening its conversation
 // (wakeReleased). The rules are in shared/pm/release.ts.
+import { taskWorker } from '../../shared/pm/attempts'
 import { LABEL, mergeStartWait, type LabelledTerminal, type Run, type StartWait, type Task } from '../../shared/pm/run'
 import { CODEX_SESSION_SCRIPT, PUSH_LEFT_SCRIPT, idleSince, releaseDue, roomWanted, waitsForUser, waitsInQueue, wasReleased } from '../../shared/pm/release'
 import { DEFAULT_RELEASE_IDLE_MIN, releaseIdleMs, releaseIdleText, releasedWhy } from '../../shared/pm/releaseIdle'
@@ -62,7 +63,7 @@ export async function releaseIdle(deps: PmLaunchDeps, now = Date.now()) {
     const due = releaseDue(since, now, talkOf(mine.map(r => r.terminal), now), mine.some(r => roomWanted(tasks, r.machine)), releaseIdleMs(limit))
     if (!due) continue
     // A pending plan sign-off keeps the reporting worker, even when room is short.
-    const worker = mine.filter(r => r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+    const worker = taskWorker(mine, task)
     if (worker && task.step?.yourTurn?.reason === 'user' &&
       terminals.some(t => t.address === worker.terminal && t.state !== 'finished')) {
       const { task: fresh, plan } = await load(deps, task.id)
@@ -136,7 +137,7 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
   if (move) return void onHold?.(movingText(move))
   const parked = task.parked
   if (ask?.parked && (parked?.at !== ask.parked.at || parked.on !== ask.parked.on || task.stopped || task.step?.done)) return task
-  const worker = (await store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+  const worker = taskWorker(await store.runs(), task)
   if (!worker) return
   // A stalled worker is ended without endedAt, a released one with it (endAgents).
   const stalled = worker.endedBy === 'released' && !worker.endedAt
@@ -192,8 +193,8 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
 // Codex's found in its sessions; none known: a new one reads the handover.
 // Refused with why when it cannot.
 export async function wakeReleased(deps: PmLaunchDeps, id: string): Promise<Task> {
-  const worker = (await deps.store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
-  if (!wasReleased(worker)) throw new HerdrError('refused', 'Its worker was not released')
+  const task = await deps.store.task(id)
+  if (!task || !wasReleased(taskWorker(await deps.store.runs(), task))) throw new HerdrError('refused', 'Its worker was not released')
   let hold = ''
   const t = await reviveWorker(deps, id, 'the user opened its conversation', undefined, (h) => { hold = h }, undefined, '')
   if (t?.state === 'todo' && t.startWait?.kind === 'revive') return t

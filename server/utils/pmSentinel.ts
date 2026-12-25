@@ -4,6 +4,7 @@
 // re-enters every working task that has been quiet with no stated reason.
 import { READ_HOLD, SENTINEL_LOG, SENTINEL_MS, isReadHold, seenBy, sentinelDue, sentinelFired, strandedAction } from '../../shared/pm/sentinel'
 import { taskPlan, type Task } from '../../shared/pm/run'
+import { taskWorker } from '../../shared/pm/attempts'
 import { showIds } from '../../shared/pm/projectKey'
 import { thrownReason } from '../../shared/pm/refusal'
 import { actionRunning, startAction } from './pmBoard'
@@ -40,7 +41,7 @@ export async function noteCannotFollow(store: PmStore, task: Task, why?: string)
 // Handed work whose worker is working right now: someone is on it.
 async function agentWorking(deps: PmLaunchDeps, task: Task) {
   if (!task.step?.agent) return false
-  const run = (await deps.store.runs()).filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
+  const run = taskWorker(await deps.store.runs(), task)
   if (!run?.terminal || run.state === 'ended') return false
   const st = await deps.call<{ status?: string | { state?: string } }>('terminal.get', { terminal: run.terminal }, 3000).catch(() => null)
   const s = typeof st?.status === 'string' ? st.status : st?.status?.state

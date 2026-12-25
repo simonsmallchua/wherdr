@@ -7,6 +7,7 @@ import { SCRIPT } from '../../shared/pm/actions'
 import { backToWork, failingTests, nudgeText, stallMoves, stallOf, type Stall } from '../../shared/pm/blocked'
 import type { PlannedStep } from '../../shared/pm/steps'
 import type { Run, Task } from '../../shared/pm/run'
+import { taskRun } from '../../shared/pm/attempts'
 import type { actionShell } from './pmActions'
 import type { PmLaunchDeps } from './pmLaunch'
 import type { PmStore } from './pmStore'
@@ -28,7 +29,7 @@ const pushNotify: StallNotify = async (task, s, shown) =>
 // The agent the stall waits on: the step's holder (idle), else the worker (red CI).
 const agentOf = (task: Task, plan: PlannedStep[], runs: Run[], s: Stall) => {
   const role = s.cause.startsWith('idle:') ? plan[task.step!.at]?.holder : 'worker'
-  return runs.filter(r => r.task === task.id && r.role === role && r.state !== 'ended' && r.terminal).sort((a, b) => b.startedAt - a.startedAt)[0]
+  return role === 'worker' || role === 'reviewer' ? taskRun(runs.filter(r => r.state !== 'ended' && r.terminal), task, role) : undefined
 }
 
 export async function noteStall(deps: PmLaunchDeps, task: Task, plan: PlannedStep[], runs: Run[], worktree: string,
