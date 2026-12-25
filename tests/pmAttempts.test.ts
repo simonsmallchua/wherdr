@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { taskRun, taskWorker } from '../shared/pm/attempts'
+import { ownLast, runEnded, taskRun, taskWorker } from '../shared/pm/attempts'
 import { cardOf } from '../shared/pm/board'
 import { staleSnapshots } from '../shared/pm/context'
 import { tellTarget } from '../shared/pm/coordinator'
@@ -44,6 +44,19 @@ describe('which worker is the task\'s', () => {
     // A restart refused after that: the newest, as without a second worker.
     const refused = run('refused', 4, { state: 'ended', gone: true, terminal: undefined })
     expect(taskWorker([stopped, ended, refused], t)).toBe(refused)
+  })
+
+  it('a run that ends: the last one that had the task is taken up again, whichever ended before it', () => {
+    const t = task({ run: 'older' }), ended = (r: Run): Run => ({ ...r, state: 'ended' })
+    expect(runEnded([older, newer], t, ended(newer))).toEqual([{ ...ended(newer), spare: true }])
+    // One that ended before, not marked: marked as the task's own ends.
+    expect(runEnded([older, ended(newer)], t, ended(older))).toEqual([ended(older), { ...ended(newer), spare: true }])
+    // The one it recorded ended while the other went on: that one had the task last.
+    expect(runEnded([ended(older), newer], t, ended(newer))).toEqual([ended(newer)])
+    // Another task's, and another role's, are left alone.
+    const rev = run('rev', 9, { role: 'reviewer', state: 'ended' }), other = run('other', 9, { task: 'WEB-2', state: 'ended' })
+    expect(runEnded([older, rev, other], t, ended(older))).toEqual([ended(older)])
+    expect(ownLast([older, newer, other], [t]).map(r => r.id)).toEqual(['newer', 'other', 'older'])
   })
 
   it('never another task\'s run, nor another role\'s; without a role, any of its own', () => {

@@ -533,6 +533,32 @@ printf '%s\\n' "$@"`, { mode: 0o700 })
     } finally { await fs.rm(dir, { recursive: true, force: true }) }
   })
 
+  it('two workers gone in the same crash: the one that had the task is taken up again, not the newer', async () => {
+    const { createPmStore } = await import('../server/utils/pmStore')
+    const { advanceTick } = await import('../server/utils/pmAdvance')
+    const { taskWorker } = await import('../shared/pm/attempts')
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-advance-'))
+    try {
+      const store = createPmStore(dir)
+      await store.setEnabled(true)
+      await store.saveTemplate(github)
+      await store.addProject({ key: 'CO', machine: '', path: '/src', template: 'github' }, async (_m, p) => p)
+      const t = await store.addTask({ project: 'CO', title: 'Fix', type: 'simple' })
+      for (const [i, id] of ['r1', 'r2'].entries())
+        await store.saveRun({ id, task: t.id, role: 'worker', program: 'claude', model: 'sonnet', machine: '', worktree: '/w', branch: 'task/CO-1', instructions: '/i.md', terminal: `t${i + 1}`, attempt: 1, state: 'running', startedAt: i + 1 })
+      const first = onEvent(planSteps(github, { type: 'simple' }), initialState(), { kind: 'start' }, 1).state
+      await store.saveTask({ ...t, state: 'working', run: 'r1', step: { ...first, told: first.since } })
+      const install = await store.install()
+      const terminals = ['r1', 'r2'].map((id, i) => ({ address: `t${i + 1}`, state: 'finished', exit_code: 137, labels: { 'wherdr.install': install, 'wherdr.task': t.id, 'wherdr.run': id, 'wherdr.role': 'worker' } }))
+      const call = async (method: string) => method === 'terminal.list' ? { terminals } : method === 'machine.exec' ? { code: 0, stdout: '' } : {}
+      await advanceTick({ store, call, machines: () => [{ key: '', local: true, label: 'host' }], launchWatchMs: 0 } as unknown as Parameters<typeof advanceTick>[0])
+      expect((await store.runs()).find(r => r.id === 'r2')).toMatchObject({ state: 'ended', spare: true })
+      const own = (await store.runs()).find(r => r.id === 'r1')!
+      if (own.state !== 'ended') await store.saveRun({ ...own, state: 'ended', endedBy: 'exit' })
+      expect(taskWorker(await store.runs(), (await store.task(t.id))!)?.id).toBe('r1')
+    } finally { await fs.rm(dir, { recursive: true, force: true }) }
+  })
+
   it('turns the worker\'s done into the PR on the branch it checked out, starts the reviewer of another model, then reads its verdict', async () => {
     const { createPmStore } = await import('../server/utils/pmStore')
     const { advanceTick } = await import('../server/utils/pmAdvance')

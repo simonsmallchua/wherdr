@@ -26,6 +26,7 @@ import { WEIGHTS, checkSetup, defaultWorkflow, isContextError, isWeight, readCon
 import { checkTaskContext } from '../../shared/pm/context'
 import { templateChanges, type LogEntry } from '../../shared/pm/templateText'
 import { taskPlan, taskPrefsOf, type Run, type Task, type TaskLogEntry } from '../../shared/pm/run'
+import { runEnded } from '../../shared/pm/attempts'
 import { replan } from '../../shared/pm/steps'
 import { renameWorkflowTypes as renamedWorkflow } from '../../shared/pm/workflowNames'
 import { afterIds } from '../../shared/pm/advance'
@@ -527,6 +528,14 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   }
   const readAutomations = async (key: string): Promise<AutomationsFile> =>
     ({ automations: [], ...(KEY_RE.test(key) ? await readJson<AutomationsFile>(path.join(files.automations, `${key}.json`)) : null) })
+  // A run that ends settles which of its role is taken up again (attempts.ts), whoever ends it; one that runs is never spare.
+  const writeRun = async (r: Run) => {
+    const file = (x: Run) => path.join(files.runs, `${x.id}.json`)
+    if (r.state !== 'ended') return writeJson(file(r), r.spare ? { ...r, spare: undefined } : r)
+    const all = await runs(), ends = all.some(x => x.id === r.id && x.state !== 'ended')
+    const task = ends ? await readJson<Task>(path.join(files.tasks, `${r.task}.json`)) : null
+    for (const x of task ? runEnded(all, task, r) : [r]) await writeJson(file(x), x)
+  }
   const readTaskWorkflow = async (id: unknown) => {
     const task = await readTask(id)
     if (!task) return { task, p: undefined, t: null }
@@ -829,12 +838,12 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       await writeJson(file, next)
       return next
     }),
-    saveRun: (r: Run) => write(() => writeJson(path.join(files.runs, `${r.id}.json`), r)),
+    saveRun: (r: Run) => write(() => writeRun(r)),
     // A change made on the run as it is on disk, in one write (as updateTask); null: nothing to write.
     updateRun: (id: string, change: (r: Run) => Run | null) => write(async () => {
       const file = path.join(files.runs, `${id}.json`), run = await readJson<Run>(file)
       const next = run && change(run)
-      if (next) await writeJson(file, next)
+      if (next) await writeRun(next)
       return next || run
     }),
     receipt: (id: string) => readJson<Receipt>(path.join(files.receipts, `${id}.json`)),

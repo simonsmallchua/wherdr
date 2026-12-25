@@ -3,13 +3,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { createPmStore } from '../server/utils/pmStore'
-import { startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
+import { reconcileRuns, startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
 import { resumeParked } from '../server/utils/pmPark'
 import { interruptTask, resumeInterrupted } from '../server/utils/pmRecovery'
 import { reviveWorker, wakeReleased } from '../server/utils/pmRelease'
 import { inSessionFolder, noteSession, noteSessions } from '../server/utils/pmSession'
 import { endAgents, pauseForRoom, resumeTask, stopTask } from '../server/utils/pmStop'
 import { watchAgents } from '../server/utils/pmWatchdog'
+import { taskWorker } from '../shared/pm/attempts'
 import { AGENTLESS_MS } from '../shared/pm/watchdog'
 import { wherdr } from '../shared/pm/examples'
 
@@ -240,6 +241,33 @@ it.each(['paused for room', 'stopped', 'released', 'released at the review'] as 
   }
   expect(lines).toHaveLength(2)
   expect(lines[1]).toContain(RESUMED)
+})
+
+it.each([['aaa', 'by itself'], ['zzz', 'by itself'], ['aaa', 'by hand'], ['zzz', 'by hand']])('a second worker (run %s) lost before the pause, then resumed %s: the conversation that was checked goes on', async (id, how) => {
+  const { deps, store, lines, run } = await setup()
+  await noteSessions(deps)
+  const own = await run()
+  await store.saveRun({ ...own, id, startedAt: own.startedAt + 1, session: undefined, terminal: 'm1/t9' })
+  // wherdr restarts: only the first one's terminal is still there.
+  const terminals = [{ address: 'm1/t1', state: 'running', labels: { 'wherdr.install': await store.install(), 'wherdr.run': own.id } }]
+  const restarted = { ...deps, call: async (method: string, p: Record<string, unknown>) => method === 'terminal.list' ? { terminals } : deps.call(method, p) } as PmLaunchDeps
+  await reconcileRuns(restarted)
+  expect((await store.runs()).find(r => r.id === id)).toMatchObject({ state: 'ended', endedBy: 'lost' })
+  await pauseForRoom(deps, 'WH-1', 'full', 'c')
+  if (how === 'by itself') await resumeParked(deps)
+  else await resumeTask(deps, 'WH-1', 'continue', { who: 'user' }, 'user')
+  expect(lines).toHaveLength(2)
+  expect(lines[1]).toContain(RESUMED)
+})
+
+it.each(['aaa', 'zzz'])('both workers lost over a restart (the second is run %s): the one that had the task is taken up again', async (id) => {
+  const { deps, store, run } = await setup()
+  await noteSessions(deps)
+  const own = await run()
+  await store.saveRun({ ...own, id, startedAt: own.startedAt + 1, session: undefined, terminal: 'm1/t9' })
+  await reconcileRuns(deps)
+  expect((await store.runs()).every(r => r.state === 'ended')).toBe(true)
+  expect(taskWorker(await store.runs(), (await store.task('WH-1'))!)?.id).toBe(own.id)
 })
 
 it('a released omp worker the user opens comes back with no message', async () => {

@@ -22,4 +22,19 @@ export function taskRun<R extends RunFacts>(runs: readonly R[], task: Tracked, r
   return best
 }
 
+// `r`, one of the task's `runs` that had not ended, now has: the runs to write. The one
+// that had the task when the last of its role ended is taken up again, whatever ended
+// the others and when: they are spare. Ending several at once, that one goes last (ownLast).
+export function runEnded<R extends RunFacts>(runs: readonly R[], task: Tracked, r: R): R[] {
+  if (taskRun(runs, task, r.role)?.id !== r.id) return [{ ...r, spare: true }]
+  return [r, ...runs.filter(x => x.task === task.id && x.role === r.role && x.state === 'ended' && !x.spare && x.startedAt > r.startedAt).map(x => ({ ...x, spare: true as const }))]
+}
+
+// Runs of these tasks, those that have the task (one per role) at the end.
+export function ownLast<R extends RunFacts>(runs: readonly R[], tasks: readonly Tracked[]): R[] {
+  const by = new Map(tasks.map(t => [t.id, t]))
+  const own = (r: R) => { const t = by.get(r.task); return Number(!!t && taskRun(runs, t, r.role) === r) }
+  return runs.map(r => ({ r, own: own(r) })).sort((a, b) => a.own - b.own).map(x => x.r)
+}
+
 export const taskWorker = <R extends RunFacts>(runs: readonly R[], task: Tracked) => taskRun(runs, task, 'worker')

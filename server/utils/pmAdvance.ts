@@ -146,6 +146,7 @@ export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
   // An agent killed, crashed or gone with its machine while wherdr runs: an incident (an agent that exited with 0 ended on its own).
   const gone = (await store.runs()).filter(r => r.terminal && r.state !== 'ended' && !alive(r) && terminals.find(x => x.address === r.terminal)?.exit_code !== 0)
   const why = gone.length ? await recordGone(deps, gone, list, now).catch(() => new Map<string, Incident>()) : new Map<string, Incident>()
+  await endGoneBeside(deps, alive).catch(() => {})
   for (const run of await store.runs()) {
     const said = alive(run)?.labels?.[LABEL.report]
     // Blocked on another task or repository: parked (park.ts), its signal cleared once handled.
@@ -254,10 +255,19 @@ async function endDuplicates(deps: PmLaunchDeps, terminals: LabelledTerminal[]) 
       await killTerminal(deps, x.address).catch(() => {})
       x.state = 'finished'
       const r = runs.find(y => y.id === x.labels?.[LABEL.run])
-      if (r && r.state !== 'ended') await store.saveRun({ ...r, state: 'ended', endedBy: 'stopped', spare: true })
+      if (r && r.state !== 'ended') await store.saveRun({ ...r, state: 'ended', endedBy: 'stopped' })
       const task = await store.task(d.task)
       if (task) await store.logTask(task, 'engine', `ended a second ${d.role} (run ${x.labels?.[LABEL.run] ?? '?'}): one ${d.role} per task, run ${d.keep.labels?.[LABEL.run] ?? '?'} goes on`)
     }
+  }
+}
+
+// A second one whose agent is gone while the task's own still has its run: its run ends first, so that it is never taken up again (attempts.ts).
+async function endGoneBeside({ store }: PmLaunchDeps, alive: (r?: Run) => LabelledTerminal | undefined) {
+  const live = (await store.runs()).filter(r => r.state !== 'ended')
+  for (const r of live.filter(r => r.terminal && !alive(r))) {
+    const task = await store.task(r.task)
+    if (task && taskRun(live, task, r.role) !== r) await store.saveRun({ ...r, state: 'ended', endedBy: 'lost' })
   }
 }
 
