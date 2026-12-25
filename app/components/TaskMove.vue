@@ -2,7 +2,7 @@
 // "Move to…" asks in place (the task's sheet): the machine, what the move does,
 // then Move. The server answers once the target is checked: a refusal stays said
 // here, the form open.
-import type { Card } from '#shared/pm/board'
+import type { BoardMachine, Card } from '#shared/pm/board'
 
 const props = defineProps<{ card: Card }>()
 const emit = defineEmits<{ moved: [], cancel: [] }>()
@@ -27,6 +27,8 @@ async function move() {
   catch (e) { error.value = (e as Error).message }
   finally { checking.value = '' }
 }
+// A refusal just said below: its reason is not repeated on the machine.
+const noteOf = (m: BoardMachine) => (m.online && m.unready && error.value.includes(m.unready) ? tl('Not ready') : machineNote(m, tl('Checked before the task moves')))
 const root = ref<HTMLElement>()
 onMounted(() => root.value?.scrollIntoView?.({ block: 'nearest' }))
 </script>
@@ -36,11 +38,12 @@ onMounted(() => root.value?.scrollIntoView?.({ block: 'nearest' }))
     <p class="mono-label">{{ tl(`Move from ${card.move?.from} to`) }}</p>
     <div class="task-move-machines" role="group">
       <UButton v-for="m in machines" :key="m.key" :color="target?.key === m.key ? 'primary' : 'neutral'" :variant="target?.key === m.key ? 'solid' : 'outline'" size="xl" :disabled="!m.online || !!checking" :aria-pressed="target?.key === m.key" :data-machine="m.key" @click="chosen = m.key">
-        <span class="task-move-machine"><span>{{ m.label }}</span><small>{{ machineNote(m, tl('Checked before the task moves')) }}</small></span>
+        <span class="task-move-machine"><span>{{ m.label }}</span><small>{{ noteOf(m) }}</small></span>
       </UButton>
     </div>
-    <p>{{ tl('The agent stops, its uncommitted work is committed and pushed, and a new agent goes on there.') }}</p>
-    <p class="task-move-warning" data-testid="task-move-warning"><strong>{{ tl('The conversation does not go across: the new agent reads a handover note instead.') }}</strong></p>
+    <p>{{ tl('The agent stops, its uncommitted work is committed and pushed, and the task goes on there.') }}</p>
+    <p v-if="!card.move?.fresh" data-testid="task-move-talk">{{ tl('Its conversation goes with it.') }}</p>
+    <p v-else class="task-move-warning" data-testid="task-move-warning"><strong>{{ tl('The conversation does not go across: the new agent reads a handover note instead.') }}</strong></p>
     <p>{{ tl('Files git ignores (.env…) stay behind. If a step fails, the task goes on here, in its conversation.') }}</p>
     <p v-if="error" class="error" role="alert" data-testid="task-move-error">{{ error }}</p>
     <p v-if="checking" class="muted" role="status" data-testid="task-move-checking">{{ tl(`Checking ${checking}…`) }}</p>

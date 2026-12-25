@@ -1,7 +1,8 @@
 // Moves a started task to another machine its project allows ("Move to…",
 // shared/pm/move.ts says when and how). Everything is checked while its agent
 // runs; then, in the background: its agents end, its work is committed and
-// pushed, its worktree made on the target, its worker started there. A step
+// pushed, its worktree made on the target, its conversation copied there
+// (pmCarry.ts; else a handover note), its worker started there. A step
 // that fails brings the task back to the source, in its own conversation. The
 // source's agent never starts while one may run on the target, nor the reverse.
 import { CoreError } from './core'
@@ -9,6 +10,7 @@ import { HerdrError } from './herdr'
 import { PATH_SETUP, homeOf, kindsOf, machineOn } from './coreCreate'
 import { WRITE_SCRIPT, exec, runOn, startTask, type PmLaunchDeps } from './pmLaunch'
 import { codexSession } from './pmRelease'
+import { carryConversation, conversationOf } from './pmCarry'
 import { ensureReady } from './pmReady'
 import { forgetMemory, machineCapacity } from './pmMemory'
 import { Holds } from './pmHold'
@@ -19,10 +21,12 @@ import { namedAgents } from './settings'
 import { pmDir, shortTmp } from './pmHome'
 import { taskGuards } from '../../shared/pm/actions'
 import { afterIds, runFiles } from '../../shared/pm/advance'
+import { countMove, wakeMoveRefusal, type Autopilot } from '../../shared/pm/autopilot'
+import { DROP_CONVERSATION_SCRIPT, conversationFile, type Folders } from '../../shared/pm/carry'
 import { agentsMissing } from '../../shared/pm/namedAgents'
-import { MOVE_CHECK_SCRIPT, MOVE_COMMIT_SCRIPT, MOVE_DIFF_SCRIPT, MOVE_PUSH_SCRIPT, MOVE_UNDO_SCRIPT, MOVE_UNMAKE_SCRIPT, MOVE_WORKTREE_SCRIPT, leftText, moveFailedText, moveRefusal, movedNote, movingNow, movingText, parseCommit, type Move } from '../../shared/pm/move'
+import { MOVE_CHECK_SCRIPT, MOVE_COMMIT_SCRIPT, MOVE_DIFF_SCRIPT, MOVE_PUSH_SCRIPT, MOVE_UNDO_SCRIPT, MOVE_UNMAKE_SCRIPT, MOVE_WORKTREE_SCRIPT, leftText, moveFailedText, moveRefusal, movedNote, movedText, movingNow, movingText, parseCommit, type Move } from '../../shared/pm/move'
 import { cloneOn, taskMachine } from '../../shared/pm/project'
-import { TMP_DIR, taskAgents, taskPaths, workerPlan, type Run, type Task } from '../../shared/pm/run'
+import { TMP_DIR, taskAgents, taskPaths, waitOf, workerPlan, type Run, type Task } from '../../shared/pm/run'
 import { handoverText, stoppedText } from '../../shared/pm/stop'
 import { throttleHit, throttleOf } from '../../shared/pm/throttle'
 import { isPublic, scanDiff } from '../../shared/pm/visibility'
@@ -47,8 +51,11 @@ const ended = (deps: PmLaunchDeps, terminal: string) =>
   deps.call<{ state?: string }>('terminal.get', { terminal }, 5000)
     .then(t => t?.state === 'finished', e => e instanceof CoreError && e.kind === 'not_found')
 
+// Who asks: the user in the sheet, else a coordinator (as the log names it), why, and in a wake its autopilot.
+export interface MoveAsk { by: string, why?: string, wake?: { autopilot?: Autopilot } }
+
 // Answers once the checks passed and the task is marked moving; done: the rest.
-export async function moveTask(deps: PmLaunchDeps, id: unknown, to: string, by = 'user'): Promise<{ task: Task, done: Promise<void> }> {
+export async function moveTask(deps: PmLaunchDeps, id: unknown, to: string, { by, why, wake }: MoveAsk = { by: 'user' }): Promise<{ task: Task, move: Move, done: Promise<void> }> {
   const { store } = deps
   const first = await store.task(id)
   if (!first) throw new HerdrError('not_found', 'Unknown task')
@@ -61,6 +68,12 @@ export async function moveTask(deps: PmLaunchDeps, id: unknown, to: string, by =
     const worker = last && await noteSession(deps, last)
     const refused = moveRefusal(task, plan[task.step?.at ?? -1], worker, !!worker?.terminal && worker.state !== 'ended')
     if (refused || !worker) throw refuse(refused ?? 'It never started')
+    if (wake) {
+      // Asked of its terminal too: the task says it waits only at the engine's next pass.
+      const asks = task.stopped ? undefined : waitOf(await deps.call<Parameters<typeof waitOf>[0]>('terminal.get', { terminal: worker.terminal }, 5000))
+      const no = wakeMoveRefusal(task, wake.autopilot, !!asks)
+      if (no) throw refuse(no)
+    }
     if (worker.machine === to) throw refuse(`${task.id} is already there`)
     const allowed = taskMachine({}, p, to)
     if ('refused' in allowed) throw refuse(allowed.refused)
@@ -80,19 +93,20 @@ export async function moveTask(deps: PmLaunchDeps, id: unknown, to: string, by =
     const guarded = [...new Set(['main', 'master', p.base, task.base, ...taskGuards(t, task.type).protected.map(g => g.value)])].filter((b): b is string => !!b)
     await run(deps, runOn(deps, worker), MOVE_CHECK_SCRIPT, [worker.worktree, worker.branch, ...guarded])
       .catch((e: Error) => { throw refuse(`${task.id} cannot move: ${e.message}`) })
+    const talk = await conversationOf(deps, worker, next.program).catch((e: Error) => { throw refuse(`${task.id} cannot move: ${e.message}`) })
 
     const at = Date.now()
-    const move: Move = { to, toLabel: label(to), from: worker.machine, fromLabel: label(worker.machine), by, at, run: worker.id, ...(task.stopped ? { was: task.stopped } : {}) }
+    const move: Move = { to, toLabel: label(to), from: worker.machine, fromLabel: label(worker.machine), by, ...(why ? { why } : {}), at, run: worker.id, ...('lost' in talk ? { fresh: talk.lost } : {}), ...(task.stopped ? { was: task.stopped } : {}) }
     // On the task as it is now: the checks took a while.
     const marked = await store.updateTask(task.id, now =>
       now.run !== task.run || now.step?.since !== task.step?.since || now.stopped?.at !== task.stopped?.at || moveRefusal(now, plan[now.step?.at ?? -1], worker, true) ? null
         // Parked: the engine's passes leave it alone meanwhile.
-        : { ...now, move, held: undefined, ...(now.stopped ? {} : { parked: { on: move.toLabel, need: movingText(move), at, before: afterIds(now) } }) },
-    { by, text: `asked to move it from ${move.fromLabel} to ${move.toLabel}` })
+        : { ...now, move, held: undefined, ...(wake ? { moves: countMove(now) } : {}), ...(now.stopped ? {} : { parked: { on: move.toLabel, need: movingText(move), at, before: afterIds(now) } }) },
+    { by, text: `asked to move it from ${move.fromLabel} to ${move.toLabel}${why ? `: ${why}` : ''}` })
     if (!marked?.move || marked.move.at !== at) throw refuse(`${task.id} changed while ${move.toLabel} was checked: try again`)
     const done = carry(deps, marked, move, worker, clone)
       .catch((e: Error) => console.warn(`[pm] move of ${task.id}: ${e.message}`)).finally(release)
-    return { task: marked, done }
+    return { task: marked, move, done }
   } catch (e) { release(); throw e }
 }
 
@@ -115,7 +129,7 @@ async function carry(deps: PmLaunchDeps, task: Task, move: Move, worker: Run, cl
     await run(deps, source, MOVE_PUSH_SCRIPT, [worker.worktree, worker.branch], LONG)
     step = `making its worktree on ${move.toLabel}`
     const { on } = machineOn(deps, move.to)
-    const paths = taskPaths(await homeOf(deps, on), task.id, worker.branch, pmDir())
+    const home = await homeOf(deps, on), paths = taskPaths(home, task.id, worker.branch, pmDir())
     // Recorded first: a worktree made by a call whose answer is lost is this move's too (removed only when clean).
     if ((await exec(deps, on, '[ -e "$1" ]', [paths.worktree])).code === 1) await note({ made: { repo: clone, worktree: paths.worktree, head: work.head } })
     await run(deps, on, MOVE_WORKTREE_SCRIPT, [clone, paths.worktree, worker.branch, work.head, work.start, work.taken], LONG)
@@ -126,11 +140,22 @@ async function carry(deps: PmLaunchDeps, task: Task, move: Move, worker: Run, cl
       if (r.code === 4) continue
       if (r.code !== 0 || (await exec(deps, on, WRITE_SCRIPT, [now[k]], `${r.out}\n`)).code !== 0) throw new Error(`${was[k].split('/').pop()} could not be copied`)
     }
+    if (!move.fresh) {
+      step = 'carrying its conversation'
+      // Its run as its agent left it: it may have changed conversation since the checks.
+      const last = (await store.runs()).find(r => r.id === worker.id) ?? worker
+      const talk = await conversationOf(deps, last, last.program)
+      if ('lost' in talk) throw new Error(talk.lost)
+      const file = conversationFile(last.program, home, paths.worktree, last.session!)
+      await note({ talk: { file, session: last.program === 'omp' ? file : last.session! } })
+      const folders: Folders = [[worker.worktree, paths.worktree], [`${await homeOf(deps, source)}/${pmDir()}`, `${home}/${pmDir()}`]]
+      await carryConversation(deps, source, on, talk.files, file, folders)
+    }
     step = `starting its agent on ${move.toLabel}`
     const { plan } = await load(deps, task.id)
-    const handover = `${handoverText({ ...task, stopped: { by: move.by === 'user' ? 'the user' : move.by, why: `it moves from ${move.fromLabel} to ${move.toLabel}`, at: move.at } }, plan, worker.branch, worker)}\n${movedNote(move, worker.worktree, paths.worktree)}`
+    const handover = `${handoverText({ ...task, stopped: { by: move.by === 'user' ? 'the user' : move.by, why: `it moves from ${move.fromLabel} to ${move.toLabel}${move.why ? ` (${move.why})` : ''}`, at: move.at } }, plan, worker.branch, move.talk ? undefined : worker)}\n${movedNote(move, worker.worktree, paths.worktree)}`
     await store.updateTask(task.id, t => ({ ...t, machine: move.to, branch: worker.branch }))
-    const started = await startTask(deps, task.id, { handover, revive: true, moving: true, by: move.by }).catch((e: Error) => e)
+    const started = await startTask(deps, task.id, { handover, revive: true, moving: true, by: move.by, ...(move.talk ? { resume: { session: move.talk.session, text: movedText(move, worker.worktree, paths.worktree), program: worker.program, agent: worker.agent, model: worker.model } } : {}) }).catch((e: Error) => e)
     if (!arrived(await latestWorker(deps, task.id), move)) throw started instanceof Error ? started : new Error(started.waiting ?? 'its agent did not start')
     await finish(deps, task.id, move)
   } catch (e) { await back(deps, task.id, move, `${step}: ${(e as Error).message}`) }
@@ -157,10 +182,12 @@ async function endSource(deps: PmLaunchDeps, task: Task) {
 async function finish(deps: PmLaunchDeps, id: string, m: Move) {
   forgetMemory(m.to)
   const left = leftText(m.left)
+  // omp or Claude may have refused it there: its second start is a new conversation.
+  const same = !!m.talk && (await latestWorker(deps, id))?.session === m.talk.session
   await deps.store.updateTask(id, t => ({
     ...t, move: undefined, parked: t.parked?.at === m.at ? undefined : t.parked,
     ...(t.step ? { step: { ...t.step, told: t.step.since } } : {}), // the handover gave the step's text
-  }), { by: m.by, text: `moved it from ${m.fromLabel} to ${m.toLabel}: ${m.wip ? `its uncommitted work is in the commit ${m.wip.slice(0, 10)} (WIP)` : 'nothing was uncommitted'}; its conversation stays on ${m.fromLabel}, a new agent read a handover note${left ? `; ${left}` : ''}` })
+  }), { by: m.by, text: `moved it from ${m.fromLabel} to ${m.toLabel}${m.why ? ` (${m.why})` : ''}: ${m.wip ? `its uncommitted work is in the commit ${m.wip.slice(0, 10)} (WIP)` : 'nothing was uncommitted'}; ${same ? 'it goes on there in its conversation' : `its conversation stays on ${m.fromLabel}${m.fresh ? ` (${m.fresh})` : ''}, a new agent read a handover note`}${left ? `; ${left}` : ''}` })
 }
 
 // The task goes on at the source: its agent still there, or its conversation taken up again
@@ -176,13 +203,14 @@ async function back(deps: PmLaunchDeps, id: string, m: Move, why: string) {
   const undone = m.wip ? await off(exec(deps, runOn(deps, source), `${PATH_SETUP}\n${MOVE_UNDO_SCRIPT}`, [source.worktree, m.wip, source.branch])) : undefined
   const kept = !!m.wip && undone?.out !== 'undone'
   let rest = ''
+  if (m.talk) await off(Promise.resolve().then(() => exec(deps, machineOn(deps, m.to).on, DROP_CONVERSATION_SCRIPT, [m.talk!.file])))
   if (m.made) {
     const made = m.made
     const r = await off(Promise.resolve().then(() => exec(deps, machineOn(deps, m.to).on, MOVE_UNMAKE_SCRIPT, [made.repo, made.worktree, source.branch, made.head, shortTmp(made.worktree)], undefined, LONG)))
     if (r?.code !== 0) rest = `; its worktree on ${m.toLabel} stays (${made.worktree})`
   }
   const text = `could not move to ${m.toLabel}, at ${failed}${kept ? `; its uncommitted work is now the commit ${m.wip!.slice(0, 10)} (WIP)` : ''}${rest}`
-  const over = (t: Task): Task => ({ ...t, move: { ...m, made: undefined, failed }, parked: t.parked?.at === m.at ? undefined : t.parked })
+  const over = (t: Task): Task => ({ ...t, move: { ...m, made: undefined, talk: undefined, failed }, parked: t.parked?.at === m.at ? undefined : t.parked })
   const home = (t: Task): Task => ({ ...t, machine: m.from, run: source.id, branch: source.branch, waiting: undefined, waitKind: undefined, recovery: undefined, held: undefined })
   if (m.was) {
     const was = m.was

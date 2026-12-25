@@ -1495,8 +1495,8 @@ when you ask them to unblock a task.
 ### Move a task to another machine
 
 A started task stays on its machine unless you move it with **Move to…** in its
-sheet: resume, retry and reviewers go back to it. Only you can ask: the
-coordinator cannot move a task, it tells you where the action is.
+sheet, or a coordinator moves it (below): resume, retry and reviewers go back to
+it. The engine itself never moves a task, even when its machine is full.
 
 **Move to…** is on a started task, not done, of a project that allows two
 machines or more; it lists the others, noting one that is offline or not ready
@@ -1514,23 +1514,37 @@ project without a remote (`origin`) cannot move tasks.
    included, become one WIP commit on the task's branch (the repository's hooks
    run), and the branch is pushed. A push is never forced, and never goes to a
    protected branch or the remote's default branch.
-3. The task's worktree is made on the target from the pushed branch.
-4. A new agent starts there with a handover note. A task that was stopped
-   starts there too.
+3. The task's worktree is made on the target from the pushed branch, and the
+   agent's conversation is copied there (Claude and omp workers). Only the
+   folders it records as its own are changed to the ones there; what was said
+   and done stays as it was.
+4. The agent goes on there in that conversation, told of the move and of its new
+   folder. Another program, a conversation that is gone or larger than 400 MB,
+   or an agent you changed since: a new agent starts with a handover note, and
+   the log says why. A task that was stopped starts there too.
 5. The task is now on that machine: later restarts go there, and its log says
-   who asked. The old worktree stays until the task is done.
+   who asked. The old worktree and the old copy of the conversation stay, the
+   worktree until the task is done.
 
 What does not travel:
 
-- the agent's conversation (it stays on the source);
 - the files git ignores (`.env`…): their names are listed in the task's log;
-- credentials and settings: the new agent uses the target's own logins and
-  configuration.
+- credentials and settings: the agent uses the target's own logins and
+  configuration;
+- programs the agent left running, and Claude's file history (its `/rewind`).
 
 If a step fails, the task goes on at the source, in its own conversation (a
 stopped task stays stopped), and its log and sheet say which step failed and
 why. A WIP commit not yet pushed is undone, the changes back as they were; once
-pushed, the branch keeps it.
+pushed, the branch keeps it. The copy of the conversation on the target is
+removed.
+
+A coordinator makes the same move, with the same checks and refusals, with
+`wherdr pm task move <task> --to <machine> --reason "<one sentence>"`: in your
+turn, any task that **Move to…** could move; in a wake only with its autopilot
+on, only a task at work that waits for nobody (never one that waits for your
+answer or a permission, nor a stopped one), and at most twice per task and step.
+The task's log names the coordinator and gives its reason.
 
 ### A task waiting for you
 

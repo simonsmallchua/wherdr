@@ -10,6 +10,7 @@ import { linkedMerge, taskPlan, type Run, type Task } from '../../shared/pm/run'
 import { boardOrder } from '../../shared/pm/boardOrder'
 import { weightOf, weightText } from '../../shared/pm/weight'
 import { allowedMachines, isPaused, type Project } from '../../shared/pm/project'
+import { canTakeUp } from '../../shared/pm/park'
 import { moveRefusal, type CardMove } from '../../shared/pm/move'
 import { FEATURE, isWorkspace } from '../../shared/pm/workspace'
 import type { MachineInfo } from '../../shared/types'
@@ -72,7 +73,7 @@ function moveOf(task: Task, plan: PlannedStep[], p: Project | undefined, runs: R
   if (!to?.length) return
   const refused = moveRefusal(task, plan[task.step.at], worker, !!worker.terminal && worker.state !== 'ended')
   const from = known.find(m => m.key === worker.machine)?.label ?? (worker.machine || localMachineLabel())
-  return { from, to, ...(refused ? { refused } : {}), ...(task.move?.failed ? { failed: `${task.move.toLabel}: ${task.move.failed}` } : {}) }
+  return { from, to, ...(canTakeUp(worker) ? {} : { fresh: true as const }), ...(refused ? { refused } : {}), ...(task.move?.failed ? { failed: `${task.move.toLabel}: ${task.move.failed}` } : {}) }
 }
 
 // The cards of these tasks, as the board shows them.

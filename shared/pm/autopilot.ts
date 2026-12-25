@@ -367,6 +367,19 @@ const stepKey = (t: Pick<Task, 'step'>) => `${t.step?.at ?? 0}:${t.step?.since ?
 export const fixesInStep = (t: Pick<Task, 'step' | 'fixes'>) => t.fixes?.step === stepKey(t) ? t.fixes.n : 0
 export const countFix = (t: Pick<Task, 'step' | 'fixes'>) => ({ step: stepKey(t), n: fixesInStep(t) + 1 })
 
+// Moves to another machine a coordinator's wakes may make per task and step, so that a task never bounces.
+export const MOVES_PER_STEP = 2
+const movesInStep = (t: Pick<Task, 'step' | 'moves'>) => t.moves?.step === stepKey(t) ? t.moves.n : 0
+export const countMove = (t: Pick<Task, 'step' | 'moves'>) => ({ step: stepKey(t), n: movesInStep(t) + 1 })
+// `task move` in a wake: why not, beside what refuses the user's too (moveRefusal). asks: its
+// agent waits for an answer or a permission.
+export function wakeMoveRefusal(task: Pick<Task, 'id' | 'state' | 'step' | 'stopped' | 'moves'>, ap: Autopilot | undefined, asks = false): string | undefined {
+  if (!ap?.on) return 'In a wake, a task is moved only with the autopilot on'
+  if (task.stopped) return `${task.id} is stopped: in a wake, only a task at work is moved`
+  if (asks || task.state === 'waiting' || task.step?.yourTurn) return `${task.id} waits for the user: moving it would hide that from them`
+  if (movesInStep(task) >= MOVES_PER_STEP) return `Already moved ${MOVES_PER_STEP} times in this step: it stays where it is, tell the user if it must move`
+}
+
 // `tell <task>`: in a wake, only to answer an agent's question, or with
 // `fix` (a project coordinator, its autopilot on) to unblock a mechanical
 // block, twice per task and step. A permission request stays the user's.

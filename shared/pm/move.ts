@@ -1,8 +1,9 @@
 // "Move to…": a started task goes on on another machine its project allows. Its
 // agent is stopped, its uncommitted work committed (WIP) and pushed, its
-// worktree made there from the pushed branch, and its agent started there. Until
-// that agent runs, everything stays at the source, where the task goes on when a
-// step fails. Only the user asks for it. Pure: server/utils/pmMove.ts carries it out.
+// worktree made there from the pushed branch, its conversation copied there
+// (carry.ts), and its agent started there. Until that agent runs, everything stays
+// at the source, where the task goes on when a step fails. The user asks for it, or a
+// coordinator (task move), never the engine. Pure: server/utils/pmMove.ts carries it out.
 import type { Task } from './run'
 import type { BoardMachine } from './board'
 import type { PlannedStep } from './steps'
@@ -17,17 +18,21 @@ export interface Move {
   from: string
   fromLabel: string
   by: string // who asked, as the task's log names them
+  why?: string // a coordinator's reason
   at: number
   run?: string // the source's worker run, taken up again when the move fails
   was?: Stopped // it was stopped when the move began: stopped again when it fails
   wip?: string // the commit that holds the work not committed at the source
   made?: { repo: string, worktree: string, head: string } // the worktree this move makes on the target, at that commit: removed when it fails
   left?: string[] // ignored files that stay at the source
+  fresh?: string // why its conversation does not go across: a new agent reads a handover note
+  talk?: { file: string, session: string } // its conversation's copy on the target, and its Run.session there
   failed?: string // the step that failed, and why
 }
 
 // What the task's sheet offers: the other machines, or why not now; the last failure.
-export interface CardMove { from: string, to: BoardMachine[], refused?: string, failed?: string }
+// fresh: its agent is one whose conversation does not go across.
+export interface CardMove { from: string, to: BoardMachine[], fresh?: true, refused?: string, failed?: string }
 
 export const movingNow = (t: Pick<Task, 'move'>) => (t.move && !t.move.failed ? t.move : undefined)
 export const movingText = (m: Pick<Move, 'toLabel'>) => `Moving to ${m.toLabel}`
@@ -152,6 +157,14 @@ export const movedNote = (m: Move, was: string, now: string) => [
   `This task was moved from ${m.fromLabel} to ${m.toLabel}. ${workLine(m)}`,
   ...(was !== now ? [`Its worktree was \`${was}\`; it is now \`${now}\`.`] : []),
   ...(m.left?.length ? [`Not carried, because git ignores them: ${m.left.slice(0, 20).join(', ')}. Say so if you need one.`] : []), '',
+].join('\n')
+
+// The first message of its conversation, taken up again on the target.
+export const movedText = (m: Move, was: string, now: string) => [
+  `This task was moved from ${m.fromLabel} to ${m.toLabel}, another machine: you go on there, in the same conversation. ${workLine(m)}`,
+  ...(was !== now ? [`Your worktree was ${was}; it is now ${now}: use the new path from now on.`] : []),
+  ...(m.left?.length ? [`Not carried, because git ignores them: ${m.left.slice(0, 20).join(', ')}. Say so if you need one.`] : []),
+  'Programs you left running did not follow. Check git status, then go on with your task where you left it.',
 ].join('\n')
 
 // The first message of the source's conversation, taken up again.

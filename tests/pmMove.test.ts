@@ -2,17 +2,20 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CoreError } from '../server/utils/core'
 import { cleanTask } from '../server/utils/pmCleanup'
 import { shortTmp } from '../server/utils/pmHome'
 import { startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
 import { forgetMemory } from '../server/utils/pmMemory'
+import { issueToken, runCommand } from '../server/utils/pmCoordinator'
 import { moveTask, recoverMoves } from '../server/utils/pmMove'
 import { board } from '../server/utils/pmBoard'
 import { reviveWorker } from '../server/utils/pmRelease'
 import { createPmStore } from '../server/utils/pmStore'
 import { resumeTask, stopTask } from '../server/utils/pmStop'
+import { DEFAULT_AUTOPILOT } from '../shared/pm/autopilot'
+import { conversationFile, movedLine } from '../shared/pm/carry'
 import { github } from '../shared/pm/examples'
 import type { MachineInfo } from '../shared/types'
 
@@ -23,6 +26,7 @@ let root = ''
 let store: ReturnType<typeof createPmStore>
 let terms: Record<string, { state: string, on?: string, line: string }>
 let ready = '', hold: Promise<void> | undefined, killFails = false, startFails = false, slowKill: (() => void) | undefined
+let status: string | undefined
 const homes = { host: '', b: '' }
 const machines = [{ key: '', local: true, label: 'host' }, { key: 'b', local: false, status: 'online', label: 'machine-b' }] as unknown as MachineInfo[]
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
@@ -38,16 +42,16 @@ const call = async (method: string, p: Record<string, unknown>) => {
     terms[address] = { state: 'running', line: String(p.line), ...(p.on ? { on: String(p.on) } : {}) }
     return { address }
   }
-  if (method === 'terminal.get') { if (!t) throw new CoreError('not_found', 'gone'); return { state: t.state } }
+  if (method === 'terminal.get') { if (!t) throw new CoreError('not_found', 'gone'); return { state: t.state, status } }
   if (method === 'terminal.kill') { slowKill?.(); await hold; if (killFails) throw new Error('refused'); t!.state = 'finished'; return {} }
   if (method === 'terminal.list') return { terminals: [] }
   if (method !== 'machine.exec') return {}
   const [cmd, ...args] = p.argv as string[], script = args[1]!
   const answer = (out: string) => ({ code: 0, stdout: Buffer.from(out).toString('base64') })
   if (script.includes('wherdr-ready-check')) return answer(ready.replace('ORIGIN', path.join(root, 'origin.git')))
-  if (script.includes('command -v "$')) return answer('claude')
+  if (script.includes('command -v "$')) return answer('claude\nomp')
   if (script.includes('MemAvailable') || (script.includes('ps -') && !script.includes('worktree'))) return answer('')
-  const r = spawnSync(cmd!, args, { env: { ...env, HOME: p.on ? homes.b : homes.host }, input: Buffer.from(String(p.input ?? ''), 'base64') })
+  const r = spawnSync(cmd!, args, { env: { ...env, HOME: p.on ? homes.b : homes.host }, maxBuffer: 8e6, input: Buffer.from(String(p.input ?? ''), 'base64') })
   return { code: r.status, stdout: r.stdout.toString('base64'), stderr: r.stderr.toString('base64') }
 }
 const deps = () => ({ store, call, machines: () => machines, launchWatchMs: 0 }) as unknown as PmLaunchDeps
@@ -61,7 +65,7 @@ beforeEach(async () => {
   Object.assign(homes, { host: path.join(root, 'host'), b: path.join(root, 'b') })
   terms = {}
   ready = 'clone ok ORIGIN\npush ok\nagent:claude ok\ndisk ok 9999999'
-  hold = slowKill = undefined
+  hold = slowKill = status = undefined
   killFails = startFails = false
   const origin = path.join(root, 'origin.git')
   git(root, 'init', '-q', '--bare', '-b', 'main', origin)
@@ -123,6 +127,133 @@ it('goes on there from its work not committed, the ignored file left and named, 
   await cleanTask(deps(), ID)
   await expect.poll(async () => (await task()).cleanup?.done).toBe(true)
   expect([fs.existsSync(hostTree), fs.existsSync(there)]).toEqual([false, false])
+})
+
+const write = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text) }
+const lines = (file: string) => fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(l => JSON.parse(l))
+
+it('Claude: its conversation goes across, only its own folder fields changed, and comes back longer', async () => {
+  const id = (await store.runs())[0]!.session!
+  const here = conversationFile('claude', homes.host, hostTree, id), there = conversationFile('claude', homes.b, wt(homes.b), id)
+  const said = { type: 'user', cwd: hostTree, message: { content: `the word is plum, in ${hostTree}/a.txt` }, tool: { cwd: hostTree } }
+  const big = { type: 'assistant', cwd: `${hostTree}/sub`, text: 'é'.repeat(4_000_000) } // longer than one piece
+  write(here, `${JSON.stringify(said)}\n${JSON.stringify(big)}\n{"type":"summary",  "n":1}\n`)
+  write(here.replace('.jsonl', '/subagents/agent-1.jsonl'), `${JSON.stringify({ cwd: hostTree })}\n`)
+  write(here.replace('.jsonl', '/subagents/agent-1.meta.json'), '')
+  write(here.replace('.jsonl', '/tool-results/a b.txt'), hostTree)
+  write(here.replace('.jsonl', '/x.key'), 'secret')
+  expect((await board(store, machines)).cards[0]!.move?.fresh).toBeUndefined()
+  await move()
+  expect(terms['machine-b/t2']!.line).toContain(`--resume' '${id}'`)
+  expect(terms['machine-b/t2']!.line).toContain(`it is now ${wt(homes.b)}`)
+  expect(await log()).toContain('it goes on there in its conversation')
+  expect(lines(there).slice(0, 2)).toEqual([{ ...said, cwd: wt(homes.b) }, { ...big, cwd: `${wt(homes.b)}/sub` }])
+  expect(fs.readFileSync(there, 'utf8')).toContain('\n{"type":"summary",  "n":1}\n')
+  expect(lines(there.replace('.jsonl', '/subagents/agent-1.jsonl'))).toEqual([{ cwd: wt(homes.b) }])
+  expect(fs.readFileSync(there.replace('.jsonl', '/subagents/agent-1.meta.json'), 'utf8')).toBe('')
+  expect(fs.readFileSync(there.replace('.jsonl', '/tool-results/a b.txt'), 'utf8')).toBe(hostTree)
+  expect(fs.existsSync(there.replace('.jsonl', '/x.key'))).toBe(false)
+  expect(fs.statSync(there).mode & 0o077).toBe(0)
+  fs.appendFileSync(there, `${JSON.stringify({ cwd: wt(homes.b), n: 2 })}\n`)
+  await move('')
+  expect(lines(here).at(-1)).toEqual({ cwd: hostTree, n: 2 })
+  expect(lines(here)[0]).toEqual(said)
+  expect(live()).toEqual(['t3'])
+})
+
+it('omp: its session, what is beside it and its images go across; a start that fails there leaves none', async () => {
+  const name = '2026-01-01T00-00-00-000Z_0a.jsonl', image = 'ab'.repeat(32)
+  const here = conversationFile('omp', homes.host, hostTree, name), there = conversationFile('omp', homes.b, wt(homes.b), name)
+  const context = path.join(path.dirname(path.dirname(hostTree)), 'context')
+  const head = { type: 'session', id: '0a', cwd: hostTree, additionalDirectories: [context, '/srv/x'] }
+  const said = { type: 'message', message: { content: [{ type: 'image', data: `blob:sha256:${image}` }] } }
+  write(here, `{"type":"title","title":"x"}\n${JSON.stringify(head)}\n${JSON.stringify(said)}\n`)
+  write(here.replace('.jsonl', '/local/plan.md'), 'plan')
+  write(here.replace('.jsonl', '/.a.jsonl.lock.os'), '')
+  write(path.join(homes.host, '.omp/agent/blobs', image), 'png')
+  write(path.join(homes.host, '.omp/agent/blobs', `${image}.png`), 'png')
+  write(path.join(homes.host, '.omp/agent/agent.db'), 'logins')
+  ready += '\nagent:omp ok'
+  await store.saveTask({ ...await task(), prefs: { agent: 'omp', model: 'anthropic/x' } })
+  await store.saveRun({ ...(await store.runs())[0]!, program: 'omp', agent: undefined, model: 'anthropic/x', session: here })
+  startFails = true
+  await move()
+  expect((await task()).move?.failed).toContain('starting its agent')
+  expect([fs.existsSync(there), fs.existsSync(there.replace('.jsonl', ''))]).toEqual([false, false])
+  expect(terms.t2!.line).toContain(here)
+  startFails = false
+  await move()
+  expect(await log()).toContain('it goes on there in its conversation')
+  expect(terms['machine-b/t3']!.line).toContain(there)
+  expect((await store.runs()).find(r => r.terminal === 'machine-b/t3')).toMatchObject({ session: there, machine: 'b' })
+  expect(lines(there)).toEqual([{ type: 'title', title: 'x' }, { ...head, cwd: wt(homes.b), additionalDirectories: [context.replace(homes.host, homes.b), '/srv/x'] }, said])
+  expect(fs.readFileSync(there.replace('.jsonl', '/local/plan.md'), 'utf8')).toBe('plan')
+  expect(fs.readdirSync(there.replace('.jsonl', ''))).toEqual(['local'])
+  expect(fs.readdirSync(path.join(homes.b, '.omp/agent')).sort()).toEqual(['blobs', 'sessions'])
+  expect(fs.readdirSync(path.join(homes.b, '.omp/agent/blobs')).sort()).toEqual([image, `${image}.png`])
+})
+
+it('a folder that only starts like the worktree is another one', () => {
+  const at = (cwd: string) => JSON.parse(movedLine(JSON.stringify({ cwd }), [['/h/w/A-1', '/m/w/A-1']])).cwd
+  expect([at('/h/w/A-1'), at('/h/w/A-1/x'), at('/h/w/A-12')]).toEqual(['/m/w/A-1', '/m/w/A-1/x', '/h/w/A-12'])
+})
+
+describe('wherdr pm task move', () => {
+  let token = ''
+  const cli = (to: string) => runCommand(deps(), token, { argv: ['task', 'move', ID, '--to', to, '--reason', 'the host goes offline'] }) as Promise<{ moving: string, conversation: string }>
+  const turn = async (kind: 'user' | 'wake', on = false) => store.saveCoordinator({ ...(await store.coordinator('CO'))!, autopilot: { ...DEFAULT_AUTOPILOT, on }, turn: { kind, at: Date.now() } })
+  const moved = () => expect.poll(async () => !!(await task()).move && !(await task()).move!.failed).toBe(false)
+  beforeEach(async () => { token = await issueToken(store, 'CO') })
+
+  it('in a turn of the user: the same move, logged with who and why; the answer says a new agent reads a note', async () => {
+    await turn('user')
+    const r = await cli('Machine-B')
+    expect(r.moving).toContain('Moving to machine-b')
+    expect(r.conversation).toMatch(/stays on host \(its session file is gone\).*handover note/)
+    await moved()
+    expect(await task()).toMatchObject({ state: 'working', machine: 'b' })
+    expect(await log()).toContain('coordinator CO: asked to move it from host to machine-b: the host goes offline')
+    expect(await log()).toContain('coordinator CO: moved it from host to machine-b (the host goes offline)')
+    expect((await task()).moves).toBeUndefined()
+  })
+
+  it('a machine not allowed, or not ready: refused, its agent untouched', async () => {
+    await turn('user')
+    await expect(cli('elsewhere')).rejects.toThrow('No machine named elsewhere')
+    ready = 'clone missing'
+    await expect(cli('machine-b')).rejects.toThrow('not ready')
+    expect(live()).toEqual(['t1'])
+  })
+
+  it('in a wake: only with the autopilot on, twice per step, the user\'s own move still free', async () => {
+    await turn('wake')
+    await expect(cli('machine-b')).rejects.toThrow('only with the autopilot on')
+    expect(live()).toEqual(['t1'])
+    await turn('wake', true)
+    await cli('machine-b')
+    await moved()
+    await cli('host')
+    await moved()
+    expect((await task()).moves?.n).toBe(2)
+    await expect(cli('machine-b')).rejects.toThrow('Already moved 2 times in this step')
+    await turn('user', true)
+    await cli('machine-b')
+    await moved()
+    expect((await task()).machine).toBe('b')
+  })
+
+  it('in a wake, never a task that waits for the user, on a permission or stopped', async () => {
+    await turn('wake', true)
+    status = 'blocked'
+    await expect(cli('machine-b')).rejects.toThrow('waits for the user')
+    status = undefined
+    await store.saveTask({ ...await task(), state: 'waiting', waiting: 'Which one?', waitKind: 'question' })
+    await expect(cli('machine-b')).rejects.toThrow('waits for you')
+    await store.saveTask({ ...await task(), state: 'working', waiting: undefined, waitKind: undefined })
+    await stopTask(deps(), ID, { who: 'user' }, 'later', 'user')
+    await expect(cli('machine-b')).rejects.toThrow('is stopped')
+    expect((await task()).move).toBeUndefined()
+  })
 })
 
 const hook = (dir: string, name: string) => fs.writeFileSync(path.join(dir, name), '#!/bin/sh\necho "no thanks" >&2\nexit 1\n', { mode: 0o755 })

@@ -406,7 +406,7 @@ registerEndpoint('/api/pm/task-move', { method: 'POST', handler: async (e) => {
   return { error: 'machine-b is not ready: no clone' }
 } })
 
-it('Move to…: only with card.move, disabled with its reason, says the conversation stays before it posts, shows the refusal', async () => {
+it('Move to…: only with card.move, disabled with its reason, says what becomes of the conversation before it posts, shows the refusal', async () => {
   const w = await mountSuspended(TaskSheet, { props: { card: { ...card, yourTurn: undefined, userLabel: undefined } }, global: { stubs } })
   expect(w.find('[data-testid="task-more"]').exists()).toBe(false)
   const move = { from: 'host-a', to: [{ key: 'b', label: 'machine-b', online: true }, { key: 'c', label: 'machine-c', online: false }] }
@@ -420,7 +420,9 @@ it('Move to…: only with card.move, disabled with its reason, says the conversa
   await w.setProps({ card: { ...w.props('card'), move } })
   expect(w.find('[data-testid="task-move-failed"]').exists()).toBe(false)
   ;(await openMenu()).run!()
-  await vi.waitFor(() => expect(w.find('[data-testid="task-move-warning"]').exists()).toBe(true))
+  await vi.waitFor(() => expect(w.find('[data-testid="task-move-talk"]').exists()).toBe(true))
+  expect(w.find('[data-testid="task-move-warning"]').exists()).toBe(false)
+  await w.setProps({ card: { ...w.props('card'), move: { ...move, fresh: true } } })
   expect(w.get('[data-testid="task-move-warning"]').text()).toContain('The conversation does not go across')
   expect(w.get('[data-machine="c"]').attributes('disabled')).toBeDefined()
   expect(w.get('[data-machine="b"]').attributes('aria-pressed')).toBe('true')
@@ -428,6 +430,9 @@ it('Move to…: only with card.move, disabled with its reason, says the conversa
   await w.get('[data-testid="task-move-confirm"]').trigger('submit')
   await vi.waitFor(() => expect(w.get('[data-testid="task-move-error"]').text()).toContain('machine-b is not ready: no clone'))
   expect(moveBody).toEqual({ id: 'WHR-1', machine: 'b' })
+  // The board now knows it too: the reason is said once.
+  await w.setProps({ card: { ...w.props('card'), move: { ...move, to: [{ ...move.to[0]!, unready: 'no clone' }] } } })
+  expect(w.get('[data-machine="b"]').text()).toBe('machine-bNot ready')
   w.unmount()
 })
 

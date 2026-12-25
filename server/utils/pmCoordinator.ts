@@ -47,6 +47,7 @@ import { countedCards, userEvent, userStep } from './pmBoard'
 import { ensureVisibility } from './pmVisibility'
 import { refreshGit } from './pmFolder'
 import { boardOrder, orderTasks } from '../../shared/pm/boardOrder'
+import { moveTask } from './pmMove'
 import { endAgents, pauseForRoom, removeTask, resumeTask, stopTask } from './pmStop'
 import { checkOnGithub } from './pmGhCheck'
 import { noteBack } from './pmStall'
@@ -61,6 +62,7 @@ import { checkTaskContext } from '../../shared/pm/context'
 import { READ_LINES, lastWords } from './pmRead'
 import { READ_COMMANDS, reachRefusal } from '../../shared/pm/reach'
 import { agentChangeRefusal, resumeRefusal } from '../../shared/pm/stop'
+import { movingText } from '../../shared/pm/move'
 import { canTakeUp, deferRefusal } from '../../shared/pm/park'
 import { pacedStart, paceGauge, paceLine } from '../../shared/pm/pace'
 import { readQuotas } from './quotas'
@@ -709,6 +711,16 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       const task = await taskOf(cmd.task)
       if (cmd.forRoom) return { task: await pauseForRoom(deps, task.id, cmd.reason, by), paused: 'it goes on by itself once its machine has room' }
       return { task: await stopTask(deps, task.id, { who: 'coordinator', wake: turn !== 'user' }, cmd.reason, by) }
+    }
+    case 'task move': {
+      const task = await taskOf(cmd.task), to = machineNamed(needProject(), deps.machines(), cmd.to)
+      if ('refused' in to) throw new HerdrError('refused', to.refused)
+      const { task: moving, move } = await moveTask(deps, task.id, to.machine, { by, why: cmd.reason, ...(turn !== 'user' ? { wake: { autopilot: pilot } } : {}) })
+      return {
+        task: moving,
+        moving: `${movingText(move)}: its log says how it ends; if a step fails, it goes on on ${move.fromLabel}`,
+        conversation: move.fresh ? `stays on ${move.fromLabel} (${move.fresh}): the agent starts fresh there, with a handover note` : 'goes with it: the agent goes on there in the same conversation',
+      }
     }
     case 'task remove': {
       const task = await taskOf(cmd.task)

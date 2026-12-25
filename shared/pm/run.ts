@@ -54,7 +54,8 @@ export interface Task {
   run?: string // the current run
   weight?: Weight // light, standard or heavy, set by the user or the coordinator (weight.ts); else from its type
   machine?: string // where its first start put it, or its last move: it goes back there (none, once started: its project's machine)
-  move?: Move // the user moves it to another machine (move.ts), or its last move failed
+  move?: Move // it is moving to another machine (move.ts), or its last move failed
+  moves?: { step: string, n: number } // moves the coordinator's wakes made in this step (task move)
   step?: StepState // where the step engine has it
   base?: string // the project's working branch when it started ('' none): a later change leaves it alone
   branch?: string // its branch, named at its first start (branchName.ts), or the one its worker said it pushed
