@@ -105,6 +105,11 @@ export function createDelivered(store?: DeliveredStore, now = Date.now) {
     },
     // All of them: a device back after many sends still drops its records.
     ids: (terminal: string) => sent().filter(r => r.terminal === terminal).map(r => r.id),
+    // One from before `hc`, found to be an agent's message as typed (ownSends).
+    keep(r: DeliveredRecord, hc: string) {
+      list = list.map(x => (x === r ? { ...x, hc } : x))
+      save()
+    },
     // Those the agent has, or may have.
     to: (terminal: string) => [fresh(), own].reverse().flat().filter(r => r.terminal === terminal),
     // When the same text last went to this terminal, if it did.

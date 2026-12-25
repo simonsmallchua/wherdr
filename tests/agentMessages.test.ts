@@ -125,6 +125,18 @@ describe('hc send in a conversation', () => {
     // A receipt from before wherdr noted such texts.
     const old = mem.to('t9').map(({ hc: _, ...r }) => r)
     expect(landedIn({ text, at }, ownSends(parseLines(say(text), kind), old), true)).toBe(true)
+    // Found once, it is kept as a new one is: past many sends or three days, also after a restart.
+    for (const [sends, days] of [[500, 0], [0, 4], [500, 4]] as const) {
+      let day = at, file: unknown = old
+      const legacy = { load: () => file, save: (l: unknown) => { file = JSON.parse(JSON.stringify(l)) } }
+      const upgraded = createDelivered(legacy, () => day)
+      const reopen = (m: typeof upgraded) => landedIn({ text, at }, ownSends(parseLines(say(text), kind), m.to('t9'), m.keep), true)
+      expect(reopen(upgraded)).toBe(true)
+      for (let i = 0; i < sends; i++) upgraded.record('t8', `w-z${i}`, `Message ${i}`)
+      day += days * 86_400_000
+      expect(upgraded.ids('t9')).toEqual([])
+      expect([reopen(upgraded), reopen(createDelivered(legacy, () => day))]).toEqual([true, true])
+    }
     // Long after, once its receipt no longer answers a Retry, also after a restart.
     let now = at, disk: unknown = null
     const store = { load: () => disk, save: (l: unknown) => { disk = JSON.parse(JSON.stringify(l)) } }

@@ -37,8 +37,9 @@ const sentAs = (raw: string) => {
 
 // What the user sent from wherdr stays theirs, though it reads as an agent's:
 // each delivery claims the first such message at or after its time. `raw`
-// (what tells) goes no further than the server.
-export function ownSends(items: ChatItem[], sent: DeliveredRecord[]): ChatItem[] {
+// (what tells) goes no further than the server. `keep`: a receipt from before `hc`
+// that matched, to be kept as the others are.
+export function ownSends(items: ChatItem[], sent: DeliveredRecord[], keep?: (r: DeliveredRecord, hc: string) => void): ChatItem[] {
   if (!items.some(i => i.raw !== undefined)) return items
   const waiting = [...sent]
   const out: ChatItem[] = []
@@ -56,7 +57,8 @@ export function ownSends(items: ChatItem[], sent: DeliveredRecord[]): ChatItem[]
     const at = waiting.findIndex(r => same(r) && since(r, it.ts))
     mine = at >= 0
     if (!mine) { out.push(rest); continue }
-    waiting.splice(at, 1)
+    const [r] = waiting.splice(at, 1)
+    if (!r!.hc) keep?.(r!, wrapperHash(raw))
     const { name: _, from: __, ...own } = rest
     out.push({ ...own, role: 'user', text: clip(typedText(raw)) })
   }
