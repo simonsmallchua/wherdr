@@ -6,6 +6,7 @@
 import { dirname } from 'node:path'
 import { HOT, KILL_SCRIPT, PROCS_SCRIPT, ageText, groupTargets, hotProcs, hotTargets, orphanTargets, parseProcs, worktreesIn, type HotSeen } from '../../shared/pm/procs'
 import { taskPaths } from '../../shared/pm/run'
+import { folderTask, runFolder } from '../../shared/pm/attempts'
 import { homeOf } from './coreCreate'
 import { exec, runOn, type PmLaunchDeps } from './pmLaunch'
 import { wakeCoordinators } from './pmWakes'
@@ -50,14 +51,15 @@ export async function sweepOrphans(deps: PmLaunchDeps, now = Date.now()) {
     const ps = await exec(deps, on, PROCS_SCRIPT, ['env', root], undefined, 30).catch(() => null)
     if (ps?.code !== 0) continue
     // Read after the processes: a run saved before its terminal starts is live by then.
-    const live = new Set((await store.runs()).filter(r => r.state !== 'ended').map(r => r.task)), isLive = (id: string) => live.has(id)
+    const live = new Set((await store.runs()).filter(r => r.state !== 'ended').map(runFolder)), isLive = (id: string) => live.has(id)
     const procs = parseProcs(ps.out), keep = machine ? [] : [process.pid]
     const gone = new Set<number>()
-    const kill = async (id: string, pids: number[], what: string) => {
+    const attempt = (folder: string) => { const { key } = folderTask(folder); return key === 'a' ? '' : ` (attempt ${key.toUpperCase()})` }
+    const kill = async (folder: string, pids: number[], said: string) => {
       if ((await exec(deps, on, KILL_SCRIPT, pids.map(String), undefined, 15).catch(() => null))?.code !== 0) return
       pids.forEach(p => gone.add(p))
       countKilled(machine, pids.length)
-      const task = await store.task(id)
+      const id = folderTask(folder).task, what = said + attempt(folder), task = await store.task(id)
       if (task) await store.logTask(task, 'engine', what)
       else console.warn(`[pm] ${what} (removed task ${id})`)
     }
@@ -69,9 +71,9 @@ export async function sweepOrphans(deps: PmLaunchDeps, now = Date.now()) {
     const facts = (h: (typeof hot.kill)[number]) => `${h.proc.comm.split('/').pop()} (pid ${h.proc.pid}) at ${Math.round(h.proc.cpu ?? 0)} % CPU for over ${HOT.ms / 60_000} min, ${ageText(h.proc.age)} old`
     for (const h of hot.kill) await kill(h.task, [h.proc.pid], `killed ${facts(h)}, after its agent ended`)
     for (const h of hot.tell) {
-      const task = await store.task(h.task)
+      const task = await store.task(folderTask(h.task).task)
       // Told once a coordinator gets it: none now (autopilot off, out of hours), the next sweep tries again.
-      if (task && (await wakeCoordinators(deps, task, `${h.task}: ${facts(h)}, in its folder on ${deps.machines().find(m => m.key === machine)?.label ?? 'its machine'}. Kill it if it is stuck.`, now)).length) seen.get(h.key)!.told = true
+      if (task && (await wakeCoordinators(deps, task, `${task.id}${attempt(h.task)}: ${facts(h)}, in its folder on ${deps.machines().find(m => m.key === machine)?.label ?? 'its machine'}. Kill it if it is stuck.`, now)).length) seen.get(h.key)!.told = true
     }
   }
 }

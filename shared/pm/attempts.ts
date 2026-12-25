@@ -1,4 +1,5 @@
 // The one answer to "which of a task's runs": no file picks the newest worker by itself.
+// And where an attempt at a task works, when several run side by side.
 import type { Run, Task } from './run'
 
 type RunFacts = Pick<Run, 'id' | 'task' | 'role' | 'state' | 'startedAt' | 'spare'>
@@ -38,3 +39,20 @@ export function ownLast<R extends RunFacts>(runs: readonly R[], tasks: readonly 
 }
 
 export const taskWorker = <R extends RunFacts>(runs: readonly R[], task: Tracked) => taskRun(runs, task, 'worker')
+
+// An attempt's letter. A works in the task's own folder, on its own branch, so a started
+// task can get more attempts without moving anything; the others beside it: WHR-9.b.
+export const ATTEMPTS = ['a', 'b', 'c', 'd'] as const
+export type AttemptKey = (typeof ATTEMPTS)[number]
+export const attemptName = (name: string, key: AttemptKey = 'a') => key === 'a' ? name : `${name}.${key}`
+
+// The task and the attempt a folder of the pm folders (worktrees/, tasks/) is named after.
+export function folderTask(folder: string): { task: string, key: AttemptKey } {
+  const m = /^(.+-\d+)\.([b-d])$/.exec(folder)
+  return m ? { task: m[1]!, key: m[2] as AttemptKey } : { task: folder, key: 'a' }
+}
+// The folder a run works in, by its worktree: a reviewer's is the attempt's it reads.
+export function runFolder(r: Pick<Run, 'task' | 'worktree'>) {
+  const name = r.worktree.slice(r.worktree.lastIndexOf('/') + 1)
+  return folderTask(name).task === r.task ? name : r.task
+}

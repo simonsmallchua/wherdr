@@ -22,6 +22,7 @@ import { uiGuide } from './uiGuide'
 import type { StateEvent } from './onState'
 import type { RepliedMark } from './elsewhere'
 import type { ReleaseIdle } from './releaseIdle'
+import { attemptName, type AttemptKey } from './attempts'
 
 // Who made a task: the user (the board, their turn), the coordinator in a
 // wake, an automation, a mission.
@@ -243,11 +244,12 @@ export const runLabels = (install: string, run: Run) =>
   ({ [LABEL.install]: install, [LABEL.task]: run.task, [LABEL.run]: run.id, [LABEL.role]: run.role })
 
 // Where a task works on its machine, under that machine's home.
-// pm: the pm folder under the home (server/utils/pmHome.ts).
-export const taskPaths = (home: string, id: string, branch = `task/${id}`, pm = '.wherdr/pm') => ({
-  worktree: `${home}/${pm}/worktrees/${id}`,
-  instructions: `${home}/${pm}/tasks/${id}/instructions.md`,
-  branch,
+// pm: the pm folder under the home (server/utils/pmHome.ts). key: one of its
+// attempts (attempts.ts), `branch` being the task's own.
+export const taskPaths = (home: string, id: string, branch = `task/${id}`, pm = '.wherdr/pm', key?: AttemptKey) => ({
+  worktree: `${home}/${pm}/worktrees/${attemptName(id, key)}`,
+  instructions: `${home}/${pm}/tasks/${attemptName(id, key)}/instructions.md`,
+  branch: attemptName(branch, key),
 })
 
 // A task's agents keep their temporary files in its worktree, not in the

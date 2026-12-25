@@ -144,7 +144,7 @@ describe('the orphan sweep', () => {
       },
       store: {
         enabled: async () => true,
-        runs: async () => [{ task: 'WH-1', machine: '', state: 'ended' }, { task: 'WH-2', machine: '', state: 'running' }],
+        runs: async () => [{ task: 'WH-1', machine: '', state: 'ended', worktree: `${ROOT}/WH-1` }, { task: 'WH-2', machine: '', state: 'running', worktree: `${ROOT}/WH-2` }],
         task: async (id: string) => (id === 'WH-1' ? { id } : undefined),
         logTask: async (_t: unknown, _by: string, line: string) => { logs.push(line) },
       },
@@ -153,6 +153,27 @@ describe('the orphan sweep', () => {
     expect(kills.map(k => k.join(' '))).toEqual(['100 101 110 600', '120'])
     expect(logs).toEqual(['killed 4 leftover processes, 6 h old'])
     expect(leftoversKilled('')).toBe(5)
+  })
+  it('an attempt\'s folder is its own: a live one is left alone, its reviewer too, an ended one beside it goes', async () => {
+    const logs: string[] = [], kills: string[] = []
+    const run = (folder: string, state: string, role = 'worker') => ({ task: 'WH-1', machine: '', role, state, worktree: `${ROOT}/${folder}` })
+    let runs = [run('WH-1', 'ended'), run('WH-1.b', 'running'), run('WH-1.c', 'ended')]
+    const procs = [p(1, 0, 1, 'init'), p(100, 1, 100, 'node', mark('WH-1')), p(200, 1, 200, 'node', mark('WH-1.b')), p(300, 1, 300, 'node', mark('WH-1.c'))]
+    const deps = {
+      machines: () => [{ key: '', label: 'here', local: true, status: 'online' }],
+      call: async (_m: string, { argv }: { argv: string[] }) => {
+        if (argv[2] === KILL_SCRIPT) kills.push(argv.slice(4).join(' '))
+        return { code: 0, stdout: Buffer.from(argv[2] === PROCS_SCRIPT ? `${text(procs)}\nW\nwWH-1\nwWH-1.b\nwWH-1.c` : '/home/user').toString('base64') }
+      },
+      store: { enabled: async () => true, runs: async () => runs, task: async (id: string) => (id === 'WH-1' ? { id } : undefined), logTask: async (t: { id: string }, _by: string, line: string) => { logs.push(`${t.id}: ${line}`) } },
+    } as unknown as PmLaunchDeps
+    await sweepOrphans(deps)
+    expect(kills).toEqual(['100', '300'])
+    expect(logs).toEqual(['WH-1: killed 1 leftover process, 1 min old', 'WH-1: killed 1 leftover process, 1 min old (attempt C)'])
+    kills.length = 0
+    runs = [run('WH-1.b', 'ended'), run('WH-1.b', 'running', 'reviewer')]
+    await sweepOrphans(deps)
+    expect(kills).toEqual(['100', '300'])
   })
 })
 

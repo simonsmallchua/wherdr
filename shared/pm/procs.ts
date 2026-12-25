@@ -116,6 +116,7 @@ export function groupTargets(procs: Proc[], root: number): number[] {
   return procs.filter(p => mine.has(p.pid) || groups.has(p.pgid)).map(p => p.pid).sort((a, b) => a - b)
 }
 
+// task: the folder's name, an attempt's included (folderTask, attempts.ts).
 export interface Leftovers { task: string, pids: number[], age: number, cpu: number }
 
 // The task worktrees that exist (PROCS_SCRIPT's `w` lines; the root not read: undefined).
@@ -129,8 +130,8 @@ const INIT = new Set(['launchd', 'systemd', 'init'])
 // cat), by path or by bare name (`sh -c`: ps shows `sh`).
 const SYSTEM_BIN = /^(\/(usr\/)?(s?bin|libexec)\/)?[^/]+$/
 
-// Per task, the leftovers under `root` (the pm worktrees folder) of a task
-// with no live agent (or a removed one), never `keep`:
+// Per task folder (an attempt has its own), the leftovers under `root` (the pm
+// worktrees folder) of one with no live agent (or a removed one), never `keep`:
 // - a process marked with its `.wherdr-tmp`, wherever it runs;
 // - an unmarked one under such a process or in its process group;
 // - a system binary whose environment macOS hides, in its worktree (or in
