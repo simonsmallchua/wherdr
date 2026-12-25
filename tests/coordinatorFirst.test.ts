@@ -22,6 +22,7 @@ function fake(readyAt: Record<string, number>, ended: string[] = [], flaky: bool
       coordinator: async (k: string) => recs.get(k) ?? null,
       saveCoordinator: async (c: CoordinatorRecord) => { recs.set(c.project, c) },
       coordinators: async () => [...recs.values()],
+      updateCoordinator: async (k: string, change: (c: CoordinatorRecord | null) => CoordinatorRecord | null) => { const n = change(recs.get(k) ?? null); if (n) recs.set(k, n); return n },
       logProject: async (k: string, e: { text: string }) => { log.push([k, e.text]) },
     },
   } as unknown as FirstDeps
@@ -91,6 +92,18 @@ describe('first messages of coordinators', () => {
     expect(f.log).toEqual([['E', 'first message queued (its machine does not answer): given at its start, watched until its session is up'], ['E', 'first message given at its start, its session is up']])
     expect(await deliverFirst(f.deps, 'F', 'F', ['propose'], () => {}, true)).toBe('failed')
     expect(f.recs.get('F')!.undelivered).toMatchObject({ texts: ['propose'], why: 'its session ended before it was ready' })
+  })
+
+  it('the user\'s own first message counts as written once it got there, Send again included; another\'s never', async () => {
+    const f = fake({ U: 0, W: 0 }, ['X'])
+    await deliverFirst(f.deps, 'W', 'W', ['relay'])
+    await deliverFirst(f.deps, 'U', 'U', ['hello'], () => {}, false, true)
+    await deliverFirst(f.deps, 'X', 'X', ['hello'], () => {}, false, true)
+    expect(['W', 'U', 'X'].map(k => typeof f.recs.get(k)!.wroteAt)).toEqual(['undefined', 'number', 'undefined'])
+    expect(f.recs.get('X')!.undelivered).toMatchObject({ texts: ['hello'], user: true })
+    f.recs.set('U', { project: 'U', tokenHash: '', terminal: 'U', undelivered: { texts: ['hello'], why: 'x', at: 1, user: true } })
+    await resendFirst(f.deps, 'U', async () => {})
+    await vi.waitFor(() => expect(f.recs.get('U')!.wroteAt).toBeTypeOf('number'))
   })
 
   it('a trust dialog left for the user (--add-dir, no core status) holds the start past queueWatchMs, said in its log', async () => {

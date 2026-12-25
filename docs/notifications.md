@@ -32,8 +32,9 @@ the types switched off and the projects whose coordinator is muted, and *the coo
 answering* follows that coordinator's exception, like an agent's push.
 
 One thing sends one push. A task that waits for you tells it itself: its agent's own push is left
-out (the finish of a worker or reviewer is held 90 seconds to know). The server's log has a line
-for each push, with its tag, title and number of devices.
+out. To know, the finish of a worker or reviewer is held 90 seconds, longer while its question is
+left to its coordinator; the switches count as they are when it is sent. The server's log has a
+line for each push, with its tag, title and number of devices.
 
 ## A default and exceptions
 

@@ -90,6 +90,7 @@ const eventsOf = (value: unknown): NotificationEvent[] => Array.isArray(value)
 // send the same pushes as then. Nothing was ever sent for message and scheduled.
 const olderEvents = (value: unknown): NotificationEvent[] => Array.isArray(value)
   ? [...(value.includes('needs-you') ? LEVEL_EVENTS['needs-you'] : []), ...(value.includes('finished') ? NOTIFICATION_EVENTS.slice(3) : [])] : []
+const OLDER = ['needs-you', 'finished', 'message', 'scheduled']
 const validUntil = (v: unknown) => v === null || v === undefined || (typeof v === 'number' && Number.isFinite(v) && v > 0)
 const str = (v: unknown, max: number) => typeof v === 'string' && v.length <= max
 
@@ -125,10 +126,10 @@ interface OldRule { scope?: unknown, machine?: unknown, id?: unknown, label?: un
 export function migrateNotificationSettings(v: { defaults?: unknown, muteSubagents?: unknown, rules?: unknown }): NotificationSettings {
   const rules: OldRule[] = Array.isArray(v.rules) ? v.rules.filter((r): r is OldRule => !!r && typeof r === 'object') : []
   const machine = rules.find(r => r.scope === 'machine' && (r.mode === 'on' || r.mode === 'muted') && (r.until === null || r.until === undefined))
-  const old = olderEvents(v.defaults)
+  const chose = Array.isArray(v.defaults) && v.defaults.some(e => OLDER.includes(e))
   // The old default left coordinators at "needs you + finished": keep that
   // unless the human chose something for ordinary conversations or machines.
-  const events = machine ? (machine.mode === 'muted' ? [] : olderEvents(machine.events)) : old.length ? old : olderEvents(['needs-you', 'finished'])
+  const events = machine ? (machine.mode === 'muted' ? [] : olderEvents(machine.events)) : olderEvents(chose ? v.defaults : ['needs-you', 'finished'])
   const exceptions: NotificationException[] = []
   for (const r of rules.slice(0, EXCEPTIONS_MAX)) {
     if (r.scope !== 'conversation' || (r.mode !== 'on' && r.mode !== 'muted') || !str(r.machine, 80) || !str(r.id, 512) || !r.id

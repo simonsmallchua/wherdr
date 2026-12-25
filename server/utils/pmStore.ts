@@ -70,8 +70,8 @@ export interface CoordinatorRecord {
   // kept before there were several).
   agent?: CoordinatorAgent, ran?: CoordinatorAgent, proposal?: Proposal, answers?: ProposalAnswer[], answered?: ProposalAnswer
   // userAt: the user's last message. seen: each task's status at the last tick; ranAt: the last interval wake.
-  // wroteAt: the user's own last message (userAt counts a relay or a card too). pushed: what was told of its turns (pmFinish.ts).
-  wroteAt?: number, pushed?: Pushed
+  // wroteAt: when the user's own last message reached it (userWroteTo); relayedAt: a relay's or a card's. pushed: what was told of its turns (pmFinish.ts).
+  wroteAt?: number, relayedAt?: number, pushed?: Pushed
   userAt?: number, autopilot?: Autopilot, seen?: Record<string, TaskStatus>, ranAt?: number
   atRan?: number // before routines: the last wake at autopilot.at, read as routine 'at''s
   routineRan?: Record<string, number> // each routine's last slot (run or skipped), or when its time was set
@@ -88,7 +88,7 @@ export interface CoordinatorRecord {
   cardNotes?: string[] // what the user did with its cards while it did not run, said at its next start (cardOutcome.ts)
   elsewhere?: Elsewhere[] // the step buttons and Mark done the user used on its tasks themselves, for ELSEWHERE_MAX_AGE: the cards that ask about those tasks read as answered (answeredElsewhere)
   visits?: { at: number, by: string, what: string }[] // what other coordinators did on its project since its last wake (reach.ts)
-  undelivered?: { texts: string[], why: string, at: number, queued?: true } // first messages its session never got; queued: still being typed (coordinatorFirst.ts)
+  undelivered?: { texts: string[], why: string, at: number, queued?: true, user?: true } // first messages its session never got; queued: still being typed; user: the user's own among them (coordinatorFirst.ts)
   openTab?: string // Alfred's: the home tab the user had open at their last message (a note scope: all, *group:…, machine:…)
   briefs?: Record<string, number> // Alfred's: when it last ran `brief` for each scope
   wokenBy?: WokenBy // started by a wake while stopped: stops again once at rest (pmCoordinatorRest.ts)
@@ -761,7 +761,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     // Alfred (the main coordinator) also runs with projects off: its record is saved then too.
     saveCoordinator: (c: CoordinatorRecord) => (c.project === MAIN ? serial : write)(async () => {
       const now = await readCoordinator(c.project)
-      await writeJson(coordinatorFile(c.project), keepPast(keepRested(keepRenameProposalState({ ...c, pushed: now?.pushed }, now), now), now))
+      await writeJson(coordinatorFile(c.project), keepPast(keepRested(keepRenameProposalState({ ...c, pushed: now?.pushed, wroteAt: now?.wroteAt }, now), now), now))
     }),
     // A change of a coordinator's record as it is on disk, in the store's queue: two changes at once both stay.
     // It gets null for a project with no record yet. null back: nothing is saved.

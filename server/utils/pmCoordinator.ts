@@ -159,7 +159,7 @@ export async function noteTurn(store: PmStore, key: string, kind: NotedTurn, sai
   const c = await store.coordinator(key)
   if (!c) throw new HerdrError('not_found', 'No coordinator for this project')
   const at = Date.now()
-  await store.saveCoordinator({ ...c, turn: { kind, at, ...(kind !== 'wake' && said ? { said: said.slice(0, SAID_MAX) } : {}), ...(kind === 'wake' && look ? { look: true as const } : {}) }, ...(kind !== 'wake' ? { userAt: at } : {}), ...(kind === 'user' ? { wroteAt: at } : {}), ...(tab ? { openTab: tab } : {}) })
+  await store.saveCoordinator({ ...c, turn: { kind, at, ...(kind !== 'wake' && said ? { said: said.slice(0, SAID_MAX) } : {}), ...(kind === 'wake' && look ? { look: true as const } : {}) }, ...(kind !== 'wake' ? { userAt: at } : {}), ...(kind === 'relay' || kind === 'card' ? { relayedAt: at } : {}), ...(tab ? { openTab: tab } : {}) })
 }
 
 const TURN_MS = 3_600_000
@@ -1149,10 +1149,11 @@ export async function prepareCoordinator(deps: Deps, key: string, program: Coord
 // resume: its last conversation again (after its machine restarted, say), with
 // the agent that ran it, instead of a new one.
 // woken: a wake starts it, so it stops again after it (pmCoordinatorRest.ts).
+// user: `first` is the user's own message.
 type StartAgent = { program?: unknown, model?: unknown, resume?: unknown }
 type Woken = Omit<WokenBy, 'terminal' | 'userAt'>
-export const startCoordinator = (deps: Deps, key: unknown, agent: StartAgent, urls: CoordinatorUrls, first: string[] = [], woken?: Woken) =>
-  launchAlone(key, () => launchCoordinator(deps, key, agent, urls, first, woken))
+export const startCoordinator = (deps: Deps, key: unknown, agent: StartAgent, urls: CoordinatorUrls, first: string[] = [], woken?: Woken, user = false) =>
+  launchAlone(key, () => launchCoordinator(deps, key, agent, urls, first, woken, user))
 
 // One start of a coordinator at a time, the user's and a wake's: the next one reads what the one before left.
 const launching = new Map<unknown, Promise<unknown>>()
@@ -1166,7 +1167,7 @@ export async function launchAlone<T>(key: unknown, run: () => Promise<T>): Promi
 }
 
 // In launchAlone only.
-export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAgent, urls: CoordinatorUrls, first: string[], woken?: Woken) {
+export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAgent, urls: CoordinatorUrls, first: string[], woken?: Woken, user = false) {
   if (typeof key !== 'string') throw new HerdrError('not_found', 'Unknown project')
   const projects = await deps.store.projects()
   const ws = coordinatorKey(key, projects)
@@ -1206,6 +1207,8 @@ export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAg
   // Alfred's start prompt is made anew at each start: an old one is not given again.
   const pending = c.prompt.length ? [] : (before?.undelivered?.texts ?? []).filter(x => !c.prompt.includes(x) && !first.includes(x) && !proposes.includes(x))
   const prompt = [...c.prompt, ...first, ...proposes, ...pending, ...notes]
+  const startProposal = (x: string) => x === FIRST_REPLY || x === WORKSPACE_FIRST
+  const fromUser = user || [...proposes, ...pending].some(startProposal) || (pending.length > 0 && !!before?.undelivered?.user)
   // A resumed Codex reads a word after `resume --last` as a session: its messages are typed.
   const asArg = promptAsArg(program, key) && !resume
   // Codex takes one [PROMPT] argument: its messages go as one.
@@ -1236,7 +1239,7 @@ export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAg
     ...rec, terminal: address, ran: a, version: wherdrVersion(),
     ...(agy ? { tokenHash: sha(c.env.WHERDR_PM_TOKEN).toString('hex'), turn: undefined } : {}),
     ...(key === MAIN || agy ? { agent: a } : {}),
-    ...(!asArg && prompt.length ? { undelivered: queuedFirst(prompt) } : {}),
+    ...(!asArg && prompt.length ? { undelivered: queuedFirst(prompt, fromUser) } : {}),
     // userAt as before this start: the user who wrote meanwhile keeps it up.
     ...(woken ? { wokenBy: { ...woken, terminal: address, ...(before?.userAt !== undefined ? { userAt: before.userAt } : {}) } } : {}),
   })
@@ -1245,7 +1248,6 @@ export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAg
   // keeps no more than it can show it came with (WHR-512): the start's own proposal,
   // the user's; card notes, a card's; anything else (a relay, a report), a relay's.
   const said = [...proposes, ...pending, ...notes]
-  const startProposal = (x: string) => x === FIRST_REPLY || x === WORKSPACE_FIRST
   const kind = [...proposes, ...pending].some(startProposal) ? 'user' : pending.every(x => cardNoteOf(x) !== null) ? 'card' : 'relay'
   if (said.length) {
     const came = (await deps.store.coordinator(key))?.userAt !== before?.userAt
@@ -1257,7 +1259,7 @@ export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAg
   // on a dialog), each outcome logged; saved first, so that a failure stays on its record.
   // The start queue (startTurn) moves on once its session is up.
   // A fresh Claude, Codex or omp has them on its command line: watched until its session is up.
-  void deliverFirst(deps, key, address, prompt, up, asArg).catch(() => up())
+  void deliverFirst(deps, key, address, prompt, up, asArg, fromUser).catch(() => up())
   // This conversation replaces the one before (another agent's, or ended).
   if (before?.terminal && before.terminal !== address) await deps.call('terminal.kill', { terminal: before.terminal }, 15000).catch(() => {})
   return { terminal: address, folder: c.folder }

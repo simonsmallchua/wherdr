@@ -12,11 +12,12 @@ import { HerdrError } from './herdr'
 import { programRuns, type CoreTerminal } from '../../shared/coreInventory'
 import { sendFirstMessage, type CoreAdminDeps } from './coreCreate'
 import { asksTrust } from './coreScreen'
+import { userWroteTo } from './pmFinish'
 import type { PmStore } from './pmStore'
 
 export type FirstDeps = CoreAdminDeps & { store: FirstStore, startGapMs?: number, dialogWatchMs?: number }
-export interface Undelivered { texts: string[], why: string, at: number, queued?: true }
-export type FirstStore = Pick<PmStore, 'coordinator' | 'saveCoordinator' | 'logProject'>
+export interface Undelivered { texts: string[], why: string, at: number, queued?: true, user?: true }
+export type FirstStore = Pick<PmStore, 'coordinator' | 'coordinators' | 'saveCoordinator' | 'updateCoordinator' | 'logProject'>
 
 const BY = 'wherdr'
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
@@ -37,7 +38,7 @@ async function left(deps: FirstDeps, key: string, address: string, texts: string
 }
 
 // What a record's start would still type: queued, not given up.
-export const queuedFirst = (texts: string[], at = Date.now()): Undelivered => ({ texts, why: 'not typed yet', at, queued: true })
+export const queuedFirst = (texts: string[], user = false, at = Date.now()): Undelivered => ({ texts, why: 'not typed yet', at, queued: true, ...(user ? { user } : {}) })
 
 const UNSURE = 'herdr-core did not confirm it was typed: check the conversation before sending it again'
 const WHY = { dialog: 'a dialog waits for an answer', installing: 'it is installing an update', skipped: 'not ready yet', unreachable: 'its machine does not answer' }
@@ -46,12 +47,13 @@ const statusOf = (t: { status?: string | { state?: string } | null }) => (typeof
 // up: called once with the first outcome (the session is up, or gone).
 // inArgv: the messages went on its command line (a fresh Claude, Codex or omp): only watched
 // until its session is up (idle or working), so that a start that never comes up says so.
+// user: the user's own message or start is among them (pmFinish.ts).
 // A terminal.get that fails (a timeout, the machine briefly unreachable) is retried.
 // A question on its screen (core says blocked, or Claude's live trust box for the repository
 // added with --add-dir, WHR-648) is the user's to answer: held past queueWatchMs while it
 // waits, its log says so once, up to dialogWatchMs (WHR-659), then given up as any start.
 // A screen that only looks like a dialog (a resumed conversation's text) holds nothing.
-export async function deliverFirst(deps: FirstDeps, key: string, address: string, texts: string[], up: () => void = () => {}, inArgv = false): Promise<'sent' | 'failed'> {
+export async function deliverFirst(deps: FirstDeps, key: string, address: string, texts: string[], up: () => void = () => {}, inArgv = false, user = false): Promise<'sent' | 'failed'> {
   const limit = deps.queueWatchMs ?? 600_000
   const start = Date.now(), cap = start + (deps.dialogWatchMs ?? 30 * 60_000)
   let end = start + limit
@@ -87,6 +89,7 @@ export async function deliverFirst(deps: FirstDeps, key: string, address: string
     await sleep((deps.pollMs ?? 500) * 2)
   }
   up()
+  if (user && (!why || why === UNSURE)) await userWroteTo(deps.store, address).catch(() => {})
   if (!why) {
     if (texts.length) await log(deps, key, `first message ${inArgv ? 'given at its start, its session is up' : 'sent'}${texts.length > 1 ? ` (${texts.length} messages)` : ''}`)
     await mark(deps, key, address)
@@ -94,7 +97,7 @@ export async function deliverFirst(deps: FirstDeps, key: string, address: string
   }
   if (!texts.length) return 'failed'
   await log(deps, key, `first message not delivered: ${why}`)
-  await mark(deps, key, address, { texts: inArgv ? texts : texts.slice(i), why, at: Date.now() })
+  await mark(deps, key, address, { texts: inArgv ? texts : texts.slice(i), why, at: Date.now(), ...(user ? { user } : {}) })
   return 'failed'
 }
 
@@ -120,23 +123,23 @@ export async function resendFirst(deps: FirstDeps, key: string, restart: () => P
   const t = !rec.terminal ? null : await deps.call<CoreTerminal>('terminal.get', { terminal: rec.terminal }, 3000).catch(() => null)
   if (!rec.terminal || !programRuns(t)) return restart().then(() => ({ restarted: true, queued: rec.undelivered!.texts.length }))
   const { undelivered, ...rest } = rec
-  await deps.store.saveCoordinator({ ...rest, undelivered: queuedFirst(undelivered.texts) })
-  void deliverFirst(deps, key, rec.terminal!, undelivered.texts)
+  await deps.store.saveCoordinator({ ...rest, undelivered: queuedFirst(undelivered.texts, undelivered.user) })
+  void deliverFirst(deps, key, rec.terminal!, undelivered.texts, undefined, false, undelivered.user)
   return { queued: undelivered.texts.length }
 }
 
 // After a wherdr restart: first messages still queued are typed into their running
 // conversation; its session gone, they are given up (logged, kept for Send again).
-export async function resumeFirst(deps: CoreAdminDeps & { store: FirstStore & Pick<PmStore, 'coordinators'> }) {
+export async function resumeFirst(deps: CoreAdminDeps & { store: FirstStore }) {
   for (const rec of await deps.store.coordinators()) {
     const q = rec.undelivered
     if (!q?.queued) continue
     // A lookup that fails (a timeout, its machine briefly unreachable) is no ended session:
     // deliverFirst retries it within its bound, and records the outcome.
     const t = !rec.terminal ? null : await deps.call<CoreTerminal>('terminal.get', { terminal: rec.terminal }, 3000).catch(() => undefined)
-    if (rec.terminal && (t === undefined || programRuns(t))) { void deliverFirst(deps, rec.project, rec.terminal, q.texts).catch(() => {}); continue }
+    if (rec.terminal && (t === undefined || programRuns(t))) { void deliverFirst(deps, rec.project, rec.terminal, q.texts, undefined, false, q.user).catch(() => {}); continue }
     const why = 'its session ended while wherdr restarted'
     await log(deps, rec.project, `first message given up: ${why}`)
-    await deps.store.saveCoordinator({ ...rec, undelivered: { texts: q.texts, why, at: Date.now() } })
+    await deps.store.saveCoordinator({ ...rec, undelivered: { ...q, queued: undefined, why, at: Date.now() } })
   }
 }

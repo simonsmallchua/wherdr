@@ -158,6 +158,29 @@ describe('delivered: coreSend with the app id', () => {
     expect(beforeSend).toHaveBeenCalledTimes(1)
   })
 
+  it('says a message was typed only once it reached the terminal, or may have: not refused, not held', async () => {
+    const request = { pane_id: 't1', text: 'hi', client_id: 'w-typed' }
+    const typed = vi.fn(async () => {})
+    const ok = deps()
+    await coreSend(ok.d, request, { typed })
+    await coreSend(ok.d, request, { typed }) // a retry
+    expect(typed).toHaveBeenCalledTimes(1)
+    await expect(coreSend(deps(() => new CoreError('blocked', 'blocked')).d, request, { typed })).rejects.toMatchObject({ code: 'blocked' })
+    expect(typed).toHaveBeenCalledTimes(1)
+    await expect(coreSend(deps(() => new CoreError('timeout', 'timed out')).d, request, { typed })).rejects.toMatchObject({ code: 'timeout' })
+    expect(typed).toHaveBeenCalledTimes(2)
+    const t = deps()
+    const pane = { ...t.d.pane('t1')!, agent: 'codex', status: 'idle', installing: true } as Pane
+    t.d.pane = () => pane
+    const held = createHeld((p, q) => coreSend(t.d, { ...request, pane_id: p.id }, { held: q, typed }), () => T0)
+    t.d.held = held
+    await coreSend(t.d, request, { holdWhileInstalling: true, typed })
+    expect(typed).toHaveBeenCalledTimes(2)
+    pane.installing = false
+    held.apply([pane])
+    await vi.waitFor(() => expect(typed).toHaveBeenCalledTimes(3))
+  })
+
   it('reads a legacy receipt and applies its original trimmed text comparison', async () => {
     const t = deps()
     const store = memoryStore()

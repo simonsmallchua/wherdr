@@ -47,11 +47,20 @@ it('a task agent\'s finish waits for its task; a coordinator\'s question is push
   const off = coreDelivery({ finish: { event: 'task-finished', task: 'CO-1' }, types: ['ask', 'review', 'stuck', 'finished'] })
   await off.notify('m/t1', 'finished')
   expect(off.holdFinish).not.toHaveBeenCalled()
-  for (const [types, title] of [[['ask'], 'laptop · Claude blocked'], [['finished'], 'laptop · Claude blocked'], [['stuck'], null]] as const) {
+  for (const [types, title] of [[['ask'], 'laptop · Claude blocked'], [['finished'], 'laptop · Claude done'], [['stuck'], null]] as const) {
     const d = coreDelivery({ finish: { event: 'ask', or: 'finished' }, types: [...types] })
     await d.notify('m/t1', 'finished')
     if (title) expect(d.pushSend).toHaveBeenCalledWith(expect.objectContaining({ title }))
     else expect(d.pushSend).not.toHaveBeenCalled()
+  }
+  // The switches and exceptions of when it is sent decide.
+  for (const types of [['task-finished'], []] as NotificationEvent[][]) {
+    const opts = { finish: { event: 'task-finished', task: 'CO-1' } as Finish, types: ['task-finished'] as NotificationEvent[] }
+    const held = coreDelivery(opts)
+    await held.notify('m/t1', 'finished')
+    opts.types = types
+    await held.holdFinish.mock.calls[0]![1]()
+    expect(held.pushSend).toHaveBeenCalledTimes(types.length)
   }
   const again = coreDelivery({ finish: null })
   await again.notify('m/t1', 'finished')

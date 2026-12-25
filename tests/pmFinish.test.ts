@@ -3,10 +3,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { askedLines } from '../shared/askedLines'
-import { decisionEvent, type Decision } from '../shared/pm/decisions'
+import { HOLD, decisionEvent, type Decision } from '../shared/pm/decisions'
 import { noteTurn } from '../server/utils/pmCoordinator'
 import { decisionsTick, resetDecisionsTold } from '../server/utils/pmDecisions'
-import { FINISH_HOLD_MS, dueFinishes, finishOf, holdFinish } from '../server/utils/pmFinish'
+import { FINISH_HOLD_MS, dueFinishes, finishOf, holdFinish, userWroteTo } from '../server/utils/pmFinish'
 import { createPmStore, type PmStore } from '../server/utils/pmStore'
 
 let dir = '', store: PmStore, clock = 1000
@@ -32,7 +32,10 @@ it('reads the questions of a message\'s cards, not of other blocks', () => {
 it('a coordinator finished answering the user once per message; woken by wherdr or another agent, it did not', async () => {
   await noteTurn(store, 'GH', 'wake')
   expect(await ends()).toEqual({ event: 'scheduled' })
+  // Noted, then refused: nothing was typed, so the wake after it answers nobody.
   await noteTurn(store, 'GH', 'user', 'How is it going?')
+  expect(await ends()).toEqual({ event: 'scheduled' })
+  await userWroteTo(store, 't1')
   // A wake typed before the answer was told does not hide it.
   await noteTurn(store, 'GH', 'wake')
   expect(await ends()).toEqual({ event: 'finished' })
@@ -53,7 +56,10 @@ it('a woken coordinator that ends with a question asks it, once while it stays o
   expect(await finishOf(createPmStore(dir), 't1', undefined, async () => card(PORT))).toBeNull()
   // A new question beside it is told; an answer closes both.
   expect(await ends(card(PORT, 'choices "Ship it"'))).toEqual({ event: 'ask', or: 'scheduled' })
+  // A refused message leaves the question open, a delivered one closes it.
   await noteTurn(store, 'GH', 'user', 'Port 80')
+  expect(await ends(card(PORT))).toBeNull()
+  await userWroteTo(store, 't1')
   expect(await ends(card(PORT))).toEqual({ event: 'ask', or: 'finished' })
 })
 
@@ -75,8 +81,8 @@ it('gives each waiting decision its type', () => {
 it('one push for one thing: a task that waits for the user speaks for its agent; a type switched off does not', async () => {
   resetDecisionsTold()
   const notify = vi.fn(async () => {}), send = vi.fn(async () => {}), now = Date.now()
-  let types = ['ask']
-  const tick = (at = now) => decisionsTick(store, notify, async (_, e) => types.includes(e), at)
+  let types = ['ask'], direct = true
+  const tick = (at = now) => decisionsTick(store, notify, async (_, e) => types.includes(e), at, async () => direct)
   const task = await store.addTask({ project: 'GH', title: 'Fix it', type: 'simple' })
   await tick()
   holdFinish(task.id, send, now)
@@ -93,6 +99,59 @@ it('one push for one thing: a task that waits for the user speaks for its agent;
   // Its own needs-human push tells it already.
   types = ['ask']
   await store.saveTask({ ...task, state: 'waiting', waitKind: 'permission', needsHuman: { kind: 'login', at: 1, pushed: 1, step: 0 } })
+  holdFinish(task.id, send, now)
   await tick()
-  expect(notify).toHaveBeenCalledTimes(1)
+  await tick(now + FINISH_HOLD_MS)
+  expect([notify.mock.calls.length, send.mock.calls.length]).toEqual([1, 1])
+  // That push switched off: the finish is told.
+  direct = false
+  types = []
+  holdFinish(task.id, send, now)
+  await tick(now + FINISH_HOLD_MS)
+  expect([notify.mock.calls.length, send.mock.calls.length]).toEqual([1, 2])
+})
+
+it('told, then answered before the finish was due: still one push', async () => {
+  resetDecisionsTold()
+  const notify = vi.fn(async () => {}), send = vi.fn(async () => {}), now = Date.now()
+  const tick = (at: number) => decisionsTick(store, notify, async () => true, at)
+  const task = await store.addTask({ project: 'GH', title: 'Fix it', type: 'simple' })
+  await tick(now)
+  holdFinish(task.id, send, now)
+  await store.saveTask({ ...task, state: 'waiting', waitKind: 'question', waiting: 'Which port?' })
+  await tick(now + 30_000)
+  await store.saveTask(task)
+  for (const at of [60_000, FINISH_HOLD_MS, 2 * FINISH_HOLD_MS]) await tick(now + at)
+  expect([notify.mock.calls.length, send.mock.calls.length]).toEqual([1, 0])
+})
+
+it('a question left to its coordinator holds the finish: one push, the question\'s, or the finish once it was answered', async () => {
+  const notify = vi.fn(async () => {}), send = vi.fn(async () => {}), now = Date.now()
+  let ask = true
+  const tick = (at: number) => decisionsTick(store, notify, async (_, e) => e !== 'ask' || ask, now + at)
+  await store.saveCoordinator({ project: 'GH', tokenHash: '', terminal: 't1', autopilot: { on: true } as never })
+  const task = await store.addTask({ project: 'GH', title: 'Fix it', type: 'simple' })
+  const counts = () => [notify.mock.calls.length, send.mock.calls.length]
+  const asks = async () => {
+    await store.saveTask({ ...task, state: 'waiting', waitKind: 'question', waiting: 'Which port?', waitAt: now })
+    holdFinish(task.id, send, now)
+  }
+  resetDecisionsTold()
+  await tick(0)
+  await asks()
+  await tick(FINISH_HOLD_MS)
+  expect(counts()).toEqual([0, 0])
+  await tick(HOLD.question + 1000)
+  await tick(HOLD.question + 31_000)
+  expect(counts()).toEqual([1, 0])
+  await asks()
+  await tick(FINISH_HOLD_MS)
+  await store.saveTask(task)
+  await tick(FINISH_HOLD_MS + 30_000)
+  expect(counts()).toEqual([1, 1])
+  // Questions switched off: nothing to wait for.
+  ask = false
+  await asks()
+  await tick(FINISH_HOLD_MS)
+  expect(counts()).toEqual([1, 2])
 })

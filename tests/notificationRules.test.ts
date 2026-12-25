@@ -194,6 +194,10 @@ describe('settings saved before the types', () => {
 
 describe('migration of #156 rules', () => {
   const old = (rules: object[], extra: object = {}) => parseNotificationSettings(JSON.stringify({ defaults: [], muteSubagents: true, rules, ...extra }))
+  it('a choice that never sent anything stays silent; none made is the old default', () => {
+    for (const defaults of [['message'], ['scheduled'], ['message', 'scheduled']]) expect(old([], { defaults }).default.events).toEqual([])
+    for (const defaults of [[], ['other'], undefined]) expect(old([], { defaults }).default.events).toEqual([...NOTIFICATION_EVENTS])
+  })
   const rule = (scope: string, mode: string, opts: object = {}) => ({ scope, mode, machine: '', id: scope === 'conversation' ? 'w1:p1' : scope === 'project' ? 'shop' : '', label: 'Main coordinator', events: ['needs-you', 'finished', 'message', 'scheduled'], until: null, ...opts })
   it('“Only main coordinators” (machine muted + main on) becomes default muted + one exception', () => {
     const s = old([rule('machine', 'muted'), rule('conversation', 'on', { events: ['needs-you', 'finished'] })])

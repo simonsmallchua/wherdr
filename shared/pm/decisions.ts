@@ -55,6 +55,12 @@ export const HOLD = { permission: 20_000, question: 3 * 60_000 } as const
 const heldBack = (t: Pick<Task, 'waitKind' | 'waitAt'>, woken: boolean, now: number) =>
   t.waitKind === 'permission' || (t.waitKind === 'question' && woken) ? now - (t.waitAt ?? 0) < HOLD[t.waitKind] : false
 
+// The tasks whose agent's wait is held back now: it is told later, or goes by itself.
+export const heldWaits = ({ cards, tasks, asks = [], now = Date.now() }: DecisionsInput): Card[] => cards.filter((c) => {
+  const t = tasks.find(x => x.id === c.id)
+  return t?.state === 'waiting' && !t.stopped && !!t.waitKind && heldBack(t, asks.includes(c.project), now)
+})
+
 // The choices offered on an advice, recommended first: the coordinator's
 // options when it has some, else any choice (the user may choose any).
 export function adviceChoices(a: Advice): { options: Choice[], recommend?: Choice } {

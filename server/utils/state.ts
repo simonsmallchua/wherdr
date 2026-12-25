@@ -28,7 +28,7 @@ import { machineOfPane } from './machines'
 import { createCodexStatus, dirWritable } from './codexStatus'
 import { runLocal, setCodexKnownWeek } from './quotas'
 import { pmStore } from './pmStore'
-import { finishOf, holdFinish, type Finish } from './pmFinish'
+import { finishOf, holdFinish, userWroteTo, type Finish } from './pmFinish'
 import { projectCoordinatorName } from '../../shared/pm/project'
 import { createHeld, heldFile } from './coreHeld'
 import { coreInputDeps, coreSend } from './coreInput'
@@ -186,7 +186,7 @@ export function takeBackFromClaude(p: Pane, io: { screen: () => Promise<string>,
 // With the app's id (delivered.ts): typed once, listed as delivered. Checked
 // as a repeat when held (prompt.post.ts), never again when typed: the user chose.
 export const heldMessages: ReturnType<typeof createHeld> = createHeld((p, q) => coreSend(
-  coreInputDeps(heldMessages), { pane_id: p.id, text: q.text, client_id: q.id, force: true }, { held: q },
+  coreInputDeps(heldMessages), { pane_id: p.id, text: q.text, client_id: q.id, force: true }, { held: q, typed: () => userWroteTo(pmStore(), p.coreAddress) },
 ), Date.now, heldFile(path.join(DATA_DIR, 'held.json')))
 
 // ---------------------------------------------------------------- poll
@@ -345,13 +345,16 @@ async function notifyCorePane(address: string, kind: CoreAlertKind) {
   const { event, or, task } = about
   const coordinator = await coordinatorAt(address)
   const allowed = (e: NotificationEvent) => notificationAllowed(e, state, p, { machine: p.machine ?? '', ...(coordinator ? { coordinator: coordinator.target } : {}) })
-  if (!await allowed(event) && !(or && await allowed(or))) return
+  // What it counts as says what it is told as: a question switched off is a plain finish.
+  const as = await allowed(event) ? event : or && await allowed(or) ? or : null
+  if (!as) return
   const ws = state.workspaces.find(w => w.id === p.workspace)
   const where = [ws && ws.label, notificationTitle(p.title)].filter(Boolean).join(' · ')
   const on = state.machines && state.machines.length > 1 && p.machine ? `${state.machines.find(m => m.key === p.machine)?.label ?? p.machine} · ` : ''
-  const { title, titleFr } = agentNotificationTitle(event === 'ask' ? 'blocked' : 'done', `${on}${coordinator?.name || agentLabel(p.agent)}`)
+  const { title, titleFr } = agentNotificationTitle(as === 'ask' ? 'blocked' : 'done', `${on}${coordinator?.name || agentLabel(p.agent)}`)
   const badge = state.panes.filter(x => x.status === 'blocked' || x.status === 'done').length
   const send = () => pushSend({ title, titleFr, body: where || p.id, tag: `pane-${p.id}`, url: `/#/a/${encodeURIComponent(p.id)}`, badge })
-  if (task) holdFinish(task, async () => isViewed(p.id) || send())
+  // Held: the switches and exceptions as they are when it goes.
+  if (task) holdFinish(task, async () => { if (!isViewed(p.id) && await allowed(as)) await send() })
   else await send()
 }
