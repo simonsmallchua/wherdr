@@ -668,6 +668,37 @@ describe('omp', () => {
     expect(await t.locate({ id: 'wS:nb', agent: 'omp', cwd: '/x' })).toEqual(found)
   })
 
+  it('the session a terminal\'s omp is in: read each time, only from a record written since the terminal started', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'hw-omp-now-'))
+    const dir = path.join(home, '.omp/agent/sessions/-x'), record = path.join(home, '.omp/agent/terminal-sessions/pts-3')
+    mkdirSync(dir, { recursive: true })
+    mkdirSync(path.dirname(record), { recursive: true })
+    const [a, b] = ['a', 'b'].map(n => path.join(dir, `${n}.jsonl`)) as [string, string]
+    writeFileSync(a, lines)
+    writeFileSync(b, lines)
+    const crumb = (session: string, ago = 0) => {
+      writeFileSync(record, `/x\n${session}\ncwdstat 1 2\n`)
+      const at = new Date(Date.now() - ago)
+      utimesSync(record, at, at)
+    }
+    const herdr = async () => ({ process_info: { foreground_processes: [{ pid: 7, name: 'omp', argv: ['omp', `--resume=${a}`] }] } })
+    const t = createTranscripts({ home, herdr, ttyOf: async () => 'pts/3' })
+    const omp = { id: 'wN:p1', agent: 'omp', cwd: '/x', bornAt: Date.now() - 15_000 }
+    // The tty's previous omp wrote it: it says nothing of this one.
+    crumb(b, 60_000)
+    expect(await t.ompSession(omp)).toBeNull()
+    crumb(a)
+    expect(await t.ompSession(omp)).toEqual({ file: a })
+    // /new or /resume right after: seen at once, where locate still keeps the one before.
+    await t.locate(omp)
+    crumb(b)
+    expect(await t.locate(omp)).toMatchObject({ file: a })
+    expect(await t.ompSession(omp)).toEqual({ file: b })
+    crumb(path.join(dir, 'absent.jsonl'))
+    expect(await t.ompSession(omp)).toEqual({ file: null })
+    expect(await t.ompSession({ ...omp, bornAt: undefined })).toBeNull()
+  })
+
   it('keeps reading an omp session as omp while the pane reports another agent', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'hw-omp-kind-'))
     const dir = path.join(home, '.omp/agent/sessions/-x')

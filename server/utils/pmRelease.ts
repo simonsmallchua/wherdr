@@ -13,7 +13,7 @@ import { isThrottleHold } from '../../shared/pm/throttle'
 import { HerdrError } from './herdr'
 import { talkOf } from './pmTalk'
 import { errorText } from '../../shared/pm/actions'
-import { handoverText } from '../../shared/pm/stop'
+import { handoverText, revivedText } from '../../shared/pm/stop'
 import { runOn, startTask, type PmLaunchDeps } from './pmLaunch'
 import { actionShell } from './pmActions'
 import { endAgents, load } from './pmStop'
@@ -114,7 +114,8 @@ type ReviveRequest = Omit<Extract<StartWait, { kind: 'revive' }>, 'kind' | 'stop
 // throttle: the engine keeps the request queued until it can start it. A parked
 // restart keeps its scheduler. stopped: why its handover says it was stopped.
 // resume: the worker's conversation is taken up again (Claude, omp, Codex when
-// found), with that first message ('': none).
+// found), with that first message ('': none). Not given: an omp worker's still is,
+// told to read its handover (revivedText), unless it stalled (pmStall.ts: a new agent).
 export function reviveWorker(deps: PmLaunchDeps, id: string, why: string, message?: string, onHold?: (hold: string) => void, stopped?: string, resume?: string) {
   return revive(deps, id, { why, message, stopped, resume }, onHold)
 }
@@ -134,8 +135,11 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
   if (ask?.parked && (parked?.at !== ask.parked.at || parked.on !== ask.parked.on || task.stopped || task.step?.done)) return task
   const worker = (await store.runs()).filter(r => r.task === id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
   if (!worker) return
+  // A stalled worker is ended without endedAt, a released one with it (endAgents).
+  const stalled = worker.endedBy === 'released' && !worker.endedAt
+  const first = ask && (ask.resume ?? (worker.program === 'omp' && !ask.parked && !stalled ? revivedText(ask.why, worker.instructions) : undefined))
   const request = ask && { kind: 'revive' as const, why: ask.why, stopped: ask.stopped ?? releasedWhy(worker.idleLimit),
-    ...(ask.message ? { message: ask.message } : {}), ...(ask.resume !== undefined ? { resume: ask.resume } : {}), ...(ask.parked ? { parked: true as const } : {}) }
+    ...(ask.message ? { message: ask.message } : {}), ...(first !== undefined ? { resume: first } : {}), ...(ask.parked ? { parked: true as const } : {}) }
   // Only the dependency scheduler knows when the wait is over.
   if (parked && !parked.room && !ask?.parked) {
     const hold = `Waits for ${parked.on}: ${parked.need}`

@@ -6,10 +6,9 @@ import { startTask, type PmLaunchDeps } from './pmLaunch'
 import { cleanTask } from './pmCleanup'
 import { initialState, onEvent } from '../../shared/pm/steps'
 import { archivedStep, continueText, doneTurnRepair, stepShapeRepair, handoverText, removeRefusal, resumeRefusal, stopRefusal, stoppedTask, type Resume, type Stopper } from '../../shared/pm/stop'
-import { taskPlan, workerPlan, type Run, type Task } from '../../shared/pm/run'
+import { taskPlan, type Run, type Task } from '../../shared/pm/run'
 import { killTerminal } from './pmProcs'
 import { keptSession, lostNote, noteSession } from './pmSession'
-import { namedAgents } from './settings'
 import { roomParked, roomPauseRefusal, roomResumeText } from '../../shared/pm/park'
 import { currentStep } from '../../shared/pm/steps'
 import { holdStart, throttleFor } from './pmPlace'
@@ -87,7 +86,7 @@ export async function removeTask(deps: Pick<PmLaunchDeps, 'store'>, id: unknown,
 
 export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, by: Stopper, logBy: string, placed = false): Promise<Task> {
   const { store } = deps
-  const { task, plan, workflow, project } = await load(deps, id)
+  const { task, plan, project } = await load(deps, id)
   const s = task.step!
   const refused = resumeRefusal(task, how, by, plan[s?.at ?? -1])
   if (refused) throw new HerdrError('refused', refused)
@@ -120,11 +119,10 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
   const worker = (await store.runs()).filter(r => r.task === task.id && r.role === 'worker').sort((a, b) => b.startedAt - a.startedAt)[0]
   const paused = room && !task.stopped ? { ...task, stopped: { by: 'the coordinator', why: `it paused the task to free room on ${room.room}: ${room.need}`, at: room.at } } : undefined
   const atWorker = plan[s.at]?.holder === 'worker' && !!worker
-  // A stopped omp worker goes on in its conversation, unless the task's agent or model changed meanwhile (agentChangeRefusal).
-  const next = atWorker && !paused && worker.program === 'omp' && workflow ? workerPlan(workflow, task, await namedAgents()) : undefined
-  const same = !!next && 'program' in next && next.program === worker!.program && next.agent === worker!.agent && next.model === worker!.model
-  const kept = worker && (paused || same) ? await keptSession(deps, worker) : {}
-  const handover = atWorker ? handoverText(paused ?? task, plan, worker.branch, same && kept.session ? undefined : worker) : undefined
+  // A stopped omp worker goes on in its conversation, unless the task's agent or model changed meanwhile (keptSession).
+  const omp = atWorker && worker.program === 'omp'
+  const kept = worker && (paused || omp) ? await keptSession(deps, worker) : {}
+  const handover = atWorker ? handoverText(paused ?? task, plan, worker.branch, omp && kept.session ? undefined : worker) : undefined
   const resume = kept.session ? { resume: { session: kept.session, text: paused ? roomResumeText(room!) : continueText(task, worker!.instructions), program: worker!.program } } : {}
   // Paused, not stopped: still working, its worker started again (the same conversation when it can).
   if (paused) await store.saveTask(going)

@@ -672,10 +672,12 @@ written it (with its first reply), and takes the same conversation up again
 (`omp --resume=<file>`, with the same model and named agent) wherever it does a
 Claude worker's: after a pause for room, a park, a release or
 [an incident](#the-engine-resumes-the-work). It also does when its agent ended
-in the middle of a step, and when you or the
-coordinator continue a stopped omp task, unless its agent or model was changed.
+in the middle of a step, when a released one gets a step or a message, and when
+you or the coordinator continue a stopped omp task. Only an agent restarted
+because it [stalled](#a-stalled-task) starts anew.
 The file is the one omp names for its own terminal, never a guess between two
-sessions of the folder. With none recorded, or the file gone, a new agent starts
+sessions of the folder. With none recorded, the file gone, or the task's agent or
+model changed since, a new agent starts
 with a handover note and the task's Log says why. omp has
 no quota reading, so its account is never *out* and the [pace](quotas.md#pace)
 never holds it: only the autopilot's task-count limits apply, and a reviewer

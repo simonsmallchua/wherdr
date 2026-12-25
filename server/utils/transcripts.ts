@@ -1884,30 +1884,45 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   // Where the tty cannot be read or has no such file, that guess (locateOmp)
   // is all there is.
   async function locateOmpPane(pane: TranscriptPane): Promise<Loc | null> {
-    if (!ttyOf) return locateOmp(pane)
+    const crumb = await ompCrumb(pane)
+    if (!crumb) return locateOmp(pane)
+    if (pane.bornAt && crumb.written < pane.bornAt - OMP_STALE_SLACK && !crumb.continues) return null
+    return crumb.file && await exists(crumb.file) ? { file: crumb.file, session: crumb.file } : null
+  }
+
+  // That file as it is now: when it was written, and the omp session it names (null: no such path).
+  // null: the tty cannot be read, or has no such file.
+  async function ompCrumb(pane: TranscriptPane): Promise<{ file: string | null, written: number, continues: boolean } | null> {
+    if (!ttyOf) return null
     const proc = await paneProcess(pane.id, 'omp')
-    if (!proc || !Number.isSafeInteger(proc.pid) || proc.pid <= 0) return locateOmp(pane)
+    if (!proc || !Number.isSafeInteger(proc.pid) || proc.pid <= 0) return null
     const name = ompTerminalName(await ttyOf(proc.pid))
-    if (!name) return locateOmp(pane)
+    if (!name) return null
     const crumbFile = path.join(home, '.omp/agent/terminal-sessions', name)
-    let crumb: string
+    let written: number, crumb: string
     try {
       // Dated before it is read: a file rewritten in between reads as too old
       // (the next look finds it), never as the previous omp's.
-      const written = (await fs.stat(crumbFile)).mtimeMs
-      const continues = Array.isArray(proc.argv) && proc.argv.some((a: unknown) => OMP_CONTINUES.test(String(a)))
-      if (pane.bornAt && written < pane.bornAt - OMP_STALE_SLACK && !continues) return null
+      written = (await fs.stat(crumbFile)).mtimeMs
       crumb = await fs.readFile(crumbFile)
     } catch (e) {
-      if (isMissing(e)) return locateOmp(pane)
+      if (isMissing(e)) return null
       throw e
     }
-    const line = crumb.split('\n')[1]?.trim()
-    if (!line || !path.isAbsolute(line)) return null
-    const f = path.normalize(line)
-    const root = path.join(home, '.omp/agent/sessions') + path.sep
-    if (!f.startsWith(root) || !f.endsWith('.jsonl') || transcriptKind(f) !== 'omp' || !await exists(f)) return null
-    return { file: f, session: f }
+    const line = crumb.split('\n')[1]?.trim(), f = line && path.isAbsolute(line) ? path.normalize(line) : ''
+    const file = f.startsWith(path.join(home, '.omp/agent/sessions') + path.sep) && f.endsWith('.jsonl') && transcriptKind(f) === 'omp' ? f : null
+    const continues = Array.isArray(proc.argv) && proc.argv.some((a: unknown) => OMP_CONTINUES.test(String(a)))
+    return { file, written, continues }
+  }
+
+  // The session this terminal's own omp says it is in, read now (never cached); file null: one that
+  // is not on disk. null: not known, also when the tty's file was written before this terminal
+  // (omp leaves it as it is when it takes up the session the file already names).
+  async function ompSession(pane: TranscriptPane): Promise<{ file: string | null } | null> {
+    const crumb = await ompCrumb(pane)
+    // To the second: a remote machine gives no finer file date.
+    if (!crumb || !pane.bornAt || crumb.written < Math.floor(pane.bornAt / 1000) * 1000) return null
+    return { file: crumb.file && await exists(crumb.file) ? crumb.file : null }
   }
 
   // Codex panes of the machine (kept up to date by the state): for the claims.
@@ -2868,7 +2883,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   const sessionModel = (pane: TranscriptPane) => model(pane, true)
 
 
-  return { chat, preview, latestReply, image, forget, locate, model, sessionModel, jobs, openJobs, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions, current, live }
+  return { chat, preview, latestReply, image, forget, locate, ompSession, model, sessionModel, jobs, openJobs, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions, current, live }
 }
 
 export type Transcripts = ReturnType<typeof createTranscripts>

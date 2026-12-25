@@ -30,7 +30,7 @@ export interface CoreAdminDeps {
   remember: (dir: string, m: MachineInfo) => Promise<unknown>
   chat?: (pane: Pane, since?: number) => Promise<ChatItem[] | null> // the end of an agent's conversation, on any machine (pmRead.ts), read back to `since` when given; null: not known
   openJobs?: (pane: Pane, since: number) => Promise<number | null> // its background jobs started since then and still open; null: not known (pmCoordinatorRest.ts)
-  conversation?: (pane: Pane) => Promise<{ file: string, guessed?: boolean } | null> // its conversation's file, on any machine; guessed: only its folder's newest (pmSession.ts)
+  ompSession?: (pane: Pane) => Promise<{ file: string | null } | null> // the session its omp is in now, on any machine (file null: not on disk); null: not known (pmSession.ts)
   launchWatchMs?: number // how long a new agent is watched for an immediate failure (default 2 s)
   queueWatchMs?: number // how long a first message waits for a dialog to be answered (default 10 min)
   onQueued?: (watch: Promise<unknown>) => void // test hook: the background wait of a queued first message
@@ -129,7 +129,8 @@ interface CoreFacts { state?: string, exit_code?: number | null, signal?: string
 
 // An agent that ends with a failure within a couple of seconds did not start: say so with
 // the exit code and the last lines it printed, rather than leaving a dead entry to find.
-export async function launchFailure(deps: CoreAdminDeps, address: string, ms: number, agy = false): Promise<{ code: string, lines: string } | null> {
+// killed: a signal ended it (or its shell says so, 128 + the signal), it did not exit by itself.
+export async function launchFailure(deps: CoreAdminDeps, address: string, ms: number, agy = false): Promise<{ code: string, lines: string, killed: boolean } | null> {
   const end = Date.now() + ms
   do {
     const t = await deps.call<CoreFacts>('terminal.get', { terminal: address }, 3000).catch(() => null)
@@ -141,7 +142,7 @@ export async function launchFailure(deps: CoreAdminDeps, address: string, ms: nu
       const help = agy ? rows.findIndex(l => /^\s*(?:Available models:|Usage:)/i.test(l)) : -1
       const last = help > 0 ? help : rows.length
       const lines = rows.slice(Math.max(0, last - 8), last).join('\n')
-      return { code: t.exit_code == null ? String(t.signal || t.reason || '?') : String(t.exit_code), lines }
+      return { code: t.exit_code == null ? String(t.signal || t.reason || '?') : String(t.exit_code), lines, killed: t.exit_code == null || (t.exit_code > 128 && t.exit_code < 160) }
     }
     if (Date.now() < end) await new Promise(r => setTimeout(r, 250))
   } while (Date.now() < end)

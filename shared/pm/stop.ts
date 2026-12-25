@@ -95,6 +95,11 @@ export function handoverText(task: Task, plan: PlannedStep[], branch: string, ea
 export const continueText = (task: Pick<Task, 'stopped'>, instructions: string) =>
   `This task was stopped by ${task.stopped!.by}: ${task.stopped!.why}\nIt goes on now. Read ${instructions} again (what your step asks now, and any change since), check git status, then go on where you left it.`
 
+// The first message of an ended worker's conversation, taken up again for a step or a message:
+// the handover note is in its instructions file, with its step now.
+export const revivedText = (why: string, instructions: string) =>
+  `Your agent had ended, and the engine started it again: ${why}. Read the Handover section at the end of ${instructions} (where the work stands, and what your step asks now when it is yours) and check git status.`
+
 // Not started: no step, no agent ever ran, and no worktree yet (its machine is
 // recorded once its worktree is made), so no branch either. Only such a task can
 // be removed; a started one is stopped, then archived. A start that failed before

@@ -511,7 +511,7 @@ export async function mechanicTick(deps: PmLaunchDeps, now = Date.now(), doing: 
   const stage = <T>(what: string, fn: () => Promise<T>) => { doing(what); return fn().catch(() => null) }
   await stage('clearFeatures', () => clearFeatures(deps))
   await stage('syncWaits', () => syncWaits(deps))
-  await stage('noteSessions', () => noteSessions(deps, now))
+  await stage('noteSessions', () => noteSessions(deps))
   await stage('advanceTick', () => advanceTick(deps, now))
   // Before the chain: a resumed task's followers then see it working.
   const resumes = await stage('resumeInterrupted', () => resumeInterrupted(deps, now))
