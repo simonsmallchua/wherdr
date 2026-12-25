@@ -91,7 +91,7 @@ describe('the sender\'s name', () => {
     const store = createPmStore(dir)
     await store.setEnabled(true)
     await fs.writeFile(store.files.projects, JSON.stringify({ v: 1, projects: [{ key: 'SHOP', name: 'Shop', machine: '', path: '/src/shop', template: 'x', addedAt: 1 }] }))
-    const run = { task: 'SHOP-12', program: 'omp', model: 'm', machine: '', worktree: '/w', branch: 'b', instructions: '/i', attempt: 1, startedAt: 1 } as const
+    const run = { task: 'SHOP-12', program: 'omp', model: 'm', machine: '', worktree: '/w', branch: 'b', instructions: '/i', attempt: 1, startedAt: Date.parse(ts) - 60_000 } as const
     await store.saveRun({ ...run, id: 'r1', role: 'worker', terminal: 't7', state: 'ended' })
     await store.saveRun({ ...run, id: 'r2', role: 'reviewer', terminal: 'host-b/t7', state: 'running' })
     await store.saveCoordinator({ project: 'SHOP', tokenHash: 'h', terminal: 't1' })
@@ -100,6 +100,12 @@ describe('the sender\'s name', () => {
     const names = async (reader: string, ...f: string[]) => (await nameSenders(f.map(from), { coreAddress: reader }, store, 'host-a')).map(i => i.sender)
     const worker = { name: 'SHOP-12', role: 'worker' }, reviewer = { name: 'SHOP-12', role: 'reviewer' }, coordinator = { name: 'Shop', role: 'coordinator' }
     expect(await names('t9', 't7', 'host-b/t7', 't2', 't1', 't8', 'host-c/t8', 't8 lint')).toEqual([worker, reviewer, coordinator, coordinator, { name: 't8' }, { name: 'host-c/t8' }, { name: 't8 lint' }])
+    // An address given out again: a run long over does not name who has it now.
+    const long = Date.parse(ts) - 17 * 86_400_000
+    await store.saveRun({ ...run, id: 'r3', role: 'worker', terminal: 't2', state: 'ended', startedAt: long })
+    await store.saveRun({ ...run, id: 'r4', role: 'worker', terminal: 't8', state: 'ended', startedAt: Date.parse(ts) - 3 * 86_400_000, endedAt: Date.parse(ts) - 2 * 86_400_000 })
+    await store.saveRun({ ...run, id: 'r5', role: 'worker', terminal: 't10', state: 'running', startedAt: long })
+    expect(await names('t9', 't2', 't8', 't10')).toEqual([coordinator, { name: 't8' }, worker])
     // Read on host-b: a bare address is a terminal there, host-a is the wherdr host.
     expect(await names('host-b/t9', 't7', 'host-a/t7', 't8')).toEqual([reviewer, worker, { name: 'host-b/t8' }])
   })
