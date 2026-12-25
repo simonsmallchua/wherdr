@@ -22,6 +22,11 @@ under the counters when the list is collapsed).
 name, so nothing private shows on a lock screen. A tap opens the app. It applies to every
 device (`privateNotifications` in `settings.json`), the test notification included.
 
+On Android, the status bar shows wherdr's mark in one colour (`/icons/badge-96.png`), and the
+notification itself keeps the app icon. Android draws only that image's transparency, so a
+replacement in `BRANDING_DIR` (`icons/badge-96.png`) must be white on transparent. A device that
+already gets notifications takes a new image with the app's next update, without enabling them again.
+
 Every push goes through the same rules: the grouped *decisions wait for you* push leaves out
 the projects whose coordinator is muted, and *the coordinator is not answering* follows that
 coordinator's exception, like an agent's push.

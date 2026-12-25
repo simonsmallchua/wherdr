@@ -121,7 +121,9 @@ sw.addEventListener('push', (e) => {
       tag: d.tag || 'herdr', // one notification per pane, replaced on each change
       renotify: true,
       icon: '/icons/icon-192.png?v=5',
-      badge: '/icons/icon-192.png?v=5',
+      // Android's status bar draws this image's alpha channel only: the mark on
+      // transparent (an icon with a background shows as a plain square).
+      badge: '/icons/badge-96.png',
       data: { url: d.url || '/' },
     })
     try {
