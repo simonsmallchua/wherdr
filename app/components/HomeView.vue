@@ -296,6 +296,7 @@ function onBarWheel(e: WheelEvent) {
   e.preventDefault()
   bar.scrollLeft += e.deltaY
 }
+const { tip, setTip, focusTab } = useTabTip()
 const soloMachine = computed<MachineInfo>(() => machines.value[0] || {
   key: '', label: hostLabel.value || 'herdr', local: true, status: st.value.ok ? 'online' : 'offline',
   error: null, session: st.value.session || 'default',
@@ -553,10 +554,10 @@ function resetListWidth() {
         :items="sheetMenus || b.id === BAR_ALL ? [] : toDropdown(barMenuItems(b.id))" :ui="{ content: 'hw-dropdown' }"
       >
         <!-- Mouse and keyboard only: no tooltip on a touch, nor on the focus a menu gives back after one. -->
-        <UTooltip :text="b.title" :delay-duration="150" ignore-non-keyboard-focus>
+        <UTooltip :text="b.title" :open="tip === b.id" :delay-duration="150" ignore-non-keyboard-focus @update:open="setTip(b.id, $event)">
           <button
             type="button" class="machine-bar-item" :class="[b.status, { on: b.id === machineBarPick }]" :data-bar-id="b.id"
-            :aria-pressed="b.id === machineBarPick" :aria-label="b.code && `${b.label} ${b.n}`"
+            :aria-pressed="b.id === machineBarPick" :aria-label="b.code && `${b.label} ${b.n}`" @focus="b.title && focusTab($event, b.id)"
             @pointerdown="onBarDown($event, b.id, b.label)" @pointermove="barLp.move" @pointerup="barLp.cancel" @pointercancel="barLp.cancel"
             @contextmenu="sheetMenus && $event.preventDefault()" @click="pickBar(b.id, $event)"
           >

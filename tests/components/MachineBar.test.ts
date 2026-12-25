@@ -197,6 +197,60 @@ describe('the machine bar on the home list', () => {
     finally { vi.useRealTimers() }
   })
 
+  describe('the tooltip of a tab', () => {
+    const tip = () => document.querySelector('[data-slot="content"] [data-slot="text"]')?.textContent
+    const mountTabs = async () => {
+      herdrState.value = { ok: true, workspaces, panes, machines: [machine('', 'acme-syd-alice'), machine('devbox', 'acme-syd-anna')] } as never
+      const w = track(await mountSuspended(defineComponent({ render: () => h(UApp, null, () => h(HomeView)) }), { attachTo: document.body }))
+      return { row: w.get<HTMLElement>('.machine-bar').element, tab: w.get<HTMLElement>('[data-bar-id="devbox"]') }
+    }
+    // The tooltip is open while its tab is described by it (its text leaves later).
+    const open = (el: Element) => el.hasAttribute('aria-describedby')
+
+    it('stays when reaching the tab with the keyboard scrolls it into view', async () => {
+      const { row, tab: { element: tab } } = await mountTabs()
+      row.getBoundingClientRect = () => new DOMRect(0, 0, 300, 40)
+      // Out of view: the focus opens the tooltip, then the browser scrolls the row to the tab.
+      tab.getBoundingClientRect = () => new DOMRect(400, 0, 80, 40)
+      tab.focus()
+      await vi.waitFor(() => expect(tip()).toBe('acme-syd-anna · online'))
+      tab.getBoundingClientRect = () => new DOMRect(220, 0, 80, 40)
+      row.dispatchEvent(new Event('scroll'))
+      await nextTick()
+      expect(open(tab)).toBe(true)
+      // Scrolled away by hand: the name goes with its tab.
+      tab.getBoundingClientRect = () => new DOMRect(-90, 0, 80, 40)
+      row.dispatchEvent(new Event('scroll'))
+      await nextTick()
+      expect(open(tab)).toBe(false)
+    })
+
+    it('opens on a keyboard focus after a touch drag the browser took over', async () => {
+      const { tab } = await mountTabs()
+      await tab.trigger('pointerdown', { pointerType: 'touch' })
+      await tab.trigger('pointercancel', { pointerType: 'touch' })
+      tab.element.focus()
+      await vi.waitFor(() => expect(tip()).toBe('acme-syd-anna · online'))
+    })
+
+    it('does not open under a pen held on the tab, only under one that hovers', async () => {
+      const { tab } = await mountTabs()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await tab.trigger('pointerdown', { pointerType: 'pen' })
+        await tab.trigger('pointermove', { pointerType: 'pen' })
+        await vi.advanceTimersByTimeAsync(200)
+        expect(open(tab.element)).toBe(false)
+        await tab.trigger('pointerup', { pointerType: 'pen' })
+        await tab.trigger('pointerleave', { pointerType: 'pen' })
+        await tab.trigger('pointermove', { pointerType: 'pen' })
+        await vi.advanceTimersByTimeAsync(200)
+        expect(open(tab.element)).toBe(true)
+      }
+      finally { vi.useRealTimers() }
+    })
+  })
+
   it('shows a machine\'s initials, its full name in the accessible name', async () => {
     machineGroups.value = [{ id: '*group:studio', name: 'My-Studio', machines: ['laptop'] }]
     const named = (status: MachineInfo['status']) => ({ ok: true, workspaces, panes, machines: [machine('', 'acme-syd-alice'), machine('laptop', 'Laptop'), machine('devbox', 'acme-syd-anna', status)] }) as never
