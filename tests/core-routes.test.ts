@@ -28,6 +28,11 @@ describe('coreRouteAllowed', () => {
     '/api/auth', '/api/auth/login', '/api/core/session', '/api/dictation', '/api/dictation/other', '/api/files/write',
     '/api/push', '/api/push/other', '/api/client-plugins/x', '/api/client-plugins/x/y/z', '/api/client-plugins//main.js',
   ])('refuses %s', (p) => { expect(coreRouteAllowed(p)).toBe(false) })
+  it('reads a project\'s environment recipes, never writes them', () => {
+    expect(coreRouteAllowed('/api/pm/env-recipes?key=WEB')).toBe(true)
+    expect(coreRouteAllowed('/api/pm/env-recipes', 'POST')).toBe(false)
+  })
+
   it('allows the phone address and reads the version, but never the self-update', () => {
     expect(coreRouteAllowed('/api/phone')).toBe(true)
     expect(coreRouteAllowed('/api/phone', 'POST')).toBe(true)

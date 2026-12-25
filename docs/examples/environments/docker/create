@@ -1,0 +1,11 @@
+#!/bin/sh
+# Makes the container and prints how to reach it. Everything else goes to stderr.
+set -eu
+case ${DOCKER_HOST:-} in *[!A-Za-z0-9:/@._-]*) echo "DOCKER_HOST has an unexpected character" >&2; exit 1;; esac
+image=$(docker build -q "$(dirname "$0")")
+docker run -d --init --name "$WHERDR_ENV_NAME" \
+  --label "wherdr.install=$WHERDR_INSTALL_ID" --label "wherdr.env=$WHERDR_ENV_ID" \
+  --memory "${WHERDR_ENV_MEMORY_MB}m" --memory-swap "${WHERDR_ENV_MEMORY_MB}m" --cpus "$WHERDR_ENV_CPUS" \
+  "$image" >&2
+# No disk limit: most Docker storage cannot set one.
+printf '{"via":"docker %sexec -i %s sh -c","limits":["memory","cpus"]}\n' "${DOCKER_HOST:+-H $DOCKER_HOST }" "$WHERDR_ENV_NAME"

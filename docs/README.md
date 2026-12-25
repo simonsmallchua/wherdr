@@ -28,6 +28,7 @@ Questions and feedback: [Discord](https://discord.gg/ky36WYmtVE); bugs: [GitHub 
 - [Migrate from v2](migrate-from-v2.md) — Install v3 next to a running v2, import machines and settings, set up v2 projects with Alfred, auto-deploy from a build machine, fall back, uninstall.
 - [Project management](project-management.md) — Getting started, project settings (workflow, guards, automations), autopilot, the board, the task sheet and reporting a problem on a task.
 - [Workspaces](workspaces.md) — A project that runs several linked repositories: member projects, shared settings and overrides, features.
+- [Environment recipes](environments.md) — How a repository describes a disposable environment for a task: format and check. Nothing runs yet.
 - [Home and agent list](home.md) — Machine tabs, spaces and tabs, states, new agents and search.
 - [Alfred's command](alfred.md) — `wherdr alfred`: what Alfred reads and changes, shown before it is done.
 - [Conversation and replies](conversation.md) — Read transcripts, answer questions, attach files and quote replies.
