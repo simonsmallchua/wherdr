@@ -44,6 +44,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Machine tabs show initials.** On Home, a machine's tab shows the first letters of its name (`build-box-east`: **BBE**) instead of a cut-off name, with the full name on hover and to screen readers; two machines with the same initials get more letters or a number ([Machines as tabs](docs/home.md#machines-as-tabs)).
 - **omp notices take one line.** PR monitor reports (now labelled *PR monitor*), agent messages and other omp notices show their icon, label and first line, with the PR's link, title and state, or an agent message's sender and text. Select the line to read the rest, or choose **Expanded** under *Settings › Conversation › Notices* to see them whole as before. Advisor findings stay whole.
 
 ## [3.2.4] — 2026-12-15

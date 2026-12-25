@@ -21,7 +21,7 @@ import { onceEvery } from '~/utils/onceEvery'
 import { listMode } from '~/utils/layoutMode'
 import { byProject, stateMachines } from '~/utils/homeGrouping'
 import { orderKeys } from '#shared/pm/coordinatorOrder'
-import { BAR_ALL, barMachineSelection } from '~/utils/machineBar'
+import { BAR_ALL, barMachineSelection, machineCodes } from '~/utils/machineBar'
 import { type CountGroup, countsTotal, machineOnTab, tabCounts } from '~/utils/projectTabs'
 import { individualAgentRows, individualAgentTitle, isIndividualAgentRow } from '~/utils/homeAgentRows'
 import { boardEntry } from '~/utils/boardEntry'
@@ -207,17 +207,20 @@ const countedCoordinators = computed(() => [
       : []
   }),
 ])
+// A machine's tab shows its initials; every known machine counts, shown or not,
+// so that a code stays the same when a tab is hidden or a machine goes offline.
+const barCodes = computed(() => machineCodes(machineBaseKeys.value.map(id => ({ id, name: barItemLabel(id) }))))
 const barEntries = computed(() => machineBarShown.value.map((id) => {
   const n = countsTotal(tabCounts(countedRows.value, machineBarCoordinators.value ? countedCoordinators.value : [], barMachineSelection(id, machineGroups.value)))
-  if (id === BAR_ALL) return { id, label: t('All'), status: null, title: undefined, n }
+  if (id === BAR_ALL) return { id, label: t('All'), code: undefined, status: null, title: undefined, n }
   const group = machineGroups.value.find(g => g.id === id)
-  if (group) return { id, label: group.name, status: null, title: group.name, n }
+  if (group) return { id, label: group.name, code: undefined, status: null, title: group.name, n }
   // A single machine Herdr's state does not list: the one shown in the session row.
   const listed = machines.value.filter(m => baseKeyOf(m) === id)
   const mine = listed.length ? listed : id === soloMachine.value.key ? [soloMachine.value] : []
   const status: MachineInfo['status'] = mine.some(m => m.status === 'online') ? 'online' : mine.some(m => m.status === 'connecting') ? 'connecting' : 'offline'
   const label = (listed.length ? machineName(listed[0]!.key) : mine[0]?.label) || id || t('This machine')
-  return { id, label, status, title: `${label} · ${t(STATE_LABEL[status])}`, n }
+  return { id, label, code: barCodes.value.get(id), status, title: `${label} · ${t(STATE_LABEL[status])}`, n }
 }))
 // The machine a bar item stands for (a named session counts as its machine):
 // the base machine itself when Herdr lists it, else its first session.
@@ -548,13 +551,13 @@ function resetListWidth() {
       >
         <button
           type="button" class="machine-bar-item" :class="[b.status, { on: b.id === machineBarPick }]" :data-bar-id="b.id"
-          :aria-pressed="b.id === machineBarPick" :title="b.title"
+          :aria-pressed="b.id === machineBarPick" :title="b.title" :aria-label="b.code && `${b.label} ${b.n}`"
           @pointerdown="onBarDown($event, b.id, b.label)" @pointermove="barLp.move" @pointerup="barLp.cancel" @pointercancel="barLp.cancel"
           @contextmenu="sheetMenus && $event.preventDefault()" @click="pickBar(b.id, $event)"
         >
           <UIcon v-if="machineGroups.some(g => g.id === b.id)" name="i-lucide-group" class="machine-bar-group" aria-hidden="true" />
           <i v-if="b.status" class="machine-bar-state" aria-hidden="true" />
-          <span class="machine-bar-label">{{ b.label }}</span>
+          <span class="machine-bar-label">{{ b.code ?? b.label }}</span>
           <b class="machine-bar-count">{{ b.n }}</b>
         </button>
       </UContextMenu>

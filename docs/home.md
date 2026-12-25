@@ -241,7 +241,11 @@ The **machine tabs** at the top of the list are **All**, then one tab per machin
 machine wherdr runs on, shown by its host name with a **HOST** badge, and each core machine,
 online or offline) with its count: its rows by default; **Settings › Machine tabs › Show coordinators in machine count**
 also adds the live Alfred and project coordinators running on that machine (never stopped ones; their rows
-stay where they are). A tap shows that machine alone, with its projects' coordinators
+stay where they are). A machine's tab shows the initials of its name, split on `-`, `_`, `.` and
+spaces (`build-box-east`: **BBE**), and its full name on hover and to screen readers; a name of one
+part (`laptop`) stays as it is. Machines with the same initials get more letters, else a number.
+Groups and **All** keep their names, and so do machines everywhere else.
+A tap shows that machine alone, with its projects' coordinators
 and tasks to review,
 with its Claude and Codex quotas at the top; an offline or reconnecting machine says so there.
 The tabs hide when they would show a single machine. A machine's actions (New agent here, Keep awake,

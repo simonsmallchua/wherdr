@@ -90,6 +90,57 @@ export function barMachineSelection(pick: string | null, groups: readonly Machin
   return groups.find(g => g.id === pick)?.machines ?? [pick]
 }
 
+// The short text of each machine's tab, by machine id: the initials of its name
+// (build-box-east: BBE). A name of one part keeps itself (no entry). Machines with
+// the same initials get more letters of one part, else a number. The result
+// depends on the names and ids only, never on their order or state.
+const CODE_LETTERS = 4
+export function machineCodes(machines: readonly { id: string, name: string }[]): Map<string, string> {
+  const codes = new Map<string, string>()
+  const taken = new Set<string>()
+  const byCode = new Map<string, { id: string, name: string, parts: string[] }[]>()
+  for (const m of machines) {
+    const parts = m.name.split(/[-_.\s]+/).map(p => p.replace(/[^\p{L}\p{N}]/gu, '').toUpperCase()).filter(Boolean)
+    if (parts.length < 2) {
+      taken.add(m.name.toUpperCase())
+      continue
+    }
+    const code = initials(parts)
+    byCode.set(code, [...(byCode.get(code) ?? []), { ...m, parts }])
+  }
+  const free = (code: string) => !taken.has(code) && !byCode.has(code)
+  for (const [code, same] of [...byCode].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    let picked = [code]
+    if (same.length > 1 || taken.has(code)) {
+      same.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1))
+      picked = longerCodes(same.map(m => m.parts), free) ?? numberedCodes(code, same.length, free)
+    }
+    same.forEach((m, i) => {
+      codes.set(m.id, picked[i]!)
+      taken.add(picked[i]!)
+    })
+  }
+  return codes
+}
+// The first letter of each part, `letters` of them for the part at `long`.
+const initials = (parts: readonly string[], long = -1, letters = 1) =>
+  parts.map((p, i) => [...p].slice(0, i === long ? letters : 1).join('')).join('')
+// As few letters as tell them all apart, taken from the last part that does.
+function longerCodes(names: readonly string[][], free: (code: string) => boolean): string[] | null {
+  for (let letters = 2; letters <= CODE_LETTERS; letters++) {
+    for (let long = names[0]!.length - 1; long >= 0; long--) {
+      const codes = names.map(parts => initials(parts, long, letters))
+      if (new Set(codes).size === codes.length && codes.every(free)) return codes
+    }
+  }
+  return null
+}
+function numberedCodes(code: string, count: number, free: (code: string) => boolean): string[] {
+  const codes: string[] = []
+  for (let n = 1; codes.length < count; n++) if (free(`${code}${n}`)) codes.push(`${code}${n}`)
+  return codes
+}
+
 // The machine "New" preselects: the tab's first online machine, else the host
 // (''). `only` is the tab's machines in order, null for the all-machines view.
 export const tabMachine = (only: readonly string[] | null, online: (key: string) => boolean) => only?.find(online) ?? ''

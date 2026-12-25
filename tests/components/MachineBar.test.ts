@@ -178,6 +178,26 @@ describe('the machine bar on the home list', () => {
     expect(w.findAll('.state-away-item').map(a => a.attributes('data-machine'))).toEqual(['devbox'])
   })
 
+  it('shows a machine\'s initials, its full name in the tooltip and the accessible name', async () => {
+    machineGroups.value = [{ id: '*group:studio', name: 'My-Studio', machines: ['laptop'] }]
+    const named = (status: MachineInfo['status']) => ({ ok: true, workspaces, panes, machines: [machine('', 'acme-syd-alice'), machine('laptop', 'Laptop'), machine('devbox', 'acme-syd-anna', status)] }) as never
+    herdrState.value = named('offline')
+    const w = await mountHome()
+    const labels = () => w.findAll('.machine-bar-label').map(i => i.text())
+    expect(labels()).toEqual(['All', 'My-Studio', 'ASAL', 'Laptop', 'ASAN'])
+    const tab = w.get('[data-bar-id="devbox"]')
+    expect(tab.attributes('title')).toBe('acme-syd-anna · offline')
+    expect(tab.attributes('aria-label')).toBe('acme-syd-anna 0')
+    expect(w.get('[data-bar-id="laptop"]').attributes('aria-label')).toBeUndefined()
+    // The cards keep the full name.
+    expect(w.findAll('.state-group .card-origin').map(b => b.text())).toContain('acme-syd-alice')
+    // The same codes once that machine is online, or a tab is hidden.
+    herdrState.value = named('online')
+    machineBarHidden.value = ['']
+    await nextTick()
+    expect(labels()).toEqual(['All', 'My-Studio', 'Laptop', 'ASAN'])
+  })
+
   it('a tap shows that machine only, and the choice is kept on the device', async () => {
     const w = await mountHome()
     const shown = () => w.findAll('.state-group .card').map(c => c.attributes('data-pane'))
