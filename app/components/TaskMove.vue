@@ -49,6 +49,7 @@ onMounted(() => root.value?.scrollIntoView?.({ block: 'nearest' }))
       </UButton>
     </div>
     <p>{{ tl('The agent stops, its uncommitted work is committed and pushed, and the task goes on there.') }}</p>
+    <p v-if="card.stopped" data-testid="task-move-restarts">{{ tl('This task is stopped: moving it starts it again on the new machine.') }}</p>
     <p v-if="!fresh" data-testid="task-move-talk">{{ tl('Its conversation goes with it: checked first, and you are asked if it cannot.') }}</p>
     <p v-else class="task-move-warning" data-testid="task-move-warning"><strong>{{ tl('The conversation does not go across: the new agent reads a handover note instead.') }}</strong></p>
     <p>{{ tl('Files git ignores (.env…) stay behind. If a step fails, the task goes on here, in its conversation.') }}</p>

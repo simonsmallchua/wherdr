@@ -456,6 +456,15 @@ it('Move to…: the machine picked is never swapped for another; a conversation 
   w.unmount()
 })
 
+it('Move to…: only a stopped task says that the move starts it again', async () => {
+  const move = { from: 'host-a', to: [{ key: 'b', label: 'machine-b', online: true }] }
+  const w = await mountSuspended(TaskMove, { props: { card: { ...card, move } } })
+  expect(w.text()).not.toContain('starts it again')
+  await w.setProps({ card: { ...card, move, stopped: { by: 'user', why: 'later', at: 1 } } })
+  expect(w.text()).toContain('This task is stopped: moving it starts it again on the new machine.')
+  w.unmount()
+})
+
 // The sheet's close cross is shown (not hidden) and closes it.
 it('shows the close button, and a click closes the sheet', async () => {
   const w = await mountSuspended(TaskSheet, { props: { card }, attachTo: document.body })
