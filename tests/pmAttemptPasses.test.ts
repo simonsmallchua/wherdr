@@ -131,8 +131,26 @@ it('watchAgents: a start never confirmed on a machine out of reach is not ended'
 
 it('clearGoneWaits: an answer given in the terminal clears that attempt\'s question only', async () => {
   await r.start(); r.says('t1', 'blocked:question'); r.says('t2', 'blocked:question'); await r.tick()
-  await clearGoneWaits(r.store, [{ coreAddress: 't1', wait: undefined }, { coreAddress: 't2', wait: 'question' }])
+  r.says('t1', '')
+  await clearGoneWaits(r.store, [{ coreAddress: 't1', wait: undefined }, { coreAddress: 't2', wait: 'question' }], r.deps().call)
   expect([await r.states(), (await r.task()).waiting]).toEqual([['working', 'asks'], 'Attempt B asks a question'])
+})
+
+it.each(['missing', 'wrong task', 'wrong run'])('clearGoneWaits: %s ownership cannot clear an attempt’s question', async (what) => {
+  await r.start(); r.says('t1', 'blocked:question'); await r.tick()
+  r.says('t1', '')
+  const t = r.terms.t1!
+  if (what === 'wrong task') t.labels['wherdr.task'] = 'CO-2'
+  if (what === 'wrong run') t.labels['wherdr.run'] = r.terms.t2!.labels['wherdr.run']!
+  await clearGoneWaits(r.store, [{ coreAddress: 't1' }], what === 'missing' ? undefined : r.deps().call)
+  expect(await r.states()).toEqual(['asks', 'working'])
+  expect((await r.task()).log?.some(l => l.text.includes('cannot be tied to one attempt'))).toBe(true)
+})
+
+it('clearGoneWaits: an older pane cannot clear a live question', async () => {
+  await r.start(); r.says('t1', 'blocked:question'); await r.tick()
+  await clearGoneWaits(r.store, [{ coreAddress: 't1' }], r.deps().call)
+  expect(await r.states()).toEqual(['asks', 'working'])
 })
 
 it('decisions: one per attempt that asks, one when all are over', async () => {

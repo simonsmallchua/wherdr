@@ -133,17 +133,17 @@ export async function coreMachineConfigs(deps: CoreAdminDeps): Promise<MachineCo
   }))
 }
 
-interface CoreFacts { state?: string, exit_code?: number | null, signal?: string | null, reason?: string, title?: string }
+interface CoreFacts { address?: string, labels?: Record<string, string>, state?: string, exit_code?: number | null, signal?: string | null, reason?: string, title?: string }
 
 // An agent that ends with a failure within a couple of seconds did not start: say so with
 // the exit code and the last lines it printed, rather than leaving a dead entry to find.
 // killed: a signal ended it (or its shell says so, 128 + the signal), it did not exit by itself.
-export async function launchFailure(deps: CoreAdminDeps, address: string, ms: number, agy = false): Promise<{ code: string, lines: string, killed: boolean } | null> {
+export async function launchFailure(deps: CoreAdminDeps, address: string, ms: number, agy = false, owns?: (term: CoreFacts) => Promise<boolean>): Promise<{ code: string, lines: string, killed: boolean } | null> {
   const end = Date.now() + ms
   do {
     const t = await deps.call<CoreFacts>('terminal.get', { terminal: address }, 3000).catch(() => null)
     if (t?.state === 'finished') {
-      if (t.exit_code === 0) return null
+      if (t.exit_code === 0 || (owns && !await owns(t))) return null
       // agy can put a long model list or usage text after its startup error.
       const out = await deps.call<{ text?: string }>('terminal.read', { terminal: address, lines: agy ? 200 : 20 }, 3000).catch(() => null)
       const rows = String(out?.text || '').split('\n').map(l => l.trimEnd()).filter(Boolean)

@@ -44,7 +44,9 @@ import { isNoChange, noChangeCmd, noChangeText, parseNoChange, skippedByNoChange
 import { isNeedsHuman } from '../../shared/pm/needsHuman'
 import { needsHumanReport } from './pmNeedsHuman'
 import { blockedOn } from './pmPark'
-import { endAttempt, endLateAttempts, untied } from './pmAttemptStart'
+import { endAttempt, endLateAttempts } from './pmAttemptStart'
+import { attemptTerminal, ignoreAttemptEvent } from './pmAttemptWaits'
+import { inAttemptWorktree } from './pmAttempts'
 import { besideAttempt, holdStart, throttleFor } from './pmPlace'
 import { ATTEMPT_THERE } from '../../shared/pm/placement'
 import { forgetMemory, startingOn } from './pmMemory'
@@ -141,7 +143,8 @@ const waitFor = async (deps: PmLaunchDeps, id: string, reason: string) =>
 
 export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
   const { store } = deps
-  const list = await deps.call<CoreList>('terminal.list', { all: true, labels: { [LABEL.install]: await store.install() } }, 8000)
+  const install = await store.install()
+  const list = await deps.call<CoreList>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000)
   const { terminals } = list
   const alive = (r?: Run) => (r?.terminal && r.state !== 'ended' ? terminals.find(x => x.address === r.terminal && x.state !== 'finished') : undefined)
   await endLateAttempts(deps, terminals).catch(() => {})
@@ -151,14 +154,22 @@ export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
   const why = gone.length ? await recordGone(deps, gone, list, now).catch(() => new Map<string, Incident>()) : new Map<string, Incident>()
   await endGoneBeside(deps, alive).catch(() => {})
   for (const run of await store.runs()) {
-    const said = alive(run)?.labels?.[LABEL.report]
+    const term = alive(run), said = term?.labels?.[LABEL.report]
     // One of several attempts: it ends there, the task's step stays (a failure leaves the signal for the next tick).
     if (said && (said === 'done' || isNoChange(said) || isBlockedOn(said) || isNeedsHuman(said))) {
       const task = await store.task(run.task)
+      if (run.variant && (!task || !racing(task))) {
+        if (task) await ignoreAttemptEvent(store, task, run, said)
+        continue
+      }
       if (task && racing(task)) {
         if (task.stopped) continue
-        const handled = !attemptOfRun(task, run) ? untied(deps, run, said) : isNeedsHuman(said) ? needsHumanReport(deps, run, said, now) : endAttempt(deps, run, said)
-        if (await handled.then(() => true, () => false)) await clearSignal(deps, run.terminal!)
+        if (!attemptOfRun(task, run) || !attemptTerminal(install, run, term!) || !inAttemptWorktree(run, term!)) {
+          await ignoreAttemptEvent(store, task, run, said)
+          continue
+        }
+        const handled = isNeedsHuman(said) ? needsHumanReport(deps, run, said, now) : endAttempt(deps, run, said)
+        if (await handled.then(result => result !== false, () => false)) await clearSignal(deps, run.terminal!)
         continue
       }
     }
@@ -262,7 +273,19 @@ async function follow(deps: PmLaunchDeps, c: Ctx, run: Run, branch: string) {
 async function endDuplicates(deps: PmLaunchDeps, terminals: LabelledTerminal[]) {
   const { store } = deps
   const runs = await store.runs()
-  for (const d of duplicateAgents(terminals, runs, await store.tasks(), await store.install())) {
+  const tasks = await store.tasks(), install = await store.install()
+  // A restored address is not a duplicate until recovery has identified its owner.
+  const pending = new Set<string>()
+  for (const task of tasks) for (const a of task.attempts?.list ?? []) {
+    if (a.run && a.rest?.why === 'gone' && a.rest.cause !== 'login') pending.add(a.run)
+  }
+  // An incorrect label must not turn a sibling into a duplicate and kill it before its report is checked.
+  const owned = terminals.filter(term => {
+    if (pending.has(term.labels?.[LABEL.run] ?? '')) return false
+    const run = runs.find(r => r.terminal === term.address && r.state !== 'ended')
+    return !run || (!run.variant && !tasks.some(t => t.id === run.task && racing(t))) || attemptTerminal(install, run, term)
+  })
+  for (const d of duplicateAgents(owned, runs, tasks, install)) {
     for (const x of d.end) {
       await killTerminal(deps, x.address).catch(() => {})
       x.state = 'finished'

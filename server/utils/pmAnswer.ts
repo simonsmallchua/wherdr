@@ -1,6 +1,6 @@
 // An agent's question answered (Tasks to review's buttons and field, the
-// agent's conversation, a coordinator's tell): its wherdr.report label goes
-// (the agent sets it again for its next question) and its task works again at
+// agent's conversation, a coordinator's tell): a single worker's report label
+// goes; an attempt keeps its own acknowledgement. The task works again at
 // once, off Your turn and Tasks to handle, without waiting for the engine's pass.
 import { racing } from '../../shared/pm/attempts'
 import { LABEL, waitOf, type Task } from '../../shared/pm/run'
@@ -20,7 +20,7 @@ export const answeredTask = (t: Task): Task => (t.state === 'waiting' && t.waitK
 // text: sent to the asking agent first, as the user's message; none: the
 // user answered in the agent's conversation (terminal: that agent's).
 // attempt, at: of a task with several, the one that asked and when; without its letter the answer is refused.
-export async function answerQuestion(deps: Pick<CoreAdminDeps, 'call'> & { store: PmStore }, id: unknown, text: unknown, terminal?: unknown, attempt?: { key?: unknown, at?: unknown }) {
+export async function answerQuestion(deps: Pick<CoreAdminDeps, 'call' | 'panes' | 'chat'> & { store: PmStore }, id: unknown, text: unknown, terminal?: unknown, attempt?: { key?: unknown, at?: unknown }) {
   const { store } = deps
   const task = await store.task(id)
   if (!task) throw new HerdrError('not_found', 'Unknown task')

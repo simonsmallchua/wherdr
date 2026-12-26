@@ -2,7 +2,7 @@
 // it opens Tasks to review), the recommended answer first. Pure: the server
 // (server/utils/pmDecisions.ts) gathers the cards, tasks, coordinators and wakes.
 import type { NotificationEvent } from '../notificationRules'
-import { askingAttempts, openAttempts, racing } from './attempts'
+import { askingAttempts, openAttempts, racing, type AttemptKey } from './attempts'
 import type { Card } from './board'
 import type { Task, WaitKind } from './run'
 import type { Wake } from './wakes'
@@ -24,6 +24,7 @@ export interface Decision {
   group: DecisionGroup
   project: string
   task?: string
+  attempt?: AttemptKey
   title: string // the task's title, or the project's name
   text: string // what is asked
   kind?: WaitKind
@@ -82,7 +83,7 @@ export function decisionsOf({ cards, tasks, coordinators, wakes, asks = [], now 
     // Each attempt that asks, by itself; and once, that all are over.
     if (t && racing(t)) {
       for (const { key, asks: a } of askingAttempts(t)) if (!heldBack({ waitKind: a!.kind, waitAt: a!.at }, asks.includes(c.project), now))
-        out.push({ ...base, id: `agent:${c.id}.${key}:${a!.kind}:${a!.at}`, group: 'agent', kind: a!.kind, text: `Attempt ${key.toUpperCase()} ${a!.text}` })
+        out.push({ ...base, id: `agent:${c.id}.${key}:${a!.kind}:${a!.at}`, group: 'agent', attempt: key, kind: a!.kind, text: `Attempt ${key.toUpperCase()} ${a!.text}` })
       if (!openAttempts(t).length) out.push({ ...base, id: `attempts:${c.id}:${t.attempts!.list.map(a => a.run ?? '').join()}`, group: 'step', text: t.waiting?.split('\n')[0] ?? 'Its attempts are over', label: 'Open' })
       continue
     }

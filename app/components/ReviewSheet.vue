@@ -68,13 +68,17 @@ const filter = computed({
 
 // Approved or rejected here: off the list at once, before the board says so.
 const handled = ref<string[]>([])
+// An answer handles just this question. The same task can immediately show another attempt's question.
+const questionKey = (c: Card) => c.asks?.attempt ? `${c.id}:${c.asks.attempt}:${c.asks.at}` : c.id
+const answeredAttempts = reactive(new Set<string>())
+const isHandled = (c: Card) => handled.value.includes(c.id) || answeredAttempts.has(questionKey(c))
 // Handed to its agent here (Ask the agent to fix it): its badge then, off the list until it changes.
 const fixing = ref<Record<string, string>>({})
 // Answered here from its To do (Try again, a choice): it leaves as the board says, not as handled
 // elsewhere. Only the task on screen, after an action that went through (a refusal clears it).
 let acted = ''
 // Tasks that need the user now (a login, a payment… NeedsYouCard) come first, the rest keep the board's order.
-const waiting = computed(() => (data.value?.cards ?? []).filter(c => reviewWaits(c) && !handled.value.includes(c.id) && fixing.value[c.id] !== c.yourTurn).sort((a, b) => +!!b.needsHuman - +!!a.needsHuman))
+const waiting = computed(() => (data.value?.cards ?? []).filter(c => reviewWaits(c) && !isHandled(c) && fixing.value[c.id] !== c.yourTurn).sort((a, b) => +!!b.needsHuman - +!!a.needsHuman))
 const live = computed(() => waiting.value.filter(c => reviewShows(filter.value, c.project)))
 // What the user hid under this filter (Card.hidden): off the list and the counts, one tap to bring back.
 const hiddenCards = computed(() => (data.value?.cards ?? []).filter(c => c.yourTurn && !c.state?.done && c.hidden && reviewShows(filter.value, c.project)))
@@ -91,7 +95,7 @@ const index = computed(() => Math.min(at.value, items.value.length))
 function sync() {
   const cur = items.value[index.value]?.id
   const ids = new Set(live.value.map(c => c.id))
-  const next = order.value.filter(id => !handled.value.includes(id) && (ids.has(id) || (id === cur && id !== acted)))
+  const next = order.value.filter(id => ids.has(id) || (id === cur && id !== acted && !isHandled(seen.value[id]!)))
   for (const c of live.value) if (!next.includes(c.id)) next.push(c.id)
   seen.value = { ...seen.value, ...Object.fromEntries(live.value.map(c => [c.id, c])) }
   // One that left the list takes its pending action's state with it.
@@ -152,6 +156,7 @@ async function leave(c: Card, how: 'approved' | 'sent' | 'answered' | 'fixing') 
   await new Promise(r => setTimeout(r, how === 'fixing' ? 3 * DONE_MS : DONE_MS))
   dir.value = 1
   if (how === 'fixing') fixing.value = { ...fixing.value, [c.id]: c.yourTurn ?? '' }
+  else if (how === 'answered' && c.asks?.attempt) answeredAttempts.add(questionKey(c))
   else handled.value = [...handled.value, c.id]
   held.value = undefined
   done.value = ''
@@ -328,7 +333,7 @@ function onKey(e: KeyboardEvent) {
             <span v-if="verdict" data-testid="review-verdict">{{ tl(verdict) }}</span>
           </p>
         </template>
-        <ReviewQuestion v-else-if="asked && !gone" :card="card" :busy="answering" :sent="answered" @send="reply" />
+        <ReviewQuestion v-else-if="asked && !gone" :key="questionKey(card)" :card="card" :busy="answering" :sent="answered" @send="reply" />
         <TaskTodo v-else-if="kind && !asked && !gone" :card="card" :kind="kind" :pane="pane" :busy="busy" :pressing="pressing" :refused="refused" :failed="!!error || !!refused"
           @press="press" @start="start" @resume="resume" @decide="decide" @back="reject($event, [])" @review="restartReview" @worker="startWorker" @ask="askCoordinator" @fix="fix" @comments="answer()" />
         <ReviewReject v-if="acts && rejecting" :card="card" :busy="busy" @send="reject" @cancel="rejecting = false" />

@@ -34,8 +34,10 @@ import { branchFor } from '../../shared/pm/branchName'
 import { showIds, shownKey, shownTaskId } from '../../shared/pm/projectKey'
 import { namedAgents } from './settings'
 import { agentsMissing } from '../../shared/pm/namedAgents'
-import { LABEL, TMP_DIR, WS_FILES_SCRIPT, parseWsFiles, wsFilesSection, agentEnv, agentLine, isAuthFailure, instructionsText, shotStep, startBase, taskPlan, workflowBaseNote, missingBaseNote, startMissing, reconcile, runLabels, sameAgent, taskPaths, tmpDirs, tmpRefusal, taskAgents, workerPlan, type Run, type Task } from '../../shared/pm/run'
-import { ownLast, racingRefusal, taskWorker, type AttemptKey } from '../../shared/pm/attempts'
+import { LABEL, TMP_DIR, WS_FILES_SCRIPT, parseWsFiles, wsFilesSection, agentEnv, agentLine, isAuthFailure, instructionsText, shotStep, startBase, taskPlan, workflowBaseNote, missingBaseNote, startMissing, reconcile, runLabels, sameAgent, taskPaths, tmpDirs, tmpRefusal, taskAgents, workerPlan, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
+import { attemptOfRun, ownLast, racingRefusal, taskWorker, withAttempt, type AttemptKey } from '../../shared/pm/attempts'
+import { checkAttemptBranch, inAttemptWorktree } from './pmAttempts'
+import { attemptTerminal, ignoreAttemptEvent } from './pmAttemptWaits'
 import { isOpen, type Incident, type Recovery } from '../../shared/pm/incident'
 import { recordGone, type CoreList } from './pmIncidents'
 import { interruptTask } from './pmRecovery'
@@ -439,7 +441,7 @@ async function machineHold(deps: PmLaunchDeps, task: Task, machine: string, now 
 // (RoomTaken, nothing changed): its caller keeps it waiting. weight: its work when not the task's usual weight.
 // attempt: one of the task's attempts (pmAttemptStart.ts), whose `deps` show it as the task's only
 // worker: its letter, whether it still has to work, what makes its worktree and gives its env, and its part of the instructions.
-export type StartOpts = { attempt?: { key: AttemptKey, atWork: () => Promise<boolean>, place: (on: string | undefined, repo: string, paths: ReturnType<typeof taskPaths>) => Promise<{ env: Record<string, string> } | { why: string }>, text: (instructions: string) => string[] }, handover?: string, revive?: true, moving?: true, on?: string, startOn?: string, force?: boolean, weight?: Weight, by?: string, anyway?: true, resume?: { session: string, text?: string, program?: string, agent?: string, model?: string, only?: true } }
+export type StartOpts = { attempt?: { key: AttemptKey, tried?: true, atWork: (run: Run) => Promise<boolean>, offline: (run: Run, predecessor?: string) => Promise<void>, place: (on: string | undefined, repo: string, paths: Pick<Run, 'worktree' | 'branch' | 'instructions'>) => Promise<{ env: Record<string, string> } | { why: string }>, text: (instructions: string) => string[] }, handover?: string, revive?: true, moving?: true, on?: string, startOn?: string, force?: boolean, weight?: Weight, by?: string, anyway?: true, resume?: { session: string, text?: string, program?: string, agent?: string, model?: string, only?: true } }
 export const AGENT_CHANGED = 'the task\'s agent or model was changed'
 export class RoomTaken extends HerdrError {
   constructor() { super('busy', ATTEMPT_THERE) }
@@ -614,6 +616,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   const dirs = [...ctx.folders.map(f => f.dir), ...tmpDirs(program, shortTmp(paths.worktree))]
   // Claude's SessionStart hook writes down the conversation it is in (/clear, /resume): the reporter reports it.
   const extra = coreResumes && program === 'claude' ? ['--settings', CLAUDE_HOOK] : []
+  let predecessor: string | undefined
   for (;;) {
     await store.saveRun(run) // the receipt, before the terminal exists
     await store.saveTask({ ...task, state: 'working', waiting: undefined, waitKind: undefined, stopped: undefined, held: undefined, sameFiles: undefined, machineWait: undefined, startWait: undefined, run: run.id, step, base, branch: paths.branch, branchStart: task.branchStart ?? paths.branch, ...(shotToken ? { shotToken } : {}) })
@@ -634,22 +637,30 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
       // Unconfirmed: it may run anyway. The watchdog finds it by its labels, or ends the run (staleStarts).
       if (unconfirmed(e)) return (await store.task(task.id))!
       await store.saveRun({ ...run, state: 'ended', endedBy: 'exit', gone: true })
+      if (attempt && outOfReach(e)) {
+        await attempt.offline(run, predecessor)
+        return (await store.task(task.id))!
+      }
       if (by === 'engine' && !revive && !asRead.step?.started && outOfReach(e)) throw e // startTask holds it
-      return wait(store, task, `herdr-core refused to start ${plan.program}: ${(e as Error).message}`)
+      return wait(store, attempt ? { ...task, run: run.id, branch: run.branch } : task, `herdr-core refused to start ${plan.program}: ${(e as Error).message}`)
     }
     run = { ...run, terminal: address, state: 'running', startedAt: Date.now() }
     await store.saveRun(run)
-    const failed = await launchFailure(deps, address, deps.launchWatchMs ?? 5000, run.program === 'agy')
+    const failed = await launchFailure(deps, address, deps.launchWatchMs ?? 5000, run.program === 'agy', attempt ? async term => {
+      if (attemptTerminal(install, run, { ...term, address: term.address ?? address })) return attempt.atWork(run)
+      await ignoreAttemptEvent(store, task, run, 'a terminal exit')
+      return false
+    } : undefined)
     if (!failed) {
       const now = (await store.task(task.id))!
       return task.step?.started ? noteBack(store, now, taskPlan(t, now, p), by, `started again by the ${by}`) : now
     }
     // It reported, or its task was stopped, while it was watched: ended on purpose.
-    if (attempt && !await attempt.atWork()) return (await store.task(task.id))!
+    if (attempt && !await attempt.atWork(run)) return (await store.task(task.id))!
     await store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
     // An agent that exits at once gets one more attempt, never a loop.
-    if (run.attempt > 1 || failed.code === NOT_FOUND || (resume?.only && !(plan.program === 'omp' && failed.killed)))
-      return wait(store, task, `${plan.program} stopped right after starting (exit code ${failed.code}). Last output:\n${failed.lines || '(none)'}`, isAuthFailure(failed.lines) ? 'auth' : undefined)
+    if (attempt?.tried || run.attempt > 1 || failed.code === NOT_FOUND || (resume?.only && !(plan.program === 'omp' && failed.killed)))
+      return wait(store, attempt ? { ...task, run: run.id, branch: run.branch } : task, `${plan.program} stopped right after starting (exit code ${failed.code}). Last output:\n${failed.lines || '(none)'}`, isAuthFailure(failed.lines) ? 'auth' : undefined)
     // Killed (a signal), it refused nothing: the one more attempt takes the same conversation up again.
     const again = taken && plan.program === 'omp' && failed.killed ? { session: taken.session } : undefined
     if (taken && plan.program === 'omp') {
@@ -658,8 +669,20 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
         : `omp could not take its conversation up again (exit code ${failed.code}): a new agent reads a handover note`)
       task = { ...task, log: said.log }
     }
+    predecessor = run.id
     run = { ...run, id: randomUUID().replace(/-/g, '').slice(0, 12), terminal: undefined, attempt: 2, state: 'starting', startedAt: Date.now(), session: undefined, ...(again ?? session()) }
   }
+}
+
+// A known address can prove that an outage ended, never move because a label changed.
+export async function adoptAttemptStart(deps: PmLaunchDeps, install: string, run: Run, term: LabelledTerminal | undefined) {
+  if (!term || !attemptTerminal(install, run, term) || !inAttemptWorktree(run, term)) return
+  const { store } = deps, task = await store.task(run.task), a = attemptOfRun(task, run)
+  if (!task || !a || (run.terminal && !a.away) || a.branch !== run.branch || await checkAttemptBranch(deps, runOn(deps, run), run, task)) return
+  const incident = a.away && (await store.incidents()).findLast(i => i.runs.includes(run.id))
+  await store.updateRun(run.id, x => x.state !== 'ended' && x.terminal === run.terminal
+    ? { ...x, terminal: term.address, state: 'running', ...(incident?.cause === 'offline' ? { recoveredIncident: incident.id } : {}) } : null)
+  if (a.away) await store.updateTask(run.task, t => attemptOfRun(t, run)?.away ? withAttempt(t, a.key, { away: undefined, why: undefined }) : null)
 }
 
 // After a restart: unfinished runs find their terminal by wherdr.run. Found =
@@ -677,6 +700,10 @@ export async function reconcileRuns(deps: PmLaunchDeps) {
   for (const f of found) {
     const task = await store.task(f.run.task)
     if (f.state === 'running') {
+      if (f.run.variant) {
+        await adoptAttemptStart(deps, install, f.run, list.terminals.find(t => t.address === f.terminal))
+        continue
+      }
       await store.saveRun({ ...f.run, terminal: f.terminal, state: 'running' })
       if (task && task.run === f.run.id && task.state !== 'working' && !(task.state === 'todo' && task.held))
         await store.saveTask({ ...task, state: 'working', waiting: undefined })

@@ -321,6 +321,7 @@ function parseWords(argv: unknown): Command | { error: string } {
     if (a === '--spec' || a === '--archived' || a === '--remove' || a === '--until-user' || a === '--refresh' || a === '--for-room' || a === '--anyway') { flags[a.slice(2)] = 'yes'; continue } // the options without a value
     const v = argv[i + 1] as string | undefined
     if (v === undefined) return { error: `${a} needs a value` }
+    if ((a === '--attempt' || a === '--to') && flags[a.slice(2)] !== undefined) return { error: `Give ${a} only once` }
     flags[a.slice(2)] = v
     i++
   }
@@ -336,6 +337,7 @@ function parseWords(argv: unknown): Command | { error: string } {
   if (extra) return { error: `unknown option --${extra}` }
   const letter = flags.attempt?.trim().toLowerCase() as AttemptKey | undefined, attempt = letter === undefined ? {} : { attempt: letter }
   if (letter !== undefined && !ATTEMPTS.includes(letter)) return { error: `--attempt is one of ${ATTEMPTS.join(', ')}` }
+  if (letter && flags.to === 'reviewer') return { error: 'An attempt has no reviewer: leave out --to reviewer' }
   if (w0 === 'map') return parseMap(words.slice(1), flags)
   if (w0 === 'repo') return parseRepo(words.slice(1))
   if (w0 === 'feature') return parseFeature(words.slice(1), flags)

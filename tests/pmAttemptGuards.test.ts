@@ -75,16 +75,25 @@ it('in a public repository, a report is scanned for leaks first: that attempt is
   expect([await r.states(), r.live()]).toEqual([['ready', 'ready'], []])
 }, 60_000)
 
-it('an attempt that renamed its branch is scanned from the commit it started at', async () => {
-  await r.store.setVisibility('CO', { value: 'public', at: 1, by: 'user' })
+it.each([
+  ['renamed branch', 'renamed or copied', (dir: string) => r.git(dir, 'branch', '-m', 'mine')],
+  ['copied branch under the original name', 'renamed or copied', (dir: string) => {
+    r.git(dir, 'switch', '-qc', 'mine')
+    r.git(dir, 'branch', '-C', 'mine', 'task/CO-1.b')
+    r.git(dir, 'switch', '-q', 'task/CO-1.b')
+  }],
+  ['different start commit', 'made from another commit', (dir: string) =>
+    r.git(dir, 'config', 'branch.task/CO-1.b.wherdrstart', r.git(dir, 'rev-parse', 'HEAD'))],
+])('refuses a report from a %s, without refusing its sibling', async (_case, why, change) => {
   await r.start()
-  r.git(r.terms.t2!.cwd, 'branch', '-m', 'mine')
-  for (const t of ['t1', 't2']) { commit(t, 'a.ts', `const dir = "/${'home'}/jdoe/src"\n`); r.says(t, 'done') }
-  await r.tick()
-  expect([await r.states(), r.live()]).toEqual([['working', 'working'], ['t1', 't2']])
-  r.git(r.terms.t2!.cwd, 'rm', '-q', 'a.ts'); r.git(r.terms.t2!.cwd, 'commit', '-qm', 'gone')
-  r.says('t2', 'done'); await r.tick()
-  expect(await r.states()).toEqual(['working', 'ready'])
+  const dir = r.terms.t2!.cwd
+  commit('t2', 'work.txt')
+  const head = r.git(dir, 'rev-parse', 'HEAD')
+  change(dir)
+  r.says('t1', 'done'); r.says('t2', 'done'); await r.tick()
+  expect([await r.states(), r.live()]).toEqual([['ready', 'working'], ['t2']])
+  expect(r.git(dir, 'rev-parse', 'HEAD')).toBe(head)
+  expect(r.terms.t2!.sent?.join()).toContain(why)
 }, 60_000)
 
 it.each([

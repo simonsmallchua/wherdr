@@ -12,7 +12,7 @@ import { MAIN } from '../../shared/pm/coordinator'
 import { inMergeQueue, mergeAfterWake, mergeOrder, ordinal, queueOut } from '../../shared/pm/mergeQueue'
 import { awaitsHolder } from '../../shared/pm/blocked'
 import { caughtUpSettled, onEvent, reviewedCommit, waitsToMerge, type PlannedStep, type StepEvent } from '../../shared/pm/steps'
-import { racing, taskRun, taskWorker } from '../../shared/pm/attempts'
+import { attemptOfRun, racing, taskRun, taskWorker } from '../../shared/pm/attempts'
 import { LABEL, followsPr, isLoginPrompt, refusedModelOf, linkedMerge, linkedPr, prLink, taskPlan, trustKeys, waitOf, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { agyTrustKeys } from './agyLaunch'
 import { PATH_SETUP } from './coreCreate'
@@ -46,7 +46,7 @@ import { isThrottleHold, throttleOf } from '../../shared/pm/throttle'
 import { byBoardOrder } from '../../shared/pm/boardOrder'
 import { resumeTask } from './pmStop'
 import { attemptsTick } from './pmAttemptStart'
-import { clearAttempts, syncAttempts } from './pmAttemptWaits'
+import { attemptTerminal, clearAttempts, syncAttempts } from './pmAttemptWaits'
 import { attemptsUnseen } from '../../shared/pm/incidentWake'
 import { stoppedText } from '../../shared/pm/stop'
 import { isPaused, type Project } from '../../shared/pm/project'
@@ -83,6 +83,8 @@ export async function syncWaits(deps: PmLaunchDeps) {
   for (const run of runs.filter(r => r.terminal && r.state !== 'ended' && (Date.now() - r.startedAt < 10 * 60_000 || asking(r)))) {
     const term = terminals.find(x => x.address === run.terminal)
     if (!term || term.state === 'finished') continue
+    const race = before.find(t => t.id === run.task)
+    if ((race || run.variant) && (!attemptOfRun(race, run) || !attemptTerminal(install, run, term))) continue
     const agy = run.program === 'agy'
     if (agy ? (run.role !== 'worker' && run.role !== 'reviewer') || term.status?.state !== 'blocked' || trusted.has(run.id) : term.status?.state) continue
     const screen = String((await deps.call<{ text?: string }>('terminal.read', { terminal: run.terminal, lines: agy ? 0 : 40 }, 3000).catch(() => null))?.text || '')
@@ -95,7 +97,7 @@ export async function syncWaits(deps: PmLaunchDeps) {
     const task = await store.task(run.task)
     if (task) await store.logTask(task, 'engine', `trusted the task's worktree for the ${run.role} (${run.worktree})`)
   }
-  await syncAttempts(deps, before, runs, terminals, trustAsked, trustedNow)
+  await syncAttempts(deps, before, runs, terminals, trustAsked, trustedNow, install)
   for (const task of tasks) {
     if (racing(task)) continue
     const run = runs.find(r => r.id === task.run)
@@ -138,7 +140,7 @@ const clearWait = async (store: PmStore, task: Task) => {
 // answer, a tell or a restart), without waiting for the engine's pass. Only
 // clears: a wait is set by syncWaits. One pass at a time.
 let clearing = false
-export async function clearGoneWaits(store: PmStore, panes: Pick<Pane, 'coreAddress' | 'wait'>[]) {
+export async function clearGoneWaits(store: PmStore, panes: Pick<Pane, 'coreAddress' | 'wait'>[], call?: PmLaunchDeps['call']) {
   if (clearing) return
   clearing = true
   try {
@@ -147,7 +149,7 @@ export async function clearGoneWaits(store: PmStore, panes: Pick<Pane, 'coreAddr
     if (!tasks.length) return
     const runs = await store.runs()
     for (const task of tasks) {
-      if (racing(task)) { await clearAttempts(store, task, runs, panes); continue }
+      if (racing(task)) { await clearAttempts(store, task, runs, panes, call); continue }
       const run = runs.find(r => r.id === task.run)
       const pane = run?.terminal && run.state !== 'ended' ? panes.find(p => p.coreAddress === run.terminal) : undefined
       if (pane && !pane.wait) await clearWait(store, task)

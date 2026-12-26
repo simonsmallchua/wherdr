@@ -131,8 +131,9 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
   // Several attempts: the one whose question the card shows.
   const asking = task.state === 'waiting' && task.waitKind ? askingAttempts(task)[0] : undefined
   const run = asking ? alive.find(r => r.id === asking.run) : holder === 'worker' || holder === 'reviewer' ? live(holder) : undefined
-  const worker = live('worker')?.terminal
-  const reviewer = live('reviewer')?.terminal
+  // Open the agent must target the same attempt as the question, or stay disabled.
+  const worker = asking ? run?.terminal : live('worker')?.terminal
+  const reviewer = asking ? undefined : live('reviewer')?.terminal
   const stall = queued ? undefined : stallOf(task, plan, now)
   const replied = repliedOpen(task)
   const lastWorker = taskWorker(runs, task)

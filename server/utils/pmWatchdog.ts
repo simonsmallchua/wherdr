@@ -14,7 +14,7 @@ import { showIds } from '../../shared/pm/projectKey'
 import { reviveWorker } from './pmRelease'
 import { HerdrError } from './herdr'
 import { killTerminal } from './pmProcs'
-import type { PmLaunchDeps } from './pmLaunch'
+import { adoptAttemptStart, type PmLaunchDeps } from './pmLaunch'
 import { holdStart, throttleFor } from './pmPlace'
 
 // Task id → its missing agent's watch. In memory: a restart starts the minutes again.
@@ -52,9 +52,14 @@ function machineWait(deps: PmLaunchDeps, p: Project, machine: string) {
 // wake: the task's coordinators woken with why; returns who was (pmWakes's wakeCoordinators).
 export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: string) => Promise<string[]>, now = Date.now()) {
   const { store } = deps
-  const { terminals } = await deps.call<{ terminals: LabelledTerminal[] }>('terminal.list', { all: true, labels: { [LABEL.install]: await store.install() } }, 8000)
+  const install = await store.install()
+  const { terminals } = await deps.call<{ terminals: LabelledTerminal[] }>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000)
   // A start never confirmed: its terminal adopted by its labels, else the run ends (lost).
-  for (const f of staleStarts(await store.runs(), terminals, await store.install(), now)) {
+  for (const f of staleStarts(await store.runs(), terminals, install, now)) {
+    if (f.state === 'running' && f.run.variant) {
+      await adoptAttemptStart(deps, install, f.run, terminals.find(t => t.address === f.terminal))
+      continue
+    }
     // An attempt's on a machine out of reach may run all the same: it waits for that machine (pmAttemptStart.ts).
     if (f.state !== 'running' && f.run.variant && !deps.machines().some(m => m.key === f.run.machine && (m.local || m.status === 'online'))) continue
     await store.saveRun(f.state === 'running' ? { ...f.run, terminal: f.terminal, state: 'running' } : { ...f.run, state: 'ended', endedBy: f.state })

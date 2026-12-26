@@ -21,6 +21,8 @@ import { hearsWakes } from './pmCoordinatorRest'
 import { limitOf, readAccounts, type IncidentDeps } from './pmIncidents'
 import { RoomTaken, exec, startTask, type PmLaunchDeps } from './pmLaunch'
 import { killTerminal } from './pmProcs'
+import { attemptTerminal } from './pmAttemptWaits'
+import { inAttemptWorktree } from './pmAttempts'
 import { keptSession, lostNote } from './pmSession'
 import { holdStart, paceOf, placeFor } from './pmPlace'
 import { forgetMemory } from './pmMemory'
@@ -78,7 +80,20 @@ export async function attemptWaitsFor(deps: IncidentDeps, rest: { cause: Inciden
 // A gone worker herdr-core takes up again by itself (a kept terminal, as resumeInterrupted): where it runs now, or
 // 'wait', not there yet. A plain shell where it was goes; undefined: it is started again.
 export async function backByCore(deps: IncidentDeps, worker: Run): Promise<string | undefined> {
-  const kept = resumedByCore(worker, await liveTerminals(deps), await deps.store.install())
+  const install = await deps.store.install(), terminals = await liveTerminals(deps, install).catch(() => null)
+  if (!terminals) return 'wait'
+  const live = terminals.filter(t => t.state !== 'finished' && t.labels?.[LABEL.run] === worker.id)
+  const kept = live[0]
+  if (kept) {
+    if (live.length !== 1 || !attemptTerminal(install, { ...worker, terminal: kept.address }, kept) || !inAttemptWorktree(worker, kept)) return 'wait'
+    if (kept.address !== worker.terminal) {
+      // A moved terminal must not displace a live worker or cross to another machine.
+      const host = (address: string) => address.slice(0, address.lastIndexOf('/') + 1)
+      if ((worker.terminal && host(kept.address) !== host(worker.terminal))
+        || terminals.some(t => t.state !== 'finished' && t.address === worker.terminal)
+        || (await deps.store.runs()).some(r => r.id !== worker.id && r.state !== 'ended' && r.terminal === kept.address)) return 'wait'
+    }
+  }
   const holds = kept && keptHolds(worker, kept)
   if (holds === 'shell') await killTerminal(deps, kept!.address).catch(() => {})
   return holds === 'wait' ? 'wait' : holds === 'agent' ? kept!.address : undefined
@@ -122,10 +137,9 @@ export async function wakeIncidents(deps: PmLaunchDeps, busy: Set<string>, now =
   return told.map(i => i.id)
 }
 
-// This install's terminals on every machine; none when herdr-core does not answer.
-const liveTerminals = (deps: IncidentDeps) => deps.store.install()
-  .then(install => deps.call<{ terminals: KeptTerminal[] }>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000))
-  .then(l => l.terminals ?? [], () => [])
+// An unanswered query is not evidence that a kept terminal is gone.
+const liveTerminals = (deps: IncidentDeps, install: string) =>
+  deps.call<{ terminals: KeptTerminal[] }>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000).then(l => l.terminals)
 
 export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
   const { store } = deps
@@ -153,7 +167,12 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
     // herdr-core resumed the worker itself (a kept terminal, OSC 7577): its terminal
     // is live again, the engine takes it back and starts no second one. Not a login:
     // that agent never left its terminal.
-    const kept = worker && r.run === worker.id && worker.state === 'ended' && r.cause !== 'login' ? resumedByCore(worker, live ??= await liveTerminals(deps), install ??= await store.install()) : undefined
+    let kept: KeptTerminal | undefined
+    if (worker && r.run === worker.id && worker.state === 'ended' && r.cause !== 'login') {
+      install ??= await store.install()
+      live ??= await liveTerminals(deps, install).catch(() => []) ?? []
+      kept = resumedByCore(worker, live, install)
+    }
     const holds = kept && worker ? keptHolds(worker, kept) : undefined
     // Not respawned yet: a start now would make a second worker beside the one it resumes.
     if (holds === 'wait') { busy.add(r.incident); continue }

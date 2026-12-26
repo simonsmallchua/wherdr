@@ -3,7 +3,10 @@
 // and git hooks that refuse its pushes until it is picked.
 import { dirname } from 'node:path'
 import { ATTEMPT_PUSH, GATE_SCRIPT, gateArgs, gateEnv } from '../../shared/pm/mergeGate'
-import type { taskPaths } from '../../shared/pm/run'
+import { cloneOn } from '../../shared/pm/project'
+import type { LabelledTerminal, Run, Task, taskPaths } from '../../shared/pm/run'
+import type { CoreTerminal } from '../../shared/coreInventory'
+import { homeOf } from './coreCreate'
 import { START_BRANCH_SCRIPT, exec, type PmLaunchDeps } from './pmLaunch'
 
 type Deps = Pick<PmLaunchDeps, 'call'>
@@ -31,8 +34,11 @@ export async function startCommit(deps: Deps, on: string | undefined, repo: stri
 // own post-checkout may push. A worktree already there is taken again only on this attempt's own
 // branch, from this commit, else exit 6. One that git's log shows as renamed or copied, or that has
 // no log, may lack the work: refused, with the way back. In a rebase git keeps the name.
+// $6: verify an existing checkout without installing hooks or preparing a missing worktree.
 export const ATTEMPT_SCRIPT = `repo=$1 dir=$2 branch=$3 from=$4 k="branch.$3.wherdrstart"
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$5"
+if [ "$6" != verify ]; then
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$5"
+fi
 [ -n "$from" ] || { echo "no commit to start from"; exit 1; }
 [ -L "$dir" ] && { echo "its folder is a link"; exit 6; }
 old=$(git -C "$repo" rev-parse -q --verify --short "refs/heads/$branch") && old=" && git branch -m $branch $branch-old-$old"
@@ -50,6 +56,7 @@ if [ -e "$dir/.git" ]; then
   [ "$(git -C "$repo" config "$k")" = "$from" ] || { echo "its folder was made from another commit"; exit 6; }
   exit 0
 fi
+[ "$6" != verify ] || { echo "its original worktree is missing"; exit 6; }
 has() { git -C "$repo" cat-file -e "$from^{commit}" 2>/dev/null; }
 has || git -C "$repo" fetch -q origin "$from" 2>/dev/null
 has || { echo "commit $(printf %.7s "$from") is not in this clone nor on origin"; exit 5; }
@@ -75,4 +82,20 @@ export async function placeAttempt(deps: Deps, on: string | undefined, repo: str
   if (held.code !== 0) return { why: `Could not hold its pushes: ${last(held.out) || 'timeout'}` }
   const wt = await exec(deps, on, ATTEMPT_SCRIPT, [repo, paths.worktree, paths.branch, from, hooks])
   return wt.code === 0 ? { env: gateEnv(hooks) } : { why: `git worktree failed: ${last(wt.out) || 'timeout'}` }
+}
+
+// The launch path alone is not evidence about the process that now occupies the terminal.
+export function inAttemptWorktree(run: Run, term: LabelledTerminal & Partial<Pick<CoreTerminal, 'cwd' | 'foreground'>>) {
+  const cwd = term.foreground?.cwd
+  return term.cwd === run.worktree && (cwd === undefined || cwd === run.worktree)
+}
+
+// Core adoption and reports take the existing checkout only; never create it to validate it.
+export async function checkAttemptBranch(deps: Pick<PmLaunchDeps, 'call' | 'store'>, on: string | undefined, run: Run, task: Task): Promise<string | undefined> {
+  const p = await deps.store.project(task.project)
+  const home = p && await homeOf(deps, on)
+  const repo = p && home && cloneOn(p, run.machine, home)
+  if (!repo) return 'its project clone is not known on this machine'
+  const r = await exec(deps, on, ATTEMPT_SCRIPT, [repo, run.worktree, run.branch, task.attempts!.from, '', 'verify'])
+  if (r.code !== 0) return last(r.out) || 'could not verify its existing worktree'
 }

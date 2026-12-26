@@ -9,12 +9,12 @@ import { byBoardOrder } from '../../shared/pm/boardOrder'
 import { fileConflict } from '../../shared/pm/files'
 import { isNoChange, parseNoChange } from '../../shared/pm/noChange'
 import { CAUSE_TEXT } from '../../shared/pm/incident'
-import { BLOCKED_ON_CMD, canTakeUp, isBlockedOn, parkOf, parseBlockedOn, resumeText as unblockedText, roomResumeText } from '../../shared/pm/park'
+import { BLOCKED_ON_CMD, canTakeUp, isBlockedOn, parkOf, parseBlockedOn, resumeText as unblockedText, roomResumeText, type ParkResult } from '../../shared/pm/park'
 import { IN_A_ROW_MS, interruptedWhy, loginRestartText, resumeText } from '../../shared/pm/recovery'
 import { DONE_CMD } from '../../shared/pm/advance'
 import { allowedMachines, cloneOn, type Project } from '../../shared/pm/project'
 import { showIds } from '../../shared/pm/projectKey'
-import { LABEL, startBase, taskPlan, workerPlan, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
+import { LABEL, specText, startBase, taskPlan, workerPlan, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { initialState, onEvent } from '../../shared/pm/steps'
 import { handoverText, notStarted, type Stopper } from '../../shared/pm/stop'
 import { isPublic, leakText } from '../../shared/pm/visibility'
@@ -22,8 +22,8 @@ import type { Prefs, Template } from '../../shared/pm/workflow'
 import { CoreError } from './core'
 import { homeOf } from './coreCreate'
 import { HerdrError } from './herdr'
-import { placeAttempt, startCommit } from './pmAttempts'
-import { wakeForAttempt } from './pmAttemptWaits'
+import { checkAttemptBranch, inAttemptWorktree, placeAttempt, startCommit } from './pmAttempts'
+import { attemptTerminal, ignoreAttemptEvent, wakeForAttempt } from './pmAttemptWaits'
 import { filesNow, mergingOf, oneStart, runOn, startTask, type PmLaunchDeps, type StartOpts } from './pmLaunch'
 import { atWork, forgetMemory, placesTaken, startingOn, workerStarting } from './pmMemory'
 import { placeFor } from './pmPlace'
@@ -38,8 +38,9 @@ import { namedAgents } from './settings'
 
 function no(why: string): never { throw new HerdrError('refused', why) }
 
-const note = ({ store }: Pick<PmLaunchDeps, 'store'>, id: string, key: AttemptKey, to: Partial<Attempt>, text?: string) =>
-  store.updateTask(id, t => (attemptAtWork(t, key) ? withAttempt(t, key, to) : null), text ? { by: 'engine', text: `attempt ${key.toUpperCase()}: ${text}` } : undefined)
+// Every observation of a live terminal expires when the attempt rests or changes agents.
+const noteRun = ({ store }: PmLaunchDeps, run: Run, to: Partial<Attempt>, text: string) =>
+  store.updateTask(run.task, t => (attemptOfRun(t, run) ? withAttempt(t, run.variant!, to) : null), { by: 'engine', text: `attempt ${run.variant!.toUpperCase()}: ${text}` })
 
 // The attempts this task may start with, by the workflow and the tasks as they are now; else refused.
 async function opening(task: Task, t: Template | null, p: Project | undefined, tasks: Task[], runs: Run[], merging: (t: Task) => boolean, named: Awaited<ReturnType<typeof namedAgents>>, count: number, prefs?: Prefs[]) {
@@ -106,20 +107,33 @@ const starting = (t: Task | null | undefined, key: AttemptKey, since: number | u
   const a = attemptAtWork(t, key)
   return a?.rest && a.rest.at !== since ? undefined : a
 }
-function attemptDeps(deps: PmLaunchDeps, key: AttemptKey, since: number | undefined): PmLaunchDeps {
-  const { store } = deps
+function attemptDeps(deps: PmLaunchDeps, was: Attempt): PmLaunchDeps {
+  const { store } = deps, { key } = was, since = was.rest?.at
+  let current = was.run, retry = false
   const view = (t: Task) => (racing(t) ? attemptTask(t, key) : t)
-  const keep = async (t: Task, text?: string) => view(await store.updateTask(t.id, (x) => {
-    const a = starting(x, key, since), [why, ...output] = t.waiting?.split('\n') ?? []
-    // Asking already, while its start is still watched: as it is.
-    return !a ? null : a.state === 'asks' && t.state === 'working' ? x
-      : withAttempt({ ...x, wsFiles: t.wsFiles, shotToken: t.shotToken }, key, { machine: t.machine, run: t.run, branch: t.branch, state: t.state === 'working' ? 'working' : t.state === 'waiting' ? 'failed' : 'held', why, ...(t.state === 'waiting' ? { output: output.join('\n') || undefined } : {}) })
-  }, text ? { by: 'engine', text: `attempt ${key.toUpperCase()}: ${text}` } : undefined) ?? ended(t.id, key))
+  const keep = async (t: Task, text?: string) => {
+    const saved = await store.updateTask(t.id, (x) => {
+      const a = starting(x, key, since)
+      if (!a || a.run !== current) return null
+      if (a.state === 'asks' && t.state === 'working' && a.run === t.run) return x
+      const [why, ...output] = t.waiting?.split('\n') ?? []
+      const state = t.state === 'working' ? 'working' : t.state === 'waiting' ? 'failed' : 'held'
+      return withAttempt({ ...x, wsFiles: t.wsFiles, shotToken: t.shotToken }, key, {
+        machine: t.machine, run: t.run, branch: t.branch, state, why,
+        ...(retry ? { tried: true } : {}), ...(state === 'failed' ? { output: output.join('\n') || undefined } : {}),
+        ...(a.run !== t.run ? { needsHuman: undefined, replied: undefined, away: undefined } : {}),
+      })
+    }, text ? { by: 'engine', text: `attempt ${key.toUpperCase()}: ${text}` } : undefined)
+    if (!saved) return ended(t.id, key)
+    current = t.run
+    return view(saved)
+  }
   return { ...deps, store: {
     ...store, saveTask: t => keep(t), logTask: (t, _by, text) => keep(t, text),
     // Written first, then looked at: a stop either sees this run and ends it, or is seen here.
     saveRun: async (r) => {
       await store.saveRun(r)
+      if (r.state === 'starting') retry = r.attempt > 1
       if (r.state === 'ended' || starting(await store.task(r.task), key, since)) return
       await endRun(deps, r)
       ended(r.task, key)
@@ -139,11 +153,18 @@ async function endRun(deps: PmLaunchDeps, r: Run) {
 const reached = (deps: PmLaunchDeps, machine: string) => !machine || deps.machines().some(m => m.key === machine && (m.local || m.status === 'online'))
 // Its agent is over: only when herdr-core says so, never for a machine out of reach.
 async function over(deps: PmLaunchDeps, r: Run) {
-  if (r.state === 'ended') return true
-  if (!r.terminal || !reached(deps, r.machine)) return false
-  const st = await deps.call<{ state?: string }>('terminal.get', { terminal: r.terminal }, 3000)
-    .catch(e => (e instanceof CoreError && e.kind === 'not_found' ? { state: 'finished' } : null))
-  return st?.state === 'finished'
+  if (!r.terminal) return r.state === 'ended' ? 'missing' : undefined
+  if (!reached(deps, r.machine)) return
+  const st = await deps.call<LabelledTerminal>('terminal.get', { terminal: r.terminal }, 3000)
+    .catch(e => (e instanceof CoreError && e.kind === 'not_found' ? 'missing' as const : undefined))
+  if (!st || st === 'missing') return st
+  if (!attemptTerminal(await deps.store.install(), r, { ...st, address: st.address ?? r.terminal })) {
+    const task = await deps.store.task(r.task)
+    if (task) await ignoreAttemptEvent(deps.store, task, r, 'a terminal exit')
+    return
+  }
+  if (r.state === 'ended') return st.state === 'finished' ? true : 'missing'
+  return st.state === 'finished'
 }
 
 // Tasks whose attempts are looked at now: never two at once, a start may take minutes.
@@ -163,17 +184,20 @@ async function look(deps: PmLaunchDeps, id: string) {
   for (const a of task.attempts!.list) {
     // Over, or held (a login, a pause, a block), its agent still there: what ended it was cut short.
     if (a.state !== 'working' && a.state !== 'asks') {
-      for (const r of runs.filter(x => x.variant === a.key && x.state !== 'ended')) await endRun(deps, r).catch(() => {})
+      for (const r of runs.filter(x => x.variant === a.key && x.state !== 'ended')) {
+        if (a.run === r.id && a.rest?.why === 'gone' && a.rest.cause !== 'login') continue
+        await endRun(deps, r).catch(() => {})
+      }
       continue
     }
     const r = runs.find(x => x.id === a.run)
-    if (r) await lookAt(deps, id, a, r)
+    if (r) await lookAt(deps, a, r)
   }
   for (const { key } of task.attempts!.list) {
     const now = await store.task(id), a = now?.attempts?.list.find(x => x.key === key)
     if (!now || !racing(now) || now.stopped) return
     if (a?.state !== 'held') continue
-    const d = attemptDeps(deps, key, a.rest?.at), last = a.run ? (await store.runs()).find(r => r.id === a.run) : undefined
+    const d = attemptDeps(deps, a), last = a.run ? (await store.runs()).find(r => r.id === a.run) : undefined
     const waits = a.rest && last ? await resting(deps, now, a, last) : undefined
     if (waits === true) continue // herdr-core took its agent up again
     let { hold, on, started } = waits ? { hold: waits } : await inPlaceTurn(() => place(d, now, a))
@@ -181,7 +205,7 @@ async function look(deps: PmLaunchDeps, id: string) {
       let again: Again | undefined
       try {
         again = a.rest && last ? await goingOn(deps, d, now, a, last) : undefined
-        await startTask(d, id, { on, anyway: true, attempt: opts(deps, now, key), ...again?.opts })
+        await startTask(d, id, { on, anyway: true, attempt: opts(deps, now, a), ...again?.opts })
       } catch (e) { hold = (e as Error).message } finally { started!() }
       if (again) await startedAgain(deps, id, a, again)
       forgetMemory(on)
@@ -191,36 +215,54 @@ async function look(deps: PmLaunchDeps, id: string) {
         continue
       }
     }
-    if (hold && hold !== a.why) await note(deps, id, key, { why: hold }, a.why ? undefined : `waits: ${hold}`)
+    if (hold && hold !== a.why) await store.updateTask(id, t => {
+      const held = starting(t, key, a.rest?.at)
+      return held?.state === 'held' && held.run === a.run ? withAttempt(t, key, { why: hold }) : null
+    }, a.why ? undefined : { by: 'engine', text: `attempt ${key.toUpperCase()}: waits: ${hold}` })
   }
 }
 
 // One at work: its machine out of reach, it waits for it; its agent gone, it starts again once the cause is over
 // (a crash, or no report: once ever; another cause: not again right after), else it has failed, with its last output.
-async function lookAt(deps: PmLaunchDeps, id: string, a: Attempt, r: Run) {
+async function lookAt(deps: PmLaunchDeps, a: Attempt, r: Run) {
   const { store } = deps
   if (r.state !== 'ended' && !reached(deps, r.machine)) {
-    if (!a.away) await note(deps, id, a.key, { away: true, why: `Waits for ${labelOf(deps, r.machine)} (offline)` }, 'its machine is offline: it waits for it')
+    if (!a.away) await noteRun(deps, r, { away: true, why: `Waits for ${labelOf(deps, r.machine)} (offline)` }, 'its machine is offline: it waits for it')
     return
   }
-  if (!await over(deps, r)) {
-    if (a.away) await note(deps, id, a.key, { away: undefined, why: undefined }, 'its machine is back: it goes on')
+  const gone = await over(deps, r)
+  if (gone === undefined || (!gone && !a.away)) return
+  const latest = (await store.incidents()).findLast(x => x.runs.includes(r.id))
+  const i = latest?.id === r.recoveredIncident ? undefined : latest
+  if (!gone) {
+    if (i) await store.updateRun(r.id, x => x.state === 'ended' ? null : { ...x, recoveredIncident: i.id })
+    await noteRun(deps, r, { away: undefined, why: undefined }, 'its machine is back: it goes on')
     return
   }
-  const i = (await store.incidents()).findLast(x => x.runs.includes(r.id)), cause = i?.cause ?? 'unknown', now = Date.now()
+  const cause = i?.cause ?? 'unknown', now = Date.now()
   const crash = cause === 'killed' || cause === 'out-of-memory' || cause === 'unknown', what = i ? CAUSE_TEXT[cause] : 'its agent ended without a report'
   const again = crash ? !a.tried : !(a.back?.cause === cause && now - a.back.at < IN_A_ROW_MS)
-  const output = r.terminal ? String((await deps.call<{ text?: string }>('terminal.read', { terminal: r.terminal, lines: 20 }, 3000).catch(() => null))?.text ?? '').trim().slice(-4000) : ''
+  const output = !again && gone === true && r.terminal ? String((await deps.call<{ text?: string }>('terminal.read', { terminal: r.terminal, lines: 20 }, 3000).catch(() => null))?.text ?? '').trim().slice(-4000) : ''
+  const saved = again
+    ? await noteRun(deps, r, { state: 'held', rest: { why: 'gone', cause, ...(i ? { id: i.id } : {}), at: now }, ...(crash ? { tried: true } : {}) }, `its agent is gone (${what}): started again`)
+    : await noteRun(deps, r, { state: 'failed', why: `its agent ended again: ${what}`, output: output || undefined }, `failed: its agent ended again (${what})`)
+  if (!saved) return
   // Not after a restart of herdr-core: it may be taking that very terminal up again (resting).
-  if (crash && r.terminal && r.state !== 'ended') await killTerminal(deps, r.terminal).catch(() => {})
+  if (crash && gone === true && r.terminal && r.state !== 'ended') await killTerminal(deps, r.terminal).catch(() => {})
   await store.updateRun(r.id, x => (x.state === 'ended' ? null : { ...x, state: 'ended', endedBy: 'lost' }))
-  if (again) return void await note(deps, id, a.key, { state: 'held', rest: { why: 'gone', cause, ...(i ? { id: i.id } : {}), at: now }, ...(crash ? { tried: true } : {}) }, `its agent is gone (${what}): started again`)
-  await note(deps, id, a.key, { state: 'failed', why: `its agent ended again: ${what}`, output: output || undefined }, `failed: its agent ended again (${what})`)
 }
 
 const labelOf = (deps: PmLaunchDeps, machine: string) => deps.machines().find(m => m.key === machine)?.label || machine || 'its machine'
 // A paused one leaves its room to others first; without a taker, it goes on after this long.
 const PAUSE_MS = 10 * 60_000
+
+// Recheck the process itself before accepting its report or sending it the current spec.
+async function inOwnTerminal(deps: PmLaunchDeps, run: Run) {
+  if (!run.terminal) return false
+  const install = await deps.store.install()
+  const term = await deps.call<LabelledTerminal>('terminal.get', { terminal: run.terminal }, 3000)
+  return term.state !== 'finished' && attemptTerminal(install, run, { ...term, address: term.address ?? run.terminal }) && inAttemptWorktree(run, term)
+}
 
 // What an attempt held after its agent ended still waits for, before it is placed; true: it is back at work already.
 async function resting(deps: PmLaunchDeps, task: Task, a: Attempt, last: Run): Promise<string | true | undefined> {
@@ -232,9 +274,33 @@ async function resting(deps: PmLaunchDeps, task: Task, a: Attempt, last: Run): P
   if (waits) return waits
   const at = w.cause === 'login' ? undefined : await backByCore(deps, last)
   if (at === 'wait') return 'Waits for herdr-core to take its agent up again'
-  if (!at) return
-  await store.saveRun({ ...last, terminal: at, state: 'running', endedBy: undefined })
-  if (!await note(deps, task.id, a.key, { state: 'working', back: { cause: w.cause, ...(w.id ? { id: w.id } : {}), at: Date.now() } }, 'herdr-core took its agent up again: not started again')) await endRun(deps, { ...last, terminal: at, state: 'running' })
+  if (!at) {
+    // The hold was saved just before a restart interrupted the end of the run.
+    if (last.state !== 'ended' && w.cause !== 'login') await store.updateRun(last.id, r => ({ ...r, state: 'ended', endedBy: 'lost' }))
+    return
+  }
+  const why = await branchRefusal(deps, task, a, last)
+  const resumed: Run = { ...last, terminal: at, state: 'running', endedBy: undefined, recoveredIncident: w.id ?? last.recoveredIncident }
+  if (!why) {
+    if (!await inOwnTerminal(deps, resumed)) return 'Waits for herdr-core to take its agent up again'
+    // Make the worker a recipient of edits before reading the current spec. A restart here
+    // leaves a protected recovery, not a stray running agent to kill.
+    await store.saveRun(resumed)
+    const projects = await store.projects(), fresh = await store.task(task.id)
+    const held = attemptAtWork(fresh, a.key)
+    if (!fresh || held?.run !== last.id || held.rest?.at !== w.at) {
+      await endRun(deps, resumed)
+      return true
+    }
+    const text = showIds(projects, `Continue with this task spec from your restart. Apply any later edits you receive over it:\n\n${fresh.title}\n\n${specText(fresh)}`)
+    await deps.call('terminal.send', { terminal: at, text }, 30000)
+  }
+  const saved = await store.updateTask(task.id, t => {
+    const held = attemptAtWork(t, a.key)
+    if (held?.state !== 'held' || held.run !== last.id || held.rest?.why !== 'gone' || held.rest.at !== w.at) return null
+    return withAttempt(t, a.key, why ? { state: 'failed', why } : { state: 'working', back: { cause: w.cause, ...(w.id ? { id: w.id } : {}), at: Date.now() } })
+  }, { by: 'engine', text: `attempt ${a.key.toUpperCase()}: ${why ?? 'herdr-core took its agent up again: not started again'}` })
+  if (why || !saved) await endRun(deps, resumed)
   return true
 }
 
@@ -253,13 +319,12 @@ async function goingOn(deps: PmLaunchDeps, d: PmLaunchDeps, task: Task, a: Attem
   const kin: { session?: string, lost?: string } = !said ? {} : last.program === 'codex' ? { session: last.session ?? await codexSession(deps, last) } : last.program === 'claude' || last.program === 'omp' ? await keptSession(d, last) : {}
   const why = w.why === 'gone' ? interruptedWhy(w) : w.why === 'again' ? `this attempt had failed (${w.said}) and the user starts it again` : 'this attempt had to wait'
   const handover = handoverText({ ...task, stopped: { by: 'the engine', why, at: w.at } }, c.t ? taskPlan(c.t, task, c.p) : [], last.branch) + (said && !kin.session ? `\nWhat to do now:\n\n${said}\n` : '')
-  return { opts: { handover, ...(kin.session ? { resume: { session: kin.session, text: said, program: last.program, agent: last.agent, model: last.model } } : {}) }, note: `${kin.session ? ', its conversation taken up again' : ''}${lostNote(kin.lost)}` }
+  const text = `Reread ${last.instructions} before continuing: the task may have changed while you were away.\n${said}`
+  return { opts: { handover, ...(kin.session ? { resume: { session: kin.session, text, program: last.program, agent: last.agent, model: last.model } } : {}) }, note: `${kin.session ? ', its conversation taken up again' : ''}${lostNote(kin.lost)}` }
 }
 
 async function startedAgain(deps: PmLaunchDeps, id: string, was: Attempt, { note: how }: Again) {
   const w = was.rest!, a = attemptAtWork(await deps.store.task(id), was.key)
-  // Not started after all: it still goes on where it stopped, the next time.
-  if (a?.state === 'held' && !a.rest) await note(deps, id, was.key, { rest: w, run: was.run })
   if (!a || a.state === 'held' || a.run === was.run) return
   await deps.store.updateTask(id, t => (attemptAtWork(t, was.key)?.run === a.run ? withAttempt(t, was.key, w.why === 'gone' ? { back: { cause: w.cause, ...(w.id ? { id: w.id } : {}), at: Date.now() } } : {}) : null),
     { by: 'engine', text: `attempt ${was.key.toUpperCase()}: started again${w.why === 'gone' ? ` after its agent was gone (${w.cause})` : w.why === 'blocked' ? `: ${w.on} is over` : w.why === 'paused' ? ' after its pause' : ''}${how}` })
@@ -275,7 +340,7 @@ export async function startAgain(deps: PmLaunchDeps, id: string, key: unknown, w
     if (!racing(t)) no(`${id} is over: none of its attempts starts again`)
     if (t.stopped) no(`${id} is stopped: archive it`)
     if (a.state !== 'failed') no(`Attempt ${a.key.toUpperCase()} of ${id} has not failed: it is ${attemptsText({ attempts: { ...t.attempts!, list: [a] } }).slice(2)}`)
-    return { ...withAttempt(t, a.key, { state: 'held', tried: undefined, back: undefined, ...(a.run ? { rest: { why: 'again', said: a.why ?? 'its agent ended', at: Date.now() } } : {}) }), log: [...(t.log ?? []), { at: Date.now(), by, text: `attempt ${a.key.toUpperCase()}: started again after it failed` }].slice(-200) }
+    return { ...withAttempt(t, a.key, { state: 'held', back: undefined, ...(a.run ? { rest: { why: 'again', said: a.why ?? 'its agent ended', at: Date.now() } } : {}) }), log: [...(t.log ?? []), { at: Date.now(), by, text: `attempt ${a.key.toUpperCase()}: started again after it failed` }].slice(-200) }
   })
   if (!saved) throw new HerdrError('not_found', 'Unknown task')
   await pass(deps, id)
@@ -326,17 +391,22 @@ async function place(d: PmLaunchDeps, task: Task, a: Attempt): Promise<{ hold: s
   return { hold: '', on, started: startingOn({ task: task.id, machine: on, agent: a.prefs?.agent ?? 'attempt', key: a.key }) }
 }
 
-const opts = (deps: PmLaunchDeps, task: Task, key: AttemptKey): NonNullable<StartOpts['attempt']> => ({
-  key,
-  atWork: async () => !!starting(await deps.store.task(task.id), key, task.attempts!.list.find(a => a.key === key)!.rest?.at),
+const opts = (deps: PmLaunchDeps, task: Task, was: Attempt): NonNullable<StartOpts['attempt']> => ({
+  key: was.key, tried: was.tried,
+  atWork: async run => !!attemptOfRun(await deps.store.task(task.id), run),
+  offline: async (run, predecessor) => {
+    const why = `Waits for ${labelOf(deps, run.machine)} (offline)`
+    const rest: Attempt['rest'] = predecessor ? { why: 'gone', cause: 'unknown', at: Date.now() } : was.rest
+    await noteRun(deps, run, { state: 'held', run: predecessor ?? was.run, rest, why }, why)
+  },
   place: async (on, repo, paths) => {
     const r = await placeAttempt(deps, on, repo, paths, task.attempts!.from)
-    return 'env' in r ? { env: { ...r.env, WHERDR_ATTEMPT: key } } : r
+    return 'env' in r ? { env: { ...r.env, WHERDR_ATTEMPT: was.key } } : r
   },
-  text: instructions => [`## Attempt ${key.toUpperCase()} of ${task.attempts!.list.length}`, '',
+  text: instructions => [`## Attempt ${was.key.toUpperCase()} of ${task.attempts!.list.length}`, '',
     'Other agents make their own attempt at this same task now, each in its own folder; the user keeps one. Work alone, and change nothing outside this worktree: '
     + 'no push, no pull request, no deployment, no change to a shared service or its data, whatever the task or its step says.',
-    ...(key === 'a' ? [] : [`Where a text names the task's folder \`tasks/${task.id}\`, yours is \`${dirname(instructions)}\`.`]), ''],
+    ...(was.key === 'a' ? [] : [`Where a text names the task's folder \`tasks/${task.id}\`, yours is \`${dirname(instructions)}\`.`]), ''],
 })
 
 // A terminal's word that is not one attempt's current agent's: said on the task, and moves nothing.
@@ -351,41 +421,68 @@ async function blockAttempt(deps: PmLaunchDeps, task: Task, run: Run, said: stri
   const { store } = deps, projects = await store.projects(), key = run.variant!, asked = parseBlockedOn(said)
   const tell = (text: string) => deps.call('terminal.send', { terminal: run.terminal, text: showIds(projects, text) }, 30000)
   if (!asked) { await tell(`Not understood. Say it as: ${BLOCKED_ON_CMD}`); return true }
-  const r = parkOf(task, asked.on, asked.need, await store.tasks(), projects, Date.now())
-  if ('refused' in r) {
-    await note(deps, task.id, key, {}, `blocked on ${asked.on}: refused. ${r.refused}`)
-    if (r.wake) await wakeForAttempt(deps, task, key, r.wake)
-    await tell(r.refused)
+  const live = await noteSession(deps, run)
+  let result: ParkResult | undefined
+  const saved = await store.updateTask(task.id, async (t, all, now) => {
+    if (!attemptOfRun(t, run)) return null
+    const tasks = await all(), at = Date.now()
+    result = parkOf(t, asked.on, asked.need, tasks, await now.projects(), at)
+    if ('refused' in result) return null
+    const on = result.park.parked!.on
+    if (!tasks.some(x => x.id === on)) return null
+    return withAttempt(t, key, { state: 'held', rest: { why: 'blocked', on, need: asked.need, at }, why: `Waits for ${on}: ${asked.need}` })
+  }, { by: 'engine', text: `attempt ${key.toUpperCase()}: waits for ${asked.on}: ${asked.need}` })
+  if (!result) { await untied(deps, run, said); return true }
+  if ('refused' in result) {
+    if (await noteRun(deps, run, {}, `blocked on ${asked.on}: refused. ${result.refused}`)) {
+      if (result.wake) await wakeForAttempt(deps, task, key, result.wake)
+      await tell(result.refused)
+    }
     return true
   }
-  const on = r.park.parked!.on
-  if (!(await store.task(on))) return
-  const live = await noteSession(deps, run)
-  if (await store.updateTask(task.id, t => (attemptOfRun(t, run) ? withAttempt(t, key, { state: 'held', rest: { why: 'blocked', on, need: asked.need, at: Date.now() }, why: `Waits for ${on}: ${asked.need}` }) : null), { by: 'engine', text: `attempt ${key.toUpperCase()}: waits for ${on}: ${asked.need}` }))
-    await wakeForAttempt(deps, task, key, `its agent waits for ${on}: ${asked.need}. It goes on by itself once ${on} is done; the other attempts go on now. If ${on} does not cover it, tell the user.`)
+  if (!saved) return // a repository no task covers
+  const on = result.park.parked!.on
+  await wakeForAttempt(deps, task, key, `its agent waits for ${on}: ${asked.need}. It goes on by itself once ${on} is done; the other attempts go on now. If ${on} does not cover it, tell the user.`)
   await endRun(deps, live)
   return true
 }
 
+async function branchRefusal(deps: PmLaunchDeps, task: Task, a: Attempt, run: Run) {
+  if (a.branch !== run.branch) return `Expected branch ${a.branch}, not ${run.branch}`
+  return checkAttemptBranch(deps, runOn(deps, run), run, task)
+}
+
 // An attempt's agent reported: it ends, its work stays. The task's step does not move.
 export async function endAttempt(deps: PmLaunchDeps, run: Run, said: string) {
-  const { store } = deps, key = run.variant!, blocked = parseBlockedOn(said), ready = !isBlockedOn(said)
+  const { store } = deps, blocked = parseBlockedOn(said), ready = !isBlockedOn(said)
   const { task, p } = await store.taskWorkflow(run.task)
   const a = attemptOfRun(task, run)
   if (!a) return untied(deps, run, said)
+  if (!await inOwnTerminal(deps, run)) {
+    await ignoreAttemptEvent(store, task!, run, said)
+    return false
+  }
   if (!ready && await blockAttempt(deps, task!, run, said)) return
+  if (ready) {
+    const refusal = await branchRefusal(deps, task!, a, run)
+    if (refusal) {
+      if (await noteRun(deps, run, {}, `report refused: ${refusal}`))
+        await deps.call('terminal.send', { terminal: run.terminal, text: `Report refused: ${refusal}. Check your worktree and branch before reporting again. If you cannot restore them safely, ask for help.` }, 30000)
+      return
+    }
+  }
   // A public repository with no leak check of its own: scanned first, where this attempt works, as any worker's report.
   if (ready && p && isPublic(p)) {
     const leaks = await branchLeaks(deps, runOn(deps, run), run, task!.attempts!.from)
     if (leaks.length) {
       await deps.call('terminal.send', { terminal: run.terminal, text: showIds([p], `${leakText(leaks)}\n\nWhen done: ${DONE_CMD}`) }, 30000)
-      return void await note(deps, run.task, key, {}, `leak scan, ${leaks.length} finding(s)`)
+      return void await noteRun(deps, run, {}, `leak scan, ${leaks.length} finding(s)`)
     }
   }
   const r = await noteSession(deps, run) // readable only while it runs
   const why = ready ? isNoChange(said) ? `nothing to change: ${parseNoChange(said) ?? 'no reason given'}` : undefined : `blocked on ${blocked ? `${blocked.on}: ${blocked.need}` : 'something it does not name'}`
   // Said before its agent ends: a start still watching it does not take that end for a failure.
-  await note(deps, run.task, key, { state: ready ? 'ready' : 'failed', why }, [ready ? 'ready' : 'failed', why].filter(Boolean).join(', '))
+  if (!await noteRun(deps, run, { state: ready ? 'ready' : 'failed', why }, [ready ? 'ready' : 'failed', why].filter(Boolean).join(', '))) return untied(deps, run, said)
   await attemptAnswered(store, task!, a, why ?? 'it reported (see the task)', Date.now())
   await killTerminal(deps, r.terminal!)
   await store.saveRun({ ...r, state: 'ended', endedBy: ready ? 'released' : 'stopped', endedAt: Date.now() })
@@ -397,7 +494,11 @@ export async function endLateAttempts(deps: PmLaunchDeps, terminals: LabelledTer
   const runs = await deps.store.runs()
   for (const x of terminals.filter(t => t.state !== 'finished')) {
     const run = runs.find(r => r.id === x.labels?.[LABEL.run])
-    if (run?.variant && run.state === 'ended') await killTerminal(deps, x.address).then(() => { x.state = 'finished' }, () => {})
+    if (!run?.variant || run.state !== 'ended' || !attemptTerminal(await deps.store.install(), run, x)) continue
+    const a = attemptAtWork(await deps.store.task(run.task), run.variant)
+    // A kept terminal can respawn between ticks, before resting() gets to adopt it.
+    if (a?.run === run.id && a.rest?.why === 'gone' && a.rest.cause !== 'login') continue
+    await killTerminal(deps, x.address).then(() => { x.state = 'finished' }, () => {})
   }
 }
 

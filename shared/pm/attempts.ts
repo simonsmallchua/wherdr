@@ -52,7 +52,7 @@ export type AttemptKey = (typeof ATTEMPTS)[number]
 export const attemptName = (name: string, key: AttemptKey = 'a') => key === 'a' ? name : `${name}.${key}`
 
 // What its agent asks the user. text: after "Attempt B "; full: a question's whole message.
-export interface AttemptAsk { kind: 'question' | 'permission', at: number, text: string, full?: string }
+export interface AttemptAsk { kind: 'question' | 'permission', at: number, text: string, full?: string, promptHash?: string }
 // Why one that had an agent is held: its agent is gone (cause; id: its incident), it waits for another
 // task (on), a coordinator paused it to free its machine, or the user starts it again after `said`.
 export type AttemptRest = { why: 'gone', cause: Cause, id?: string, at: number } | { why: 'blocked', on: string, need: string, at: number }
@@ -63,6 +63,7 @@ export type AttemptRest = { why: 'gone', cause: Cause, id?: string, at: number }
 export interface Attempt {
   key: AttemptKey, state: 'held' | 'working' | 'asks' | 'ready' | 'failed', prefs?: Prefs, machine?: string, run?: string, branch?: string, why?: string
   asks?: AttemptAsk
+  questionAck?: { run: string, at: number, promptHash?: string } // only while that agent's question label remains
   needsHuman?: NeedsHuman
   replied?: { at: number } // the user's direct reply to its agent, not answered yet
   rest?: AttemptRest
@@ -116,10 +117,10 @@ export const racingRefusal = (t: Pick<Task, 'id' | 'attempts' | 'step'>) =>
 // The attempt while it may still start or work: never one that ended, or whose task was stopped or archived.
 export const attemptAtWork = (t: Task | null | undefined, key: AttemptKey) =>
   t && racing(t) && !t.stopped ? openAttempts(t).find(a => a.key === key) : undefined
-// The same, while that run is the one it records: an older agent's word is not its own.
-export const attemptOfRun = (t: Task | null | undefined, r: Pick<Run, 'id' | 'variant'>) => {
-  const a = r.variant && attemptAtWork(t, r.variant)
-  return a && a.run === r.id ? a : undefined
+// Only the current speaking agent: a held attempt still records its old run, but accepts none of its events.
+export const attemptOfRun = (t: Task | null | undefined, r: Pick<Run, 'id' | 'task' | 'variant'>) => {
+  const a = t?.id === r.task && r.variant && attemptAtWork(t, r.variant)
+  return a && a.run === r.id && (a.state === 'working' || a.state === 'asks') ? a : undefined
 }
 // The run of each attempt: the one it records, and any that still runs.
 export const attemptRuns = <R extends RunFacts>(runs: readonly R[], t: Pick<Task, 'id' | 'attempts'>) =>

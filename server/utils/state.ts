@@ -208,7 +208,7 @@ export async function poll() {
   corePreviews().apply(state.panes)
   coreMetadata.apply(state.panes)
   // A task's question or permission gone from its agent leaves Tasks to review now (pmMechanic.ts).
-  if (state.ok !== false) { const panes = state.panes; void import('./pmMechanic').then(m => m.clearGoneWaits(pmStore(), panes)).catch(() => {}) }
+  if (state.ok !== false) { const panes = state.panes; void import('./pmMechanic').then(m => m.clearGoneWaits(pmStore(), panes, hcCall)).catch(() => {}) }
   const json = JSON.stringify(state)
   if (json !== stateJson) { stateJson = json; broadcastState() }
 }
