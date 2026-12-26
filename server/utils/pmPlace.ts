@@ -3,6 +3,7 @@
 // then placeTask picks one or holds the start with each machine's reason.
 import { isDeepStrictEqual } from 'node:util'
 import { HerdrError } from './herdr'
+import { TEMPORARY } from './coreCreate'
 import { PAUSED, allowedMachines, isPaused, preferredMachineOf, taskMachine, type Project } from '../../shared/pm/project'
 import { machineLine, machineNow, placeTask, type Candidate, type Estimate, type MachineView, type Placement } from '../../shared/pm/placement'
 import { isThrottleHold, throttleHit, throttleHold, throttleOf } from '../../shared/pm/throttle'
@@ -57,7 +58,8 @@ async function inventory(deps: PmLaunchDeps): Promise<Inventory> {
 interface Inventory { listed: CoreMachine[] | null, known: MachineInfo[] }
 function machineState({ known, listed }: Inventory, key: string) {
   const m = known.find(x => x.key === key)
-  return { label: m?.label ?? key, online: !!m && (m.local || (listed ? listed.some(x => x.name === m.label && x.state === 'connected') : m.status === 'online')) }
+  const temporary = !!m?.temporary || !!listed?.some(x => x.name === m?.label && x.temporary)
+  return { label: m?.label ?? key, temporary, online: !!m && (m.local || (listed ? listed.some(x => x.name === m.label && x.state === 'connected') : m.status === 'online')) }
 }
 
 // The same selection policy for a launch and Next; the read-only preview
@@ -79,9 +81,9 @@ async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, 
   // The named agents its worker and reviewer use: a machine without one takes nothing.
   const named = await namedAgents(), needed = t ? taskAgents(t, task, named) : []
   const candidates = await Promise.all((pinned === undefined ? allowedMachines(p) : [pinned]).map(async (key): Promise<Candidate> => {
-    const { label, online } = machineState(machines, key)
+    const { label, online, temporary } = machineState(machines, key)
     const paused = fresh && isPaused(p, key)
-    const wait = paused ? PAUSED : agentsMissing(needed, named, key) ?? waits[key] ?? (fresh ? roomWaits.get(key)?.[0]?.text : undefined)
+    const wait = temporary ? TEMPORARY : paused ? PAUSED : agentsMissing(needed, named, key) ?? waits[key] ?? (fresh ? roomWaits.get(key)?.[0]?.text : undefined)
     // The readiness exemption belongs to the original clone, not the Home preference.
     let notReady = '', unchecked = false
     if (online && fresh && !wait && key !== p.machine) {
@@ -175,9 +177,9 @@ async function machineViews(deps: PmLaunchDeps, p: Project, now: number, machine
   const [settings, { waits }] = await Promise.all([readMemorySettings(), paceOf(deps.store, p, undefined, now).catch(() => ({ waits: {} as Record<string, string> }))])
   const homeKey = preferredMachineOf(p), throttle = throttleOf(p)
   return Promise.all(allowedMachines(p).map(async (key) => {
-    const { label, online } = machineState(machines, key)
+    const { label, online, temporary } = machineState(machines, key)
     const ready = key === p.machine ? '' : lastReadiness(p.key, key)
-    const paused = isPaused(p, key), wait = waits[key] ?? roomWaits.get(key)?.[0]?.text ?? (ready ? `not ready (${ready})` : undefined)
+    const paused = isPaused(p, key), wait = (temporary ? TEMPORARY : undefined) ?? waits[key] ?? roomWaits.get(key)?.[0]?.text ?? (ready ? `not ready (${ready})` : undefined)
     const [capacity, running] = online ? await Promise.all([machineCapacity(deps, key), atWork(deps.store, key).catch(() => null)]) : [null, undefined] as const
     const blocked = wait ?? (running === null ? 'could not read agents at work' : undefined)
     return {

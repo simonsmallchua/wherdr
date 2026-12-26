@@ -36,7 +36,7 @@ On the machine to add:
 A machine herdr-core lists as `temporary` (`hc machine add --temp`, or the environment that
 [Check recipe](environments.md#check-recipe) links by its recipe's own command) is on no machine tab
 and is not offered in **New**, for a project's machines or for quotas. **Settings › Machines** still
-shows its card, so one left over can be seen. Its terminals, if any, show under **All**.
+shows its card, so one left over can be seen. No project can be given one, and no task starts on one. Its terminals, if any, show under **All**.
 
 ## Manage machines
 

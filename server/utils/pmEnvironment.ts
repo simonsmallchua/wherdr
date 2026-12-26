@@ -150,20 +150,27 @@ async function work(deps: Deps, r: EnvRecord) {
       const { via, unlimited } = madeOf((await runScript(deps, r, 'create')).text)
       if (!await find()) throw new Error('create ended well, but list does not show the environment')
       await save({ unlimited })
-      const p = await deps.store.project(r.project)
-      if (p?.addedAt !== r.addedAt) throw new Error('its project was removed')
-      if (!r.error) await tryEnv(deps, linkOf(r), via, p, save)
+      const project = async () => {
+        const p = await deps.store.project(r.project)
+        if (p?.addedAt !== r.addedAt) throw new Error('its project was removed')
+        return p
+      }
+      await project()
+      if (!r.error) await tryEnv(deps, linkOf(r), via, project, save)
       await save({ state: 'destroying' })
     } catch (e) { await save({ state: 'destroying', error: said(e) }) }
   }
   try {
-    await runScript(deps, r, 'destroy')
-    if (await find()) throw new Error(`destroy ended well, but list still shows ${r.id}`)
+    if (r.state !== 'forgetting') {
+      await runScript(deps, r, 'destroy')
+      if (await find()) throw new Error(`destroy ended well, but list still shows ${r.id}`)
+      await save({ state: 'forgetting', stuck: undefined, next: undefined, tries: undefined }) // proven: its computer is not asked again
+    }
     await forgetEnv(deps, linkOf(r)) // once nothing answers there, so that no late link can come
     await close()
   } catch (e) {
     const tries = (r.tries ?? 0) + 1
-    await save({ state: 'destroying', stuck: said(e), tries, next: Date.now() + Math.min(30_000 * 2 ** (tries - 1), 600_000) })
+    await save({ state: r.state === 'forgetting' ? r.state : 'destroying', stuck: said(e), tries, next: Date.now() + Math.min(30_000 * 2 ** (tries - 1), 600_000) })
   }
 }
 // The caller took the id (`active`). now: envTick's. Its record is read once the id is taken: the action before it has ended, and saved.
@@ -171,7 +178,7 @@ async function run(deps: Deps, id: string, now?: number) {
   try {
     const r = (await deps.store.envs()).find(x => x.id === id)
     if (!r || r.state === 'gone' || (now && r.next && r.next > now)) return
-    const cut = now && r.state !== 'destroying'
+    const cut = now && r.state !== 'destroying' && r.state !== 'forgetting'
     await work(deps, cut ? { ...r, state: r.state === 'checking' ? r.state : 'destroying', error: 'wherdr restarted during the check' } : r)
   } catch (e) { console.warn(`[pm] environment ${id}: ${said(e)}`) } // its record stays open: envTick goes on
   finally { active.delete(id) }
@@ -187,7 +194,7 @@ export async function envChecks(store: PmStore, key: unknown): Promise<EnvCheck[
   return (await store.envs()).filter(r => r.project === p.key && r.addedAt === p.addedAt)
     .map((r) => {
       const { files: _f, addedAt: _a, project: _p, v: _v, tries: _t, computer: _c, install, ...check } = r
-      return { ...check, ...(r.stuck ? { byHand: `sh ~/${HOME_DIR}/${r.id}/run ${r.id} ${markOf(r)} destroy hand WHERDR_INSTALL_ID=${install} WHERDR_ENV_ID=${r.id}` } : {}) }
+      return { ...check, ...(r.stuck && r.state !== 'forgetting' ? { byHand: `sh ~/${HOME_DIR}/${r.id}/run ${r.id} ${markOf(r)} destroy hand WHERDR_INSTALL_ID=${install} WHERDR_ENV_ID=${r.id}` } : {}) }
     })
 }
 

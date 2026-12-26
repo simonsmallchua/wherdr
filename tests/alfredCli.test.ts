@@ -313,6 +313,9 @@ describe('runAlfredCommand', () => {
     await run('project', 'add', 'WEB', '--machine', '', '--path', '/src/web', '--apply')
     await expect(run('project', 'machine', 'add', 'WEB', 'this', '--clone', '/src/web')).rejects.toThrow('this machine is the project\'s own machine')
     await expect(run('project', 'machine', 'add', 'WEB', 'Mac', '--clone', 'relative')).rejects.toThrow('clones.mac')
+    machines.push({ key: 'tmp', label: 'env-1', local: false, status: 'online', temporary: true } as never)
+    await expect(run('project', 'machine', 'add', 'WEB', 'env-1', '--clone', '~/project')).rejects.toThrow('env-1 is a temporary machine')
+    machines.pop()
     expect(await run('project', 'machine', 'add', 'WEB', 'Mac', '--clone', '~/project')).toMatchObject({
       dryRun: true, change: ['project WEB: its tasks may run on Mac, in its clone ~/project', 'then the readiness check of Mac runs (read-only)'], remote: expect.stringContaining('Mac'),
     })

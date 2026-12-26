@@ -3,11 +3,12 @@
 // files, or what changed since the user's yes, and Approve; approved, Check recipe makes an
 // environment and removes it (its last check is followed while it is open). A base branch
 // origin lacks is said, with a way to its setting (`base`). inherits: the workspace it is from.
+// folder: that of the user's files for this project (envFolder).
 import type { EnvRecipeView } from '#shared/pm/envRecipe'
 import type { EnvCheck } from '#shared/pm/environment'
 import { envBudget, envDiff } from '~/utils/envDiff'
 
-const props = defineProps<{ project: string, inherits?: string, auto?: boolean }>()
+const props = defineProps<{ project: string, folder: string, inherits?: string, auto?: boolean }>()
 const emit = defineEmits<{ base: [] }>()
 interface View { base: string, commit: string, recipes: EnvRecipeView[] }
 const view = shallowRef<View>()
@@ -44,6 +45,7 @@ function checkText(c: EnvCheck) {
   if (c.state === 'cloning') return { dot: 'working', text: tl(`Sending your files and cloning the project into the environment on ${on}`) }
   if (c.state === 'testing') return { dot: 'working', text: tl(`Checking that the environment on ${on} is ready for the project`) }
   if (c.state === 'destroying' && !c.stuck) return { dot: 'working', text: tl(`Removing the environment from ${on}`) }
+  if (c.state === 'forgetting') return c.stuck ? { dot: 'blocked', text: tl(`Environment ${c.id} is gone from ${on}, but its machine is still in herdr-core. Next try at ${time(c.next ?? c.at)}.`) } : { dot: 'working', text: tl(`Removed from ${on}, forgetting its machine`) }
   if (c.stuck) return { dot: 'blocked', text: tl(`Environment ${c.id} is not removed from ${on} yet. Next try at ${time(c.next ?? c.at)}.`) }
   const when = `${new Date(c.at).toLocaleDateString()} ${time(c.at)}`
   return c.error ? { dot: 'blocked', text: c.strays?.length ? tl(`Check failed on ${on}, ${when}.`) : tl(`Check failed on ${on}, ${when}. Nothing is left there.`) } : { dot: 'done', text: c.sent ? tl(`Works on ${on}, ${when}: made, linked, ready for the project, removed, gone.`) : tl(`An earlier version of this check passed on ${on}, ${when}: made, listed, removed, gone.`) }
@@ -102,7 +104,7 @@ const rows = computed(() => { const left = envBudget(); return view.value?.recip
       <UButton v-if="r.hash && !r.approved" color="primary" size="lg" class="min-h-[44px] justify-self-start" :loading="busy === r.name" :disabled="busy !== ''" data-testid="env-approve" @click="approve(r)">{{ r.was ? tl('Approve these changes') : tl('Approve these files') }}</UButton>
       <template v-if="r.approved">
         <UButton color="neutral" variant="outline" size="lg" class="min-h-[44px] justify-self-start" icon="i-lucide-flask-conical" :loading="busy === r.name || (!!c && c.state !== 'gone')" :disabled="busy !== '' || lockOff || envMachine === undefined || !settingsLoaded || (!!c && c.state !== 'gone')" data-testid="env-check" @click="check(r)">{{ tl('Check recipe') }}</UButton>
-        <small class="muted" data-testid="env-check-hint">{{ lockOff ? tl('Turn on the passkey lock first: Settings › Security. Only a signed-in user runs a recipe.') : envMachine === undefined ? tl('Choose the computer first: Settings › Projects › Environments run on.') : tl(`Makes an environment, links it as a temporary machine, sends it your files of projects/env-files/${project} (wherdr's data folder), clones the project, checks that it is ready, removes it and checks that it is gone. Can take several minutes.`) }}</small>
+        <small class="muted" data-testid="env-check-hint">{{ lockOff ? tl('Turn on the passkey lock first: Settings › Security. Only a signed-in user runs a recipe.') : envMachine === undefined ? tl('Choose the computer first: Settings › Projects › Environments run on.') : tl(`Makes an environment, links it as a temporary machine, sends it your files of projects/env-files/${folder} (wherdr's data folder), clones the project, checks that it is ready, removes it and checks that it is gone. Can take several minutes.`) }}</small>
       </template>
       <EnvCheckState v-if="c" :check="c" />
     </section>

@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { READY_SCRIPT, readyOf, readyRefusal, sameRepo } from '../shared/pm/ready'
+import { READY_SCRIPT, readyCut, readyOf, readyRefusal, sameRepo } from '../shared/pm/ready'
 import { ensureReady, readiness } from '../server/utils/pmReady'
 import type { PmLaunchDeps } from '../server/utils/pmLaunch'
 import type { Project } from '../shared/pm/project'
@@ -79,6 +79,7 @@ describe('READY_SCRIPT', () => {
       })
       expect(out).toContain('node ok v22.23.0 want=22\n')
       expect(out).toContain('npm ok 10.9.0\n')
+      expect(readyCut({ code: 0, out })).toBeUndefined()
       expect(readyRefusal(readyOf(out, ''))).not.toContain('node:')
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
@@ -100,13 +101,13 @@ describe('ensureReady', () => {
   const relay = { type: 'work', prefs: { browser: 'relay' } } as Task
 
   // A machine whose relay is not registered: the script's relay argument decides what it prints.
-  function setup() {
+  function setup(result: object = { code: 0 }, end = 'end') {
     const checks: string[] = []
     const call = async (_: string, p: { argv: string[] }) => {
       const isReady = p.argv[2]!.includes('relay=$6')
       if (isReady) checks.push(p.argv[9]!)
-      const lines = isReady ? `clone ok ${ORIGIN}\n${p.argv[9] === '1' ? 'relay fail not registered' : ''}` : ORIGIN
-      return { code: 0, stdout: Buffer.from(lines).toString('base64') }
+      const lines = isReady ? `clone ok ${ORIGIN}\n${p.argv[9] === '1' ? 'relay fail not registered\n' : ''}${end}` : ORIGIN
+      return { ...(isReady ? result : { code: 0 }), stdout: Buffer.from(lines).toString('base64') }
     }
     const deps = { call, machines: () => [{ key: '', label: 'Home', local: true, status: 'online' }, { key: 'm', label: 'M', local: true, status: 'online' }] } as unknown as PmLaunchDeps
     return { deps, checks }
@@ -120,5 +121,14 @@ describe('ensureReady', () => {
     expect(await readiness(deps, project, template, plain, 'm')).toBe('')
     expect(await readiness(deps, project, template, relay, 'm')).toBe('browser relay: not registered')
     expect(checks).toEqual(['0', '1'])
+  })
+
+  it.each([
+    ['too long', { code: null, timed_out: true }, '', 'it took too long'],
+    ['killed', { code: 137 }, '', 'exit 137'],
+    ['ended early', { code: 0 }, '', 'no full answer'],
+  ])('a check %s with only rows that pass is not ready', async (_n, result, end, why) => {
+    const { deps } = setup(result, end), p = { ...project, key: `P${result.code}` }
+    await expect(ensureReady(deps, p, template, plain, 'm', '/work/project')).rejects.toThrow(`the check did not finish (${why})`)
   })
 })

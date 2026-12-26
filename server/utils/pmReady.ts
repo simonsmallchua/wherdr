@@ -6,7 +6,7 @@ import { HerdrError } from './herdr'
 import { shq } from './fsx'
 import { PATH_SETUP, homeOf, machineOn } from './coreCreate'
 import { exec, wherdrBase, type PmLaunchDeps } from './pmLaunch'
-import { READY_SCRIPT, readyOf, readyRefusal, type Readiness } from '../../shared/pm/ready'
+import { READY_SCRIPT, readyCut, readyName, readyOf, readyRefusal, type Readiness } from '../../shared/pm/ready'
 import { prefOf, reviewerPlan, shotStep, taskBase, taskPlan, workerPlan, type Task } from '../../shared/pm/run'
 import { namedAgents } from './settings'
 import { cloneOn, type Project } from '../../shared/pm/project'
@@ -39,7 +39,8 @@ export const lastReadiness = (project: string, machine: string) => {
 
 // Runs READY_SCRIPT for a task of the project (none: a task of its workflow's
 // first type, without the visual checks). wherdr: its address, for a visual task.
-async function probe(deps: Pick<PmLaunchDeps, 'call'>, p: Project, t: Template | null, task: Task | undefined, on: string | undefined, clone: string, origin: string, wherdr = '') {
+type Run = (script: string, args: string[], timeout: number) => ReturnType<typeof exec>
+async function probe(run: Run, p: Project, t: Template | null, task: Task | undefined, clone: string, origin: string | undefined, wherdr = '') {
   const visual = !!task && !!t && !!shotStep(t, task.type)
   const type = task?.type ?? Object.keys(t?.taskTypes ?? {})[0]
   const as = task ?? (type ? { type } as Task : undefined)
@@ -48,20 +49,37 @@ async function probe(deps: Pick<PmLaunchDeps, 'call'>, p: Project, t: Template |
   const gh = !!t && !!as && taskPlan(t, as, p).some(s => s.action?.kind.startsWith('github.'))
   const base = as ? taskBase(as, p) ?? '' : p.base ?? ''
   const args = [clone, base, visual ? wherdr : '', gh ? '1' : '0', visual ? '1' : '0', needsRelay(t, task) ? '1' : '0', ...programs]
-  const r = await exec(deps, on, `${PATH_SETUP}\nWHERDR_PM_DIR=${shq(pmDir())}\n${READY_SCRIPT}`, args, undefined, 90).catch(() => ({ out: '' }))
-  const ready = readyOf(r.out, origin)
-  const refused = readyRefusal(ready)
-  return { ...ready, ...(refused ? { refused } : {}) }
+  const r = await run(`${PATH_SETUP}\nWHERDR_PM_DIR=${shq(pmDir())}\n${READY_SCRIPT}`, args, 90).catch(() => ({ code: null, out: '' }))
+  const ready = readyOf(r.out, origin), cut = ready.items.length ? readyCut(r) : undefined
+  return { ...ready, cut: cut && `the check did not finish (${cut})` }
 }
 
-// A project's environment, just made (pmEnvLink.ts). Nothing is kept: it goes at once.
-export const envReady = (deps: Pick<PmLaunchDeps, 'call'>, p: Project, t: Template | null, on: string, clone: string, origin: string) => probe(deps, p, t, undefined, on, clone, origin)
+// What a program said in an environment, in words of our own: its text can hold a login (an address rewritten by the user's .gitconfig).
+const SAYS: [RegExp, string][] = [
+  [/could not read (username|password)|terminal prompts disabled/i, 'it asks for a login'],
+  [/permission denied|authentication failed|access denied|marked as read only|\b40[13]\b/i, 'the login was refused'],
+  [/host key verification failed/i, 'its host is not in .ssh/known_hosts'],
+  [/cannot run ssh|ssh: not found/i, 'ssh is not installed there'],
+  [/could not resolve|failed to connect|could not connect|unable to connect|connection (refused|timed out)/i, 'it cannot be reached'],
+  [/not found|does not exist|not appear to be a git repository/i, 'it was not found'],
+  [/could not read from remote|and the repository exists/i, 'it has no login that works there, or it was not found'], // git's last lines, whatever the cause
+]
+export const plainly = (said: string) => SAYS.find(([re]) => re.test(said))?.[1] ?? 'it failed'
+
+// Why a project's environment, just made and cloned (pmEnvLink.ts), is not ready. Nothing is kept: it goes at once.
+export async function envRefusal(run: Run, p: Project, t: Template | null, clone: string) {
+  const { cut, ...ready } = await probe(run, p, t, undefined, clone, undefined)
+  if (!ready.items.length) return readyRefusal(ready)
+  const failed = ready.items.filter(i => !i.ok).map(i => `${readyName(i.id)}: ${i.id === 'disk' || i.id.startsWith('agent:') ? i.detail : plainly(i.detail)}`)
+  return [...failed, ...(cut ? [cut] : [])].join('; ') || undefined
+}
 
 // A machine's check: its result is kept.
 async function runCheck(deps: PmLaunchDeps, p: Project, t: Template | null, task: Task | undefined, machine: string, clone: string) {
   const on = machineOn(deps, machine).on
   const origin = await exec(deps, machineOn(deps, p.machine).on, 'git -C "$1" remote get-url origin', [p.path]).catch(() => ({ out: '' }))
-  const result = await probe(deps, p, t, task, on, clone, origin.out.trim(), wherdrBase(machine, deps.origin))
+  const { cut, ...ready } = await probe((script, args, timeout) => exec(deps, on, script, args, undefined, timeout), p, t, task, clone, origin.out.trim(), wherdrBase(machine, deps.origin))
+  const refused = [readyRefusal(ready), cut].filter(Boolean).join('; '), result = { ...ready, ...(refused ? { refused } : {}) }
   last.set(keyOf(p.key, machine, !!task && !!t && !!shotStep(t, task.type), needsRelay(t, task)), result)
   return result
 }

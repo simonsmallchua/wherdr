@@ -79,7 +79,7 @@ beforeEach(async () => {
   meet = {}
   exits.clear()
   exitCode = 1
-  ready = 'clone ok ORIGIN\npush ok\nagent:claude ok\ndisk ok 9999999'
+  ready = 'clone ok ORIGIN\npush ok\nagent:claude ok\ndisk ok 9999999\nend'
   hold = slowKill = status = undefined
   killFails = startFails = unlisted = false
   const origin = path.join(root, 'origin.git')
@@ -209,7 +209,7 @@ it('omp: its session, what is beside it and its images go across; a start that f
   write(path.join(homes.host, '.omp/agent/blobs', image), 'png')
   write(path.join(homes.host, '.omp/agent/blobs', `${image}.png`), 'png')
   write(path.join(homes.host, '.omp/agent/agent.db'), 'logins')
-  ready += '\nagent:omp ok'
+  ready = ready.replace('end', 'agent:omp ok\nend')
   await store.saveTask({ ...await task(), prefs: { agent: 'omp', model: 'anthropic/x' } })
   await store.saveRun({ ...(await store.runs())[0]!, program: 'omp', agent: undefined, model: 'anthropic/x', session: here })
   startFails = true
@@ -327,7 +327,7 @@ describe('wherdr pm task move', () => {
   it('in a wake, never a worker whose conversation stays', async () => {
     await turn('wake', true)
     await expect(cli('machine-b')).rejects.toThrow('without its conversation')
-    ready += '\nagent:codex ok'
+    ready = ready.replace('end', 'agent:codex ok\nend')
     await store.saveTask({ ...await task(), prefs: { agent: 'codex', model: 'gpt-x' } })
     await store.saveRun({ ...(await store.runs())[0]!, program: 'codex', agent: undefined, model: 'gpt-x' })
     await expect(cli('machine-b')).rejects.toThrow('codex cannot take its conversation up')
@@ -728,7 +728,7 @@ it('the target missing from herdr-core\'s list: nothing starts at the source unt
 
 it('back on a remote source, its start taken for lost by a restart: found again, no second one', async () => {
   await move()
-  ready = 'clone ok ORIGIN\npush ok\nagent:claude ok\ndisk ok 9999999'
+  ready = 'clone ok ORIGIN\npush ok\nagent:claude ok\ndisk ok 9999999\nend'
   meet['terminal.run'] = (p) => {
     if (!p.on) throw new CoreError('spawn_failed', 'no shell')
     terms['machine-b/t9'] = { state: 'running', on: 'machine-b', line: '', labels: p.labels as Record<string, string> }

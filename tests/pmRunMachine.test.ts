@@ -30,11 +30,11 @@ vi.mock('../server/utils/pmStore', async original => ({ ...(await original<objec
 // A project on the wherdr host whose task runs on machine B: everything done
 // for that run (signal read, actions, reviewer, login check, cleanup) goes to B.
 let dir = '', calls: [string, Record<string, unknown>][] = []
-const readyResult = 'clone ok https://github.com/o/r\npush ok\nagent:claude ok\ndisk ok 9999999'
+const readyResult = 'clone ok https://github.com/o/r\npush ok\nagent:claude ok\ndisk ok 9999999\nend'
 const meminfo = 'cores: 8\nMemTotal: 33554432 kB\nMemAvailable: 25165824 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB'
-let ready = '', capacity = '', bOnline = true, bConnected = true
+let ready = '', capacity = '', bOnline = true, bConnected = true, bTemporary = false
 const terms: Record<string, Record<string, string>> = {}
-const machines = () => [{ key: '', local: true, label: 'host' }, { key: 'b', local: false, status: bOnline ? 'online' : 'offline', label: 'machine-b' }]
+const machines = () => [{ key: '', local: true, label: 'host' }, { key: 'b', local: false, status: bOnline ? 'online' : 'offline', label: 'machine-b', ...(bTemporary ? { temporary: true } : {}) }]
 const call = async (method: string, p: Record<string, unknown>) => {
   calls.push([method, p])
   if (method === 'machine.list') return { machines: [{ name: 'machine-b', state: bConnected ? 'connected' : 'disconnected' }] }
@@ -67,6 +67,7 @@ beforeEach(async () => {
   ready = readyResult
   capacity = meminfo
   bConnected = bOnline = true
+  bTemporary = false
   forgetMemory('')
   forgetMemory('b')
   for (const k of Object.keys(terms)) delete terms[k]
@@ -465,12 +466,25 @@ it('a queued revive does not bypass dependency parking, then delivers its messag
   expect((await s.task(t.id))!.parked).toBeUndefined()
 })
 
+it('starts nothing on a temporary machine, though a project was given it, pinned or not', async () => {
+  const t = await setup()
+  await allowB()
+  bTemporary = true
+  expect(await startTask(deps(), t.id, { on: 'b' })).toMatchObject({ state: 'waiting', waiting: expect.stringContaining('machine-b is a temporary machine') })
+  await store().saveTask({ ...(await store().task(t.id))!, machine: 'b' }) // started there before
+  expect(await placeFor(deps(), (await store().task(t.id))!)).toMatchObject({ hold: expect.stringContaining('a temporary machine') })
+  await startTask(deps(), t.id).catch(() => {})
+  expect([launches(), worktreeCall()]).toEqual([[], undefined])
+  bTemporary = false
+  expect(await placeFor(deps(), (await store().task(t.id))!)).toMatchObject({ machine: 'b' })
+})
+
 it('starts a task of a two-machine project on either; a started task goes back to its own', async () => {
   const t = await setup()
   await allowB()
   await expect(startTask(deps(), t.id, { on: 'c' })).rejects.toThrow('not allowed for the project')
   // B not ready: refused with each failed check, the task left to do, no worktree made.
-  ready = 'clone ok https://github.com/o/r\npush fail fatal: Authentication failed\nagent:claude fail Not logged in'
+  ready = 'clone ok https://github.com/o/r\npush fail fatal: Authentication failed\nagent:claude fail Not logged in\nend'
   await expect(startTask(deps(), t.id, { on: 'b' })).rejects.toThrow('machine-b is not ready for this project: push rights: fatal: Authentication failed; claude login: not logged in')
   expect(await store().task(t.id)).toMatchObject({ state: 'todo' })
   expect(worktreeCall()).toBeUndefined()

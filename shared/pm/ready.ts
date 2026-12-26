@@ -2,7 +2,8 @@
 // (machine.exec, after PATH_SETUP) and prints one line per check,
 // `<id> ok|fail|warn <detail>`; readyOf turns them into a result and
 // readyRefusal into the reason a start is refused. Checks that do not apply
-// (no package.json, no PR step, not a visual task) print nothing.
+// (no package.json, no PR step, not a visual task) print nothing. Its last line
+// is `end`: without it, or with another exit code, it was cut and proves nothing.
 //
 // Arguments: clone, base branch ('' none), wherdr's base URL ('' skips the
 // check), gh (1: the workflow uses GitHub), visual (1: screenshots), relay (1:
@@ -48,7 +49,10 @@ if [ "$visual" = 1 ]; then
     if [ -n "$found" ]; then say browsers ok "$v"; else say browsers fail "no Chromium in the Playwright cache: run npx playwright install chromium"; fi
   fi
 fi
-exit 0`
+echo end`
+// Why a run of it is not complete, or undefined.
+export const readyCut = (r: { code: number | null, out: string, timedOut?: boolean }) =>
+  r.timedOut ? 'it took too long' : r.code !== 0 ? `exit ${r.code ?? 'unknown'}` : /(^|\n)end$/.test(r.out.trimEnd()) ? undefined : 'no full answer'
 
 export interface ReadyItem { id: string, ok: boolean, warn?: true, detail: string }
 export interface Readiness { items: ReadyItem[], at: number }
@@ -75,15 +79,15 @@ function nodeFits(version: string, want: string) {
   return m[1] ? major >= Number(m[2]) : major === Number(m[2])
 }
 
-// origin: the home clone's origin, which every other clone must share.
-export function readyOf(out: string, origin: string, at = Date.now()): Readiness {
+// origin: the home clone's origin, which every other clone must share; undefined: just cloned from it, not compared.
+export function readyOf(out: string, origin: string | undefined, at = Date.now()): Readiness {
   const items: ReadyItem[] = []
   for (const line of out.split('\n')) {
     const m = /^([a-z]+(?::[a-z0-9_-]+)?) (ok|fail|warn) ?(.*)$/.exec(line.trim())
     if (!m) continue
     const [, id, verdict, raw] = m as unknown as [string, string, string, string]
     let ok = verdict !== 'fail', detail = raw.trim()
-    if (id === 'clone' && ok && !sameRepo(detail, origin)) { ok = false; detail = origin ? `its origin is ${detail}, not the project's ${origin}` : 'the project\'s own clone has no origin to share' }
+    if (id === 'clone' && ok && origin !== undefined && !sameRepo(detail, origin)) { ok = false; detail = origin ? `its origin is ${detail}, not the project's ${origin}` : 'the project\'s own clone has no origin to share' }
     if (id === 'node' && ok) {
       const [version = '', want = ''] = detail.split(' want=')
       ok = nodeFits(version, want)

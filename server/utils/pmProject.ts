@@ -11,7 +11,7 @@ import { ownWorkflow } from '../../shared/pm/workspace'
 import { PREF_KEYS, isDefaultWorkflow, type Guards, type Prefs, type Template, type WorktreeSetup } from '../../shared/pm/workflow'
 import { HerdrError } from './herdr'
 import { alfredTokenOk, scopeOf } from './pmCoordinator'
-import { homeOf, machineOn, type CoreAdminDeps } from './coreCreate'
+import { homeOf, machineOn, noTemporary, type CoreAdminDeps } from './coreCreate'
 import { archiveDone, startAction } from './pmBoard'
 import { PREPARE_SCRIPT } from './pmFolder'
 import { exec } from './pmLaunch'
@@ -96,6 +96,7 @@ export async function updateProject(store: PmStore, key: unknown, body: Record<s
   if (!update) throw new HerdrError('bad_input', errors.map(e => `${e.path}: ${e.message}`).join('; '))
   // Any other project has its own coordinator: the choice is in that one's autopilot.
   if (update.stopWoken !== undefined && !(await store.project(key))?.workspace) throw new HerdrError('refused', 'Only a workspace\'s project chooses this here: set it in the project\'s coordinator autopilot')
+  if (deps) noTemporary(deps, [...update.machines ?? [], ...(update.preferredMachine === undefined ? [] : [update.preferredMachine])])
   // A member without a workflow of its own: its agents and worktree setup are
   // kept on it (overrides), never a copy of its workspace's workflow.
   if (body.prefs !== undefined) await store.setWorkflowSetup(key, { prefs: cleanPrefs(body.prefs) })

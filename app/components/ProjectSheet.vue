@@ -19,6 +19,7 @@
 import type { Project } from '#shared/pm/project'
 import type { CoordinatorView } from '#shared/pm/coordinator'
 import { PROJECT_COLORS, shownKey } from '#shared/pm/projectKey'
+import { envFolder } from '#shared/pm/environment'
 import { ARCHIVE_DAYS, archiveDays } from '#shared/pm/archive'
 import { DEFAULT_RELEASE_IDLE_MIN, minutesText, isReleaseIdle } from '#shared/pm/releaseIdle'
 import { DEFAULT_THROTTLE_PERCENT, throttleOf, throttleText } from '#shared/pm/throttle'
@@ -600,7 +601,7 @@ async function remove() {
           <ProjectMachines :project="p" :ready="ready" :workspace="wsName" @changed="emit('changed')" />
           <template v-if="loaded && p.git !== false">
             <span class="field-label pm-later">{{ tl('Environment recipes') }}</span>
-            <EnvRecipes :key="last.base" :project="p.key" :inherits="follows('base') ? wsName : ''" :auto="envApproved" @base="showBase" />
+            <EnvRecipes :key="last.base" :project="p.key" :folder="envFolder(p)" :inherits="follows('base') ? wsName : ''" :auto="envApproved" @base="showBase" />
           </template>
           <span class="field-label pm-later">{{ tl('Shown in') }}</span>
           <ProjectShownIn :project="p" />

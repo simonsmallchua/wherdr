@@ -59,6 +59,13 @@ export function machineOn(deps: Pick<CoreAdminDeps, 'machines'>, key: unknown): 
   return { m, on: m.local ? undefined : m.label }
 }
 
+// A temporary machine (docs/environments.md) goes with what it was made for: nothing is ever given it.
+export const TEMPORARY = 'a temporary machine, which no project or task uses'
+export function noTemporary(deps: Pick<CoreAdminDeps, 'machines'>, keys: string[]) {
+  const m = deps.machines().find(x => x.temporary && keys.includes(x.key))
+  if (m) throw new HerdrError('refused', `${m.label} is ${TEMPORARY}`)
+}
+
 async function exec(deps: Pick<CoreAdminDeps, 'call'>, on: string | undefined, script: string, args: string[] = []) {
   try {
     const r = await deps.call<{ code: number | null, stdout: string, timed_out?: boolean }>('machine.exec',

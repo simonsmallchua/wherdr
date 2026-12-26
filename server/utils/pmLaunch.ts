@@ -9,7 +9,7 @@ import { projectPlace } from '../../shared/pm/places'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { CoreError } from './core'
 import { HerdrError } from './herdr'
-import { PATH_SETUP, coreCaps, homeOf, kindsOf, launchFailure, machineOn, type CoreAdminDeps } from './coreCreate'
+import { PATH_SETUP, coreCaps, homeOf, kindsOf, launchFailure, machineOn, noTemporary, type CoreAdminDeps } from './coreCreate'
 import { agyModelCheck } from './agyLaunch'
 import { CLAUDE_HOOK, ID, idArg, resumable, withResume } from '../../shared/pm/programResume'
 import { resumeText } from '../../shared/pm/recovery'
@@ -497,7 +497,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   const { machine } = placed
   if (!attempt) goesOn(machine, plan.agent ?? plan.program) // an attempt's place is taken already, where it was placed
   let on: string | undefined, label = ''
-  try { ({ on, m: { label } } = machineOn(deps, machine)) } catch (e) {
+  try { noTemporary(deps, [machine]); ({ on, m: { label } } = machineOn(deps, machine)) } catch (e) {
     if (by === 'engine' && !revive && !asRead.step?.started && outOfReach(e)) throw e // startTask holds it
     return wait(store, task, (e as Error).message)
   }

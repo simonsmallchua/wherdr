@@ -112,6 +112,8 @@ describe('project settings', () => {
     await expect(updateProject(store, 'CO', { machines: ['b'], clones: { b: '~me/src' } })).rejects.toThrow('clones.b: an absolute folder path')
     expect((await updateProject(store, 'CO', { machines: ['b'], clones: { b: '~/co', c: '/c' } })).project).toMatchObject({ machines: ['', 'b'], clones: { b: '~/co' } })
     expect((await updateProject(store, 'CO', { name: 'Co' })).project).toMatchObject({ machines: ['', 'b'] })
+    const temporary = { machines: () => [{ key: 'b', label: 'env-1', local: false, status: 'online', temporary: true }], call: async () => ({}) } as unknown as Parameters<typeof updateProject>[4]
+    await expect(updateProject(store, 'CO', { machines: ['b'], clones: { b: '~/co' } }, undefined, temporary)).rejects.toThrow('env-1 is a temporary machine')
     const back = (await updateProject(store, 'CO', { machines: [] })).project
     expect(back).not.toHaveProperty('machines')
     expect(back).not.toHaveProperty('clones')

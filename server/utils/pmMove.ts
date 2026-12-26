@@ -10,7 +10,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { CoreError } from './core'
 import { HerdrError } from './herdr'
-import { PATH_SETUP, homeOf, kindsOf, launchFailure, machineOn } from './coreCreate'
+import { PATH_SETUP, homeOf, kindsOf, launchFailure, machineOn, noTemporary } from './coreCreate'
 import { WRITE_SCRIPT, exec, outOfReach, runOn, startTask, unconfirmed, type PmLaunchDeps } from './pmLaunch'
 import type { CoreList } from './pmIncidents'
 import { codexSession } from './pmRelease'
@@ -148,6 +148,7 @@ export async function moveTask(deps: PmLaunchDeps, id: unknown, to: string, { by
     if ('refused' in allowed) throw refuse(allowed.refused)
     const label = (key: string) => deps.machines().find(m => m.key === key)?.label ?? key
     // The target, then the source: nothing is touched yet.
+    noTemporary(deps, [to])
     const { on } = machineOn(deps, to)
     const named = await namedAgents(), next = workerPlan(t, task, named)
     if ('reason' in next) throw refuse(next.reason)

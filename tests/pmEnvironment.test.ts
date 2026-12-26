@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { EnvCheck } from '../shared/pm/environment'
 import { ENV_DIR } from '../shared/pm/envRecipe'
 import { checkRecipe, envChecks, envTick } from '../server/utils/pmEnvironment'
+import { cleanOrigin, sshTarget } from '../server/utils/pmEnvLink'
 import { approveEnvRecipe, envRecipesView } from '../server/utils/pmEnvTrust'
 import { createPmStore } from '../server/utils/pmStore'
 
@@ -33,6 +34,8 @@ const approve = async (...a: Parameters<typeof push>) => {
 let era = 0 // counts the restarts: a wherdr that stopped never hears an answer again
 let homes: Record<string, string> = {} // a computer with a home of its own; the others share dir
 let maxMs = 20_000, onExec: (script: string, id?: string) => void
+// What is run in an environment by the check's own way in: the last argument there, decoded.
+let onHand: (line: string) => void, ran: string[]
 // herdr-core's machines: one added by a command answers through it, for real; laptop is reached by the fake ssh.
 interface Linked { name: string, target: string, via: boolean, temporary?: boolean }
 let linked: Linked[], onCore: (method: string, p: Record<string, unknown>) => void
@@ -53,7 +56,8 @@ const deps = (born = era) => ({
     const inside = p.on?.startsWith('env-'), at = linked.find(m => m.name === p.on)
     try {
       if (method !== 'machine.exec') return resolve(core(method, p as never))
-      if (inside) { onCore('inside', p); if (!at) throw new Error(`${p.on} is not connected`) } else onExec(p.argv[6]!, p.argv[4])
+      if (inside) { onCore('inside', p); if (!at) throw new Error(`${p.on} is not connected`) } else if (p.argv[2]!.includes(' link hand ')) onHand(Buffer.from(p.argv[4]!, 'base64').toString()); else onExec(p.argv[6]!, p.argv[4])
+      ran.push(...p.argv, Buffer.from(p.argv[4] ?? '', 'base64').toString())
     } catch (e) { return reject(e) }
     const argv = inside ? through(at!.target, p.argv.map(a => `'${a.replaceAll("'", "'\\''")}'`).join(' ')) : p.argv
     const c = execFile('setsid', ['-w', ...argv], { maxBuffer: 8e6, env: env(inside ? dir : homes[p.on ?? '']) }, (e, stdout, stderr) => {
@@ -78,7 +82,7 @@ const cut = async (change: object) => { const [r] = await store.envs(); await st
 
 beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-run-')); fs.mkdirSync(path.join(dir, 'envs'))
-  store = createPmStore(path.join(dir, 'projects')); status = 'online'; maxMs = 20_000; onExec = () => {}; onCore = () => {}; homes = {}; era++
+  store = createPmStore(path.join(dir, 'projects')); status = 'online'; maxMs = 20_000; onExec = () => {}; onHand = () => {}; ran = []; onCore = () => {}; homes = {}; era++
   linked = [{ name: 'laptop', target: 'me@laptop', via: false }]
   fs.mkdirSync(path.join(dir, 'bin'))
   fs.writeFileSync(path.join(dir, 'bin/ssh'), `#!/bin/sh\necho "$@" >>"${dir}/ssh.log"\nfor l; do :; done\nHOME=$(cat "${dir}/ssh.home") exec sh -c "$l"\n`, { mode: 0o755 })
@@ -379,23 +383,24 @@ it('the command by hand waits its turn, and gives the recipe no variable of the 
 }, 15_000)
 
 const marker = 'fake-secret-3f9c'
-const give = (name: string, text: string) => { const f = path.join(store.files.envFiles, 'WEB', name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text) }
+const give = (name: string, text: string) => { const f = path.join(store.files.envFiles, 'WEB-1', name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text) }
 const names = () => linked.map(m => m.name)
 
 it('links it as a temporary machine, sends the user\'s files, clones, passes readiness and forgets it; no login in an argument, the record or the log', async () => {
   const seen: string[] = [], during: unknown[] = [], logs = vi.spyOn(console, 'warn')
   git('config', 'remote.origin.url', `file://user:${marker}@${path.join(dir, 'repo')}`.replace('@', '@localhost')) // a login in the clone's address stays here
   give('.config/tool/token', `${marker}\n`); give('it\'s "one" é', '')
-  onCore = (method, p) => { seen.push(method === 'inside' ? JSON.stringify({ ...p, input: undefined }) : JSON.stringify([method, p])); if (method === 'inside') during.push(names(), fs.readdirSync(path.join(dir, 'in', fs.readdirSync(path.join(dir, 'in'))[0]!), { recursive: true }).includes('.config/tool/token')) }
+  onCore = (method, p) => { if (method !== 'inside') seen.push(JSON.stringify([method, p])) }
+  onHand = () => { during.push(names(), fs.readdirSync(path.join(dir, 'in', fs.readdirSync(path.join(dir, 'in'))[0]!), { recursive: true }).includes('.config/tool/token')) }
   const hash = await approve(), states: string[] = [], save = store.saveEnv
   vi.spyOn(store, 'saveEnv').mockImplementation((r) => { states.push(r.state); return save(r) })
   await check(hash)
   const c = await settled()
   expect([c.error, c.state, c.sent, names()]).toEqual([undefined, 'gone', ['.config/tool/token', 'it\'s "one" é'], ['laptop']])
-  expect([...new Set(states)]).toEqual(['checking', 'creating', 'linking', 'cloning', 'testing', 'destroying', 'gone'])
+  expect([...new Set(states)]).toEqual(['checking', 'creating', 'linking', 'cloning', 'testing', 'destroying', 'forgetting', 'gone'])
   expect(during).toEqual([['laptop', `env-${c.id}`], false, ['laptop', `env-${c.id}`], true, ['laptop', `env-${c.id}`], true])
   expect(seen.find(s => s.includes('machine.add'))).toContain('"temporary":true')
-  for (const said of [seen.join(), JSON.stringify(await store.envs()), JSON.stringify(logs.mock.calls)]) expect(said).not.toMatch(new RegExp(`${marker}|${Buffer.from(marker).toString('base64').slice(0, 12)}`))
+  for (const said of [seen.join(), ran.join('\n'), JSON.stringify(await store.envs()), JSON.stringify(logs.mock.calls)]) expect(said).not.toMatch(new RegExp(`${marker}|${Buffer.from(marker).toString('base64').slice(0, 12)}`))
   logs.mockRestore()
 }, 15_000)
 
@@ -427,15 +432,68 @@ it('not ready, or a clone that fails: said without the login, and removed', asyn
   give('.gitconfig', `[url "https://${marker}@127.0.0.1:1/"]\n  insteadOf = ${url}\n`)
   await check(hash)
   const c = await settled()
-  expect([c.error, left()]).toEqual([expect.stringMatching(/^made and linked, only the clone is missing: .* needs a login in projects\/env-files\/WEB$/s), []])
+  expect([c.error, left()]).toEqual([expect.stringMatching(/^made and linked, only the clone is missing: [^:]*: it cannot be reached\. .* needs a login in projects\/env-files\/WEB-1$/s), []])
   expect(c.error).not.toContain(marker)
   give('.gitconfig', `[url "/nowhere"]\n  pushInsteadOf = ${url}\n`)
   await check(hash)
-  expect((await settled()).error).toMatch(/^not ready for this project: push rights: /)
+  expect((await settled()).error).toBe('not ready for this project: push rights: it has no login that works there, or it was not found')
+  give('.gitconfig', `[url "https://${`${marker}-`.repeat(20)}@127.0.0.1:1/"]\n  pushInsteadOf = ${url}\n`) // longer than what readiness keeps of it
+  await check(hash)
+  expect((await settled()).error).toBe('not ready for this project: push rights: it cannot be reached')
 }, 15_000)
 
+it.each([
+  ['https://x.invalid/o/r?token=S', ''], ['https://u:S@x.invalid/o/r#S', ''], ['https://a/S@b/r', ''], ['u:S@x.invalid:o/r', ''], ['', ''], ['x.invalid/o r', ''],
+  ['https://u:S@x.invalid/o/r.git', 'https://x.invalid/o/r.git'], ['https://a@S@x.invalid/o/r', 'https://x.invalid/o/r'], ['ssh://git:S@x.invalid:22/o/r', 'ssh://git@x.invalid:22/o/r'],
+  ['git@x.invalid:o/r.git', 'git@x.invalid:o/r.git'], ['alias:o/r', 'alias:o/r'], ['/srv/my repo', '/srv/my repo'], ['ssh://git@[::1]:22/o/r', 'ssh://git@[::1]:22/o/r'],
+])('the address %s is cloned without its login, or refused without showing it', (url, clean) => {
+  if (clean) return expect(cleanOrigin(url)).toBe(clean)
+  expect(() => cleanOrigin(url)).toThrow(/^the project's origin is missing, or its address holds more than a host and a path \(a query, for example\): it was not sent$/)
+})
+
+it.each([
+  ['me@box:2222', 'ssh://me@box:2222'], ['box:22', 'ssh://box:22'], ['me@[::1]:2222', 'ssh://me@[::1]:2222'],
+  ...['me@box', 'box', 'ssh://me@box:2222', 'me@fe80::1', '::1', 'me@box:', 'me@box:22x', 'me@[::1]'].map(t => [t, t]),
+])('ssh gets %s as %s', (target, asked) => expect(sshTarget(target!)).toBe(asked))
+
+it.each([
+  ['the project\'s folder', () => { const real = path.join(dir, 'real'); fs.mkdirSync(real); fs.writeFileSync(path.join(real, 'a'), marker); fs.mkdirSync(store.files.envFiles); fs.symlinkSync(real, path.join(store.files.envFiles, 'WEB-1')) }, 'WEB-1'],
+  ['the folder of all', () => { const real = path.join(dir, 'real/WEB-1'); fs.mkdirSync(real, { recursive: true }); fs.writeFileSync(path.join(real, 'a'), marker); fs.symlinkSync(path.dirname(real), store.files.envFiles) }, 'env-files'],
+])('sends nothing when %s is a link', async (_n, make, name) => {
+  make()
+  const hands: string[] = []
+  onHand = (line) => { hands.push(line) }
+  await check(await approve())
+  expect([await settled(), hands]).toEqual([expect.objectContaining({ state: 'gone', error: `${name} is not a plain folder: nothing was sent` }), []])
+})
+
+it.each(['machine.add', 'cloning'])('a project replaced under its key at %s: neither one\'s files or clone go in', async (when) => {
+  give('a', 'x')
+  const later = path.join(store.files.envFiles, 'WEB-2/b'), hands: string[] = [], hash = await approve(), save = store.saveEnv
+  const replace = () => { fs.mkdirSync(path.dirname(later), { recursive: true }); fs.writeFileSync(later, marker); fs.writeFileSync(store.files.projects, fs.readFileSync(store.files.projects, 'utf8').replace(/"addedAt":\s*1\b/, '"addedAt":2')) }
+  onCore = (method) => { if (method === when) replace() }
+  vi.spyOn(store, 'saveEnv').mockImplementation(async (r) => { await save(r); if (r.state === when) replace() })
+  onHand = (line) => { hands.push(line) }
+  await check(hash)
+  await vi.waitFor(async () => expect((await store.envs())[0]!.state).toBe('gone'), 15_000)
+  const [r] = await store.envs()
+  expect([r!.error, r!.sent, left(), hands.some(h => h.includes('git clone'))]).toEqual(['its project was removed', when === 'cloning' ? ['a'] : undefined, [], false])
+})
+
+it('its name in herdr-core taken by another machine: that one gets no file, clone or check', async () => {
+  give('a', marker)
+  const other = path.join(dir, 'other'), onEnv: string[] = []
+  fs.mkdirSync(other)
+  onHand = () => { linked = linked.map(m => (m.temporary ? { ...m, name: 'renamed' } : m)); const name = `env-${fs.readdirSync(store.files.envs)[0]!.slice(0, 8)}`; if (!names().includes(name)) linked.push({ name, target: `env HOME=${other} sh -c`, via: true }) }
+  onCore = (method, p) => { if (method === 'inside') onEnv.push(JSON.stringify(p)) }
+  await check(await approve())
+  const c = await settled()
+  expect([c.state, c.error, fs.readdirSync(other), names()]).toEqual(['gone', 'its machine in herdr-core does not lead to it', [], ['laptop', `env-${c.id}`]])
+  expect(onEnv).toEqual([expect.not.stringContaining('input')])
+})
+
 it('sends no link, and nothing when one of the files is one', async () => {
-  give('a', 'x'); fs.symlinkSync('/etc/hostname', path.join(store.files.envFiles, 'WEB/b'))
+  give('a', 'x'); fs.symlinkSync('/etc/hostname', path.join(store.files.envFiles, 'WEB-1/b'))
   await check(await approve())
   expect(await settled()).toMatchObject({ state: 'gone', error: 'your file b is not a plain file: nothing was sent' })
 })
@@ -444,16 +502,20 @@ it('a machine herdr-core did not forget keeps the record open, after a restart t
   onCore = (method) => { if (method === 'machine.rm') throw new Error('herdr-core is away') }
   await check(await approve())
   const c = await settled()
-  expect([c.state, c.stuck, left(), names()]).toEqual(['destroying', 'herdr-core is away', [], ['laptop', `env-${c.id}`]])
+  expect([c.state, c.stuck, left(), names()]).toEqual(['forgetting', 'herdr-core is away', [], ['laptop', `env-${c.id}`]])
+  expect(c.byHand).toBeUndefined() // nothing is left there
+  onExec = () => { throw new Error('its computer is off for good') }
+  await envTick(deps(), Date.now() + LATER)
+  expect(await last()).toMatchObject({ state: 'forgetting', stuck: 'herdr-core is away' })
   linked = linked.map(m => (m.via ? { ...m, name: 'renamed' } : m))
   onCore = () => {}
   const next = await restart()
   await next.envTick(deps(), Date.now() + LATER)
-  expect([(await last()).state, names()]).toEqual(['gone', ['laptop']])
+  expect([(await last()).state, (await last()).error, names()]).toEqual(['gone', undefined, ['laptop']])
 })
 
 it('its files go with the project', async () => {
   give('a', 'x')
   await store.removeProject('WEB')
-  expect(fs.existsSync(path.join(store.files.envFiles, 'WEB'))).toBe(false)
+  expect(fs.existsSync(path.join(store.files.envFiles, 'WEB-1'))).toBe(false)
 })

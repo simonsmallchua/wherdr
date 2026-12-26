@@ -5,7 +5,7 @@
 import { posix as px } from 'node:path'
 import { underHome } from './actions'
 import { coreAdminDeps } from './coreAdminDeps'
-import { homeOf, machineOn, type CoreAdminDeps } from './coreCreate'
+import { homeOf, machineOn, noTemporary, type CoreAdminDeps } from './coreCreate'
 import { exec } from './pmLaunch'
 import { HerdrError } from './herdr'
 import { isPlainFolder } from '../../shared/pm/coordinator'
@@ -24,6 +24,7 @@ if [ "$3" = init ] && [ ! -e "$1/.git" ] && [ -z "$(ls -A "$1" 2>/dev/null)" ]; 
 [ -e "$1/.git" ] && echo git; exit 0`
 
 async function resolve(deps: CoreAdminDeps, machine: string, folder: string) {
+  noTemporary(deps, [machine])
   const { on } = machineOn(deps, machine)
   const home = await homeOf(deps, on)
   const dir = home && underHome(folder, home)

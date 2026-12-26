@@ -17,7 +17,7 @@ import { keyClash, projectOf as findProject, shownKey } from '../../shared/pm/pr
 import { HerdrError } from './herdr'
 import { alfredTokenOk, appendCoordinatorMemory, coordinatorsView, noteTurn, saveWorkflowProposal, startCoordinator, v2Projects, type CoordinatorUrls } from './pmCoordinator'
 import type { V2Candidate } from './v2Board'
-import type { CoreAdminDeps } from './coreCreate'
+import { noTemporary, type CoreAdminDeps } from './coreCreate'
 import { resendFirst } from './coordinatorFirst'
 import { lastWords } from './pmRead'
 import type { FolderCheck, PmStore } from './pmStore'
@@ -379,6 +379,7 @@ async function alfredCommand(deps: Deps, argv: unknown, input: unknown, card?: s
         return change({ change: [`project ${p.key}: its tasks no longer start on ${machineName(mk)} (tasks already there stay)`] },
           () => store.updateProject(p.key, { machines: allowed.filter(x => x !== mk) }))
       }
+      noTemporary(deps, [mk])
       const { update, errors } = cleanProjectUpdate({ machines: [...allowed.filter(x => x !== mk), mk], clones: { [mk]: cmd.clone } })
       const bad = update ? machinesOf(p, update).errors : errors
       if (!update || bad.length) throw new HerdrError('bad_input', bad.map(e => `${e.path}: ${e.message}`).join('; '))

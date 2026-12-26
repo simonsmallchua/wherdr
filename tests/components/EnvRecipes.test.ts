@@ -24,7 +24,7 @@ async function mount(answers: [number, object][], props = {}, states: [number, o
     const [status, body] = answers.shift()!
     return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
   }))
-  const w = await mountSuspended(EnvRecipes, { props: { project: 'WEB', ...props } })
+  const w = await mountSuspended(EnvRecipes, { props: { project: 'WEB', folder: 'WEB-1', ...props } })
   const press = async (id: string) => { await w.get(`[data-testid="${id}"]`).trigger('click'); await flushPromises() }
   return { w, calls, press, state: () => w.get('[data-testid="env-state"]').text() }
 }
@@ -115,6 +115,19 @@ it('shows one not gone yet when its recipe cannot be read, and says when its sta
   expect(w.find('[data-testid="env-check-error"]').exists()).toBe(false)
   expect(w.get('[data-testid="env-other"]').text()).toMatch(/old.*ab is not removed.*no link/)
   w.unmount()
+})
+
+it('says of one that is gone, but not forgotten here, that nothing is left there', async () => {
+  const c = { id: 'ab', recipe: 'docker', machine: '', at: 1, state: 'forgetting', hash: 'h1' }
+  envMachine.value = ''
+  for (const [more, text] of [[{}, /forgetting its machine/], [{ stuck: 'no answer', next: 2 }, /ab is gone from .*still in herdr-core.*no answer/]] as const) {
+    const { w } = await mount([[200, view({ approved: 1 })]], { auto: true }, [[200, [{ ...c, ...more }]]])
+    await flushPromises()
+    expect(w.get('[data-testid="env-check-state"]').text()).toMatch(text)
+    expect(w.get('[data-testid="env-check-hint"]').text()).toContain('projects/env-files/WEB-1 ')
+    w.unmount()
+  }
+  envMachine.value = undefined
 })
 
 it('never shows the result of an earlier version of a recipe', async () => {
