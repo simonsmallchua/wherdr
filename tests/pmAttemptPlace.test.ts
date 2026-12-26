@@ -94,7 +94,10 @@ describe('a place per attempt', () => {
     const work = git(dir, 'rev-parse', 'HEAD')
     moveBase()
     await place('b', from)
-    expect(git(dir, 'rev-parse', 'HEAD')).toBe(work)
+    expect([git(dir, 'rev-parse', 'HEAD'), git(dir, 'branch', '--show-current')]).toEqual([work, 'fix/mine'])
+    run(dir, { GIT_SEQUENCE_EDITOR: 'echo break >' }, 'rebase', '-i', from) // stopped in a rebase
+    expect(git(dir, 'branch', '--show-current')).toBe('')
+    await place('b', from); git(dir, 'rebase', '--abort')
     const later = await base()
     await expect(place('b', later)).rejects.toThrow('its folder was made from another commit')
     // The folder gone, its branch left.
@@ -120,10 +123,13 @@ describe('a place per attempt', () => {
     git(dir, 'checkout', '-q', '-b', 'task/CO-1.b')
     await refused('its folder is another repository\'s')
     fs.rmSync(dir, { recursive: true })
-    // Stopped before its mark was written: still its own.
-    await place('b', from)
-    fs.rmSync(path.join(git(dir, 'rev-parse', '--absolute-git-dir'), 'wherdr-from'))
-    await place('b', from)
+    // Its own, switched away from: to a branch from elsewhere, a copy, no branch, another attempt's.
+    await place('b', from); moveBase(); git(dir, 'fetch', '-q'); git(dir, 'branch', '-c', 'copy')
+    for (const to of [['-c', 'mine', 'origin/main'], ['-c', 'same', from], ['copy'], ['--detach'], ['task/CO-1.c']]) {
+      git(dir, 'switch', '-q', ...to); await refused('its folder holds another branch\'s work')
+    }
+    git(dir, 'switch', '-q', 'mine'); git(dir, 'branch', '-D', 'task/CO-1.b') // gone, yet not renamed
+    await refused('its folder holds another branch\'s work')
   })
 
   it('its pushes are refused before its worktree is made: a post-checkout hook that pushes gets nowhere', async () => {
