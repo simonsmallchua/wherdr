@@ -1,7 +1,7 @@
 // { key }: forgets a project (its folder and repository stay as they are);
 // wherdr's own copies of its shared folders go, on each of its machines.
 import { coreAdminDeps } from '../../utils/coreAdminDeps'
-import { dropStores } from '../../utils/pmDeps'
+import { dropStores } from '../../utils/pmInstalls'
 import { pmStore } from '../../utils/pmStore'
 
 export default defineApi(async (_event, body) => {

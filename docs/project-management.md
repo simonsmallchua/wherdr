@@ -350,16 +350,20 @@ its message under the field and keeps what you typed.
     before its agent starts; tasks started meanwhile wait for it. So your
     clone may be on any branch, behind or have changes: it is never touched. No
     setup command or no origin: no copy. The copy takes the folders' size (next
-    to nothing with copy-on-write), is made only if 5 GB stay free after it,
-    replaces the one before, and goes when you remove the project. A change
-    that leaves the lockfile, the command and Node's version alone (a patch the
-    install applies) does not renew it. Empty:
+    to nothing with copy-on-write), is made only if 5 GB stay free with it,
+    replaces the one before, and goes when you remove the project. Folders that
+    hold an environment or login file (`.env`, `.npmrc`…, or a copied file under
+    any name), another git repository, or links to their worktree are not kept;
+    a login that the command writes inside another file is not seen. A change
+    that leaves the lockfile, the command, Node's version and origin's address
+    alone (a patch the install applies) does not renew it. Empty:
     `node_modules`. *Share no folder* shares none (`"share": []`): the setup
     command then runs for every new task.
   - *Setup command*: run in the worktree, such as `npm ci --prefer-offline`,
     when a folder could not be shared (the task's branch changed the lockfile,
     or the clone has no install) or when no folder is listed. Once it succeeds
-    it does not run again for that task. *Time limit*: 10m by default and at most.
+    it does not run again for that task. *Time limit*: 10m by default and at most,
+    with the wait for another task's install of the same lockfile.
 
   The task's log gets one line with what was copied, shared or skipped and the
   command with its time; the worker's instructions say what is ready. A

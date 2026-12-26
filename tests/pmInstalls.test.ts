@@ -1,0 +1,298 @@
+// wherdr's own copy of the shared folders (pmInstalls.ts): the real scripts, on
+// an origin, a clone left in any state and new worktrees. A fake `df` gives the same room on any machine.
+import { execFileSync, spawn } from 'node:child_process'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { CoreError } from '../server/utils/core'
+import { SETUP_SCRIPT, prepareWorktree } from '../server/utils/pmDeps'
+import { KEEP_SCRIPT, dropStores, storeDir, sweepStores } from '../server/utils/pmInstalls'
+import type { Template, WorktreeSetup } from '../shared/pm/workflow'
+
+let dir = '', repo = '', origin = '', bin = '', runs = '', home = '', n = 0
+// Called before and after each command on the machine: a test's barrier, or its fault.
+let before: (script: string, args: string[]) => unknown = () => {}
+let after: (script: string) => unknown = () => {}
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'pipe' }).toString().trim()
+const deps = {
+  call: async (_m: string, p: { argv: string[], timeout: number }) => {
+    const [cmd, ...args] = p.argv
+    await before(args[1]!, args.slice(3))
+    const r = await new Promise((resolve) => {
+      const c = spawn(cmd!, args, { detached: true, env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` } })
+      let out = '', late = false
+      const timer = setTimeout(() => { late = true; process.kill(-c.pid!, 'SIGKILL') }, p.timeout * 1000)
+      c.stdout.on('data', (d) => { out += d })
+      c.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout: Buffer.from(out).toString('base64'), timed_out: late }) })
+    })
+    await after(args[1]!)
+    return r
+  }, machines: () => [{ key: '', label: 'host-a', local: true, status: 'online' }],
+} as never
+const web = { key: 'WEB', addedAt: 1 }
+const store = (p = web) => storeDir(home, p)
+// Installs what the lockfile says, and counts its runs.
+const command = () => `echo run >> ${runs}; mkdir -p node_modules/a && cp package-lock.json node_modules/a/made-for`
+const own = 'worktree setup: shared node_modules from wherdr\'s copy'
+const push = async (lock: string) => {
+  const w = path.join(dir, 'pusher')
+  await fs.rm(w, { recursive: true, force: true })
+  execFileSync('git', ['clone', '-q', '-b', 'main', origin, w], { stdio: 'pipe' })
+  await fs.writeFile(path.join(w, 'package-lock.json'), lock)
+  git(w, 'commit', '-qam', lock); git(w, 'push', '-q', 'origin', 'main')
+}
+interface Start { fresh?: boolean, edit?: (wt: string) => unknown, project?: typeof web, on?: string }
+// A new task: its worktree from origin's base as fetched now, then its setup.
+const start = async (w: WorktreeSetup = {}, { fresh = true, edit, project = web, on }: Start = {}) => {
+  const at = path.join(dir, `task-${++n}`)
+  git(repo, 'fetch', '-q', 'origin', 'main'); git(repo, 'worktree', 'add', '-q', '--detach', at, 'origin/main')
+  await edit?.(at)
+  const t: Template = { id: 'x', taskTypes: { a: { steps: [{ id: 'w' }] } }, worktree: { command: command(), ...w } }
+  const r = await prepareWorktree(deps, on, repo, at, t, { dir: store(project), base: 'main', fresh, projects: async () => [project] })
+  return { ...r, at, made: await fs.readFile(path.join(at, 'node_modules', 'a', 'made-for'), 'utf8').catch(() => '') }
+}
+const ran = async () => (await fs.readFile(runs, 'utf8').catch(() => '')).split('\n').filter(Boolean).length
+const stores = (p = web) => fs.readdir(store(p)).catch(() => [] as string[])
+const fake = (name: string, body: string) => fs.writeFile(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+const room = (kb: number) => fake('df', `echo h; echo "disk 1 1 ${kb} 1% /"`)
+const exists = (f: string) => fs.access(f).then(() => true, () => false)
+// Holds the first command that runs `script` until `count` starts have looked in vain, then lets it go.
+const gate = (count: number) => {
+  let looked = 0
+  const { promise: all, resolve: open } = Promise.withResolvers<void>()
+  after = (script) => { if (script === SETUP_SCRIPT && ++looked === count + 1) open() } // the maker looks twice
+  let held = false
+  before = async (script) => { if (!held && script.includes('sh -c "$cmd"')) { held = true; await all } }
+}
+
+beforeEach(async () => {
+  dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'pm-installs-')))
+  n = 0; before = after = () => {}
+  repo = path.join(dir, 'repo'); origin = path.join(dir, 'origin.git'); bin = path.join(dir, 'bin'); runs = path.join(dir, 'runs'); home = path.join(dir, 'home')
+  for (const d of [repo, bin, home]) await fs.mkdir(d)
+  await room(90_000_000)
+  await fs.writeFile(path.join(repo, '.gitignore'), 'node_modules\ngenerated\n.env\n')
+  await fs.writeFile(path.join(repo, 'package-lock.json'), '{"v":1}')
+  await fs.writeFile(path.join(repo, 'tracked.json'), 'in git')
+  git(repo, 'init', '-q', '-b', 'main'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'x')
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin])
+  git(repo, 'remote', 'add', 'origin', origin); git(repo, 'push', '-q', 'origin', 'main')
+  await push('{"v":2}') // the clone stays on v1: behind
+})
+afterEach(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
+
+it('the base\'s lockfile changes: the first task installs once, the next ones share it; one copy is kept', async () => {
+  const a = await start()
+  expect(a.log).toMatch(/not shared node_modules \(package-lock\.json differs from the clone's\); ran .* \(\d+ s\); kept node_modules for the next tasks \(0\.0 GB\)$/)
+  const b = await start()
+  expect(b.log).toBe(own)
+  expect(b.note).toContain('node_modules shared from wherdr\'s copy. Do not reinstall')
+  expect([b.made, await ran()]).toEqual(['{"v":2}', 1])
+  // The task's own copy: writing into it reaches no other.
+  await fs.writeFile(path.join(b.at, 'node_modules', 'a', 'made-for'), 'patched')
+  expect((await start()).made).toBe('{"v":2}')
+  const [old] = await stores()
+  await push('{"v":3}')
+  expect((await start()).log).toContain('kept node_modules')
+  expect(await start()).toMatchObject({ made: '{"v":3}', log: own })
+  expect(await ran()).toBe(2)
+  expect(await stores()).toHaveLength(1)
+  expect(await stores()).not.toContain(old)
+  expect((await fs.stat(store())).mode & 0o077).toBe(0)
+})
+
+it('a clone on another branch, dirty, behind, with a process in it: shared, and its files, HEAD and index stay as they are', async () => {
+  git(repo, 'checkout', '-qb', 'preview')
+  await fs.writeFile(path.join(repo, 'staged.txt'), 'new'); git(repo, 'add', 'staged.txt')
+  await fs.writeFile(path.join(repo, 'tracked.json'), 'edited')
+  const busy = spawn('sleep', ['60'], { cwd: repo })
+  const state = async () => {
+    const files = (await fs.readdir(repo, { recursive: true, withFileTypes: true })).filter(f => f.isFile() && !path.join(f.parentPath, '/').includes('/.git/')).map(f => path.join(f.parentPath, f.name)).sort()
+    return JSON.stringify([await Promise.all(files.map(async f => [f, (await fs.stat(f)).mtimeMs, await fs.readFile(f, 'utf8')])),
+      await fs.readFile(path.join(repo, '.git', 'HEAD'), 'utf8'), git(repo, 'rev-parse', 'HEAD'), (await fs.readFile(path.join(repo, '.git', 'index'))).toString('hex')])
+  }
+  const was = await state()
+  try {
+    await start()
+    expect((await start()).log).toBe(own)
+    expect(await state()).toBe(was)
+    expect(busy.exitCode).toBeNull()
+  } finally { busy.kill() }
+})
+
+it('three starts at once: one install, the others take it', async () => {
+  gate(3)
+  const all = await Promise.all([start(), start(), start()])
+  expect(await ran()).toBe(1)
+  expect(all.map(x => x.made)).toEqual(Array(3).fill('{"v":2}'))
+  expect(all.filter(x => x.log.endsWith(own.slice('worktree setup: '.length)))).toHaveLength(2)
+})
+
+it('the install two starts wait for is killed: one of them makes it, the other takes that one', async () => {
+  gate(3)
+  const once = path.join(dir, 'once')
+  const w = { command: `echo run >> ${runs}; if mkdir ${once} 2>/dev/null; then mkdir node_modules; echo half > node_modules/x; kill -9 $$; fi; mkdir -p node_modules/a && cp package-lock.json node_modules/a/made-for` }
+  const all = await Promise.all([start(w), start(w), start(w)])
+  expect(all.filter(x => x.failed)).toHaveLength(1)
+  expect(all.filter(x => !x.failed).map(x => x.made)).toEqual(['{"v":2}', '{"v":2}'])
+  expect(await ran()).toBe(2)
+  expect(await start(w)).toMatchObject({ made: '{"v":2}', log: own })
+})
+
+it('the base moves on while the old lockfile installs: the new one is made once and kept, never replaced by the old', async () => {
+  const reached = Promise.withResolvers<void>(), go = Promise.withResolvers<void>()
+  before = async (script) => { if (script.includes('sh -c "$cmd"')) { before = () => {}; reached.resolve(); await go.promise } }
+  const old = start()
+  await reached.promise
+  await push('{"v":3}')
+  gate(2)
+  const news = await Promise.all([start(), start()])
+  expect(news.map(x => x.made)).toEqual(['{"v":3}', '{"v":3}'])
+  go.resolve()
+  expect((await old).log).toContain('did not keep node_modules for the next tasks (the base branch has moved on)')
+  expect(await start()).toMatchObject({ made: '{"v":3}', log: own })
+  expect(await ran()).toBe(2)
+})
+
+it('one time limit for the wait and the install after it', async () => {
+  // A real limit on a real process: no fake clock reaches it.
+  const reached = Promise.withResolvers<void>()
+  before = (script) => { if (script.includes('sh -c "$cmd"')) reached.resolve() }
+  const w = { command: 'exec sleep 30', timeout: '2s' }
+  const first = start(w)
+  await reached.promise
+  const from = Date.now(), second = await start(w)
+  expect(second.failed).toMatch(/2s limit|limit: it waited \d+ s for another task's install of the same lockfile/)
+  expect(Date.now() - from).toBeLessThan(3900) // not 2 s, then 2 s more
+  expect((await first).failed).toContain('ran past its 2s limit')
+}, 15_000)
+
+it('killed while it is kept: the half copy is never used, and goes with the next one', async () => {
+  // The shell that copies into the store dies with half of it there.
+  await fake('cp', `for last do :; done
+case $last in */installs/*/files/*) mkdir -p "$last/a"; echo half > "$last/a/made-for"; kill -9 $(ps -o ppid= -p $PPID) $PPID;; esac
+PATH=\${PATH#*:}; exec cp "$@"`)
+  const a = await start()
+  expect([a.made, a.failed]).toEqual(['{"v":2}', undefined])
+  expect(await stores()).toEqual([expect.not.stringMatching(/\.ok$/)])
+  await fs.rm(path.join(bin, 'cp'))
+  expect((await start()).log).toMatch(/ran .*kept node_modules/)
+  expect(await stores()).toEqual([expect.stringMatching(/\.ok$/)])
+  expect((await start()).made).toBe('{"v":2}')
+  expect(await ran()).toBe(2)
+})
+
+it('an answer cut short never counts as nothing to do: the command runs', async () => {
+  let looks = 0
+  before = (script) => { if (script === SETUP_SCRIPT && ++looks === 2) throw new CoreError('timeout', 'no answer') }
+  expect(await start()).toMatchObject({ made: '{"v":2}', log: expect.not.stringContaining('kept') })
+  looks = 1
+  const r = await start()
+  expect(r).toMatchObject({ made: '{"v":2}', log: expect.stringMatching(/^worktree setup: ran /) })
+  // Its machine out of reach: said by the start itself, as elsewhere.
+  before = () => { throw new CoreError('unreachable', 'machine unreachable') }
+  await expect(start()).rejects.toThrow('machine unreachable')
+})
+
+it('keeps only what a new task on the base made: not after a worker, on another lockfile or commit', async () => {
+  const said = async (...a: Parameters<typeof start>) => (await start(...a)).log
+  expect(await said({}, { fresh: false })).not.toContain('kept')
+  expect(await said({}, { edit: at => fs.writeFile(path.join(at, 'package-lock.json'), '{"v":9}') })).not.toContain('kept')
+  expect(await said({}, { edit: at => fs.writeFile(path.join(at, 'tracked.json'), 'a changed install script') })).not.toContain('kept')
+  expect(await said({}, { edit: at => git(at, 'commit', '-q', '--allow-empty', '-m', 'its own') })).not.toContain('kept')
+  expect(await said({ share: [] })).not.toContain('kept')
+  expect(await said({ copy: ['node_modules/.env'] })).not.toContain('kept')
+  expect(await said({ command: `${command()}; ln -s "$PWD/tracked.json" node_modules/tied` })).toContain('did not keep node_modules for the next tasks (it only works in this worktree)')
+  expect(await said({ command: `${command()}; echo '{}' > package-lock.json` })).toContain('(the command changed package-lock.json)')
+  expect(await stores()).toEqual([])
+})
+
+it('no login is kept: an environment or login file, a copied file under another name, nor the command itself', async () => {
+  await fs.writeFile(path.join(repo, '.env'), 'KEY=hunter2')
+  const said = async (more: string) => (await start({ copy: ['.env'], command: `${command()}; ${more}` })).log
+  expect(await said('cp .env node_modules/.env')).toContain('(node_modules/.env may hold a login)')
+  expect(await said('echo //r/:_authToken=x > node_modules/a/.npmrc')).toContain('(node_modules/a/.npmrc may hold a login)')
+  expect(await said('cp .env node_modules/a/settings')).toContain('(node_modules/a/settings may hold a login)')
+  expect(await stores()).toEqual([])
+  expect(await said('echo KEY= > node_modules/.env.example; : token-in-the-command')).toContain('kept node_modules')
+  expect(execFileSync('sh', ['-c', `grep -rlE 'hunter2|token-in' ${store()} || true`]).toString()).toBe('')
+})
+
+it('another command, folder list or origin: what the old one made is not used', async () => {
+  await start({ command: `mkdir -p false node_modules; ${command()}`, share: ['false', 'node_modules'] })
+  expect(await stores()).toHaveLength(1)
+  expect((await start({ command: `mkdir -p false node_modules; ${command()}\nfalse`, share: ['node_modules'] })).failed).toContain('exited with code 1')
+  await start()
+  git(repo, 'remote', 'set-url', 'origin', `${origin}/`)
+  expect((await start()).log).toContain('ran ')
+})
+
+it('no origin: nothing kept, and a copy kept before is not used', async () => {
+  await start()
+  git(repo, 'checkout', '-q', '--detach', 'origin/main')
+  const at = path.join(dir, 'late')
+  git(repo, 'worktree', 'add', '-q', '--detach', at, 'HEAD'); git(repo, 'remote', 'remove', 'origin')
+  const r = await prepareWorktree(deps, undefined, repo, at, { id: 'x', taskTypes: {}, worktree: { command: command() } }, { dir: store(), base: 'main', fresh: true, projects: async () => [web] })
+  expect(r.log).toMatch(/^worktree setup: not shared node_modules \(not in the clone\); ran .* \(\d+ s\)$/)
+})
+
+it('a folder in another repository, or behind a link, is neither kept nor restored', async () => {
+  const w = { share: ['member/node_modules'], command: 'git init -q member && mkdir -p member/node_modules' }
+  expect((await start(w)).log).toContain('did not keep member/node_modules for the next tasks (another git repository)')
+  expect(await stores()).toEqual([])
+  const plain = { share: ['pkg/node_modules'], command: 'mkdir -p pkg/node_modules && echo x > pkg/node_modules/x' }
+  expect((await start(plain)).log).toContain('kept pkg/node_modules')
+  await fs.mkdir(path.join(repo, 'pkg'))
+  const r = await start(plain, { edit: at => fs.symlink(path.join(repo, 'pkg'), path.join(at, 'pkg')) })
+  expect(r.log).toContain('not shared pkg/node_modules (behind a link in the worktree)')
+  // Only the command itself wrote there.
+  expect(await fs.readdir(path.join(repo, 'pkg'))).toEqual(['node_modules'])
+  expect(await stores()).toHaveLength(1)
+})
+
+it('the clone has some of the folders only: the whole set is made once and kept; a command that needs the clone\'s gets them back', async () => {
+  git(repo, 'pull', '-q', '--ff-only', 'origin', 'main')
+  await fs.mkdir(path.join(repo, 'node_modules', 'a'), { recursive: true })
+  await fs.writeFile(path.join(repo, 'node_modules', 'a', 'made-for'), 'the clone')
+  const w = { share: ['node_modules', 'generated'], command: `${command()}; mkdir -p generated` }
+  expect(await start(w)).toMatchObject({ made: '{"v":2}', log: expect.stringMatching(/^worktree setup: not shared generated \(not in the clone\); ran .*; kept node_modules, generated/) })
+  expect(await start(w)).toMatchObject({ made: '{"v":2}', log: 'worktree setup: shared node_modules, generated from wherdr\'s copy' })
+  expect(await ran()).toBe(1)
+  const needs = { ...w, command: `echo run >> ${runs}; cp node_modules/a/made-for tmp && mkdir generated` }
+  for (const runsNow of [3, 4]) { // tried without the clone once
+    const r = await start(needs)
+    expect([r.failed, r.made, await exists(path.join(r.at, 'generated')), await ran()]).toEqual([undefined, 'the clone', true, runsNow])
+    expect(r.log).toMatch(/shared node_modules from the clone; not shared generated \(not in the clone\); ran .* \(0 s\)$/)
+  }
+})
+
+it('5 GB stay free: checked before the copy and again after it, one copy at a time on a machine', async () => {
+  await room(5_242_880)
+  expect((await start()).log).toMatch(/did not keep node_modules for the next tasks \(5\.0 GB of free disk needed, 5\.0 GB free\)$/)
+  // Something else fills the disk during the copy.
+  await fake('df', `for d in "$2"/*/files; do [ -d "$d" ] && kb=1000 || kb=90000000; done; echo h; echo "disk 1 1 $kb 1% /"`)
+  expect((await start()).log).toContain('GB of free disk needed, 0.0 GB free)')
+  expect(await stores()).toEqual([])
+  await room(90_000_000)
+  let now = 0, most = 0
+  before = (script) => { if (script === KEEP_SCRIPT) most = Math.max(most, ++now) }
+  after = (script) => { if (script === KEEP_SCRIPT) now-- }
+  const two = { key: 'TWO', addedAt: 1 }
+  await Promise.all([start(), start({}, { project: two })])
+  expect([most, (await stores()).length, (await stores(two)).length]).toEqual([1, 1, 1])
+})
+
+it('goes with its project: a key used again starts anew, and only stores of projects gone by now are swept', async () => {
+  await start()
+  const later = { key: 'WEB', addedAt: 2 }
+  expect((await start({}, { project: later })).log).toContain('ran ')
+  // Added while another project's install ran.
+  const added = { key: 'NEW', addedAt: 3 }, known = [later]
+  await start({}, { project: added })
+  known.push(added)
+  await sweepStores(deps, undefined, { dir: store(later), base: 'main', fresh: true, projects: async () => known })
+  expect([await stores(), (await stores(later)).length, (await stores(added)).length]).toEqual([[], 1, 1])
+  await dropStores(deps, { ...later, machine: '' })
+  expect([await exists(store(later)), (await stores(added)).length]).toEqual([false, 1])
+})
