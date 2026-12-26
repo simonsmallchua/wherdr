@@ -33,12 +33,12 @@ const STARTED = /^(?:Command running in background|Command was manually backgrou
 const AGENT = /^Async agent launched successfully\.[\s\S]*?\nagentId: ([\w-]+)[\s\S]*?\noutput_file: (\S+?\.output)/
 const TEAMMATE = /^Spawned successfully\.[\s\S]*?\nagent_id: (\S+)\nname: (\S+)/
 const MONITOR = /^Monitor started \(task ([\w-]+)/
-const ENDED = /^<task-notification>[\s\S]*?<task-id>([\w-]+)<\/task-id>[\s\S]*?<status>([a-z_]+)<\/status>/
+const ENDED = /^<task-notification>[\s\S]*?<task-id>([\w-]+)<\/task-id>[\s\S]*?<status>(?:completed|failed|killed|stopped)<\/status>/
 const TEAM_END = /"type":\s*"teammate_terminated"[\s\S]*?"message":\s*"([^"\s]+) has shut down|"type":\s*"shutdown_approved"[\s\S]*?"from":\s*"([^"]+)"/
 const BASH_INPUT = /^<bash-input>([\s\S]*)<\/bash-input>$/
 const MARKS = ['tool_use', 'with ID:', 'agentId:', 'agent_id:', 'Monitor started', '<task-notification>', '<bash-input>', 'teammate_terminated', 'shutdown_approved']
 // The calls whose result may start or stop a job: the others are forgotten at once.
-const JOB_TOOLS = new Set(['Bash', 'Agent', 'Task', 'Monitor', 'TaskStop', 'KillShell'])
+const JOB_TOOLS = new Set(['Bash', 'Agent', 'Task', 'Monitor', 'TaskStop', 'KillShell', 'CronCreate', 'ScheduleWakeup'])
 
 const textOf = (c: Json): string => typeof c === 'string' ? c : Array.isArray(c) ? c.map(p => typeof p === 'string' ? p : p?.text ?? textOf(p?.content)).join('\n') : ''
 const tsOf = (d: Json) => { const t = Date.parse(d?.timestamp); return Number.isFinite(t) ? t : null }
@@ -51,6 +51,11 @@ export class JobScan {
   private calls = new Map<string, { name: string, input: Json }>()
   private jobs = new Map<string, ParsedJob>()
   private bashInput = ''
+  /** A line of it could not be read. */
+  torn = false
+  /** When a call was last sent to the background with an answer not known here, and when a wake-up was last set (Infinity: at no known time). */
+  unknownAt = 0
+  scheduledAt = 0
   constructor(private transcript = '') {}
 
   private add(id: string, kind: BackgroundJob['kind'], command: string, file: string | null, at: number | null, names: string[] = [], title = '') {
@@ -62,9 +67,10 @@ export class JobScan {
 
   feed(lines: Iterable<string>) {
     for (const line of lines) {
+      if (line && !line.endsWith('}')) { this.torn = true; continue }
       if (!MARKS.some(m => line.includes(m))) continue
       let d: Json
-      try { d = JSON.parse(line) } catch { continue }
+      try { d = JSON.parse(line) } catch { this.torn = true; continue }
       this.line(d)
     }
     return this
@@ -106,6 +112,8 @@ export class JobScan {
       else if ((m = MONITOR.exec(text))) this.add(m[1]!, 'monitor', String(input.description || input.command || ''), null, tsOf(d))
       // Stopped by Claude itself (TaskStop, KillShell): gone once the call answered.
       else if (call.name === 'TaskStop' || call.name === 'KillShell') this.jobs.delete(String(input.task_id || input.shell_id || ''))
+      else if (call.name === 'CronCreate' || call.name === 'ScheduleWakeup') this.scheduledAt = tsOf(d) ?? Infinity
+      else if (input.run_in_background) this.unknownAt = tsOf(d) ?? Infinity
     }
   }
 
@@ -324,13 +332,17 @@ export async function readParsedJobs(fs: MachineFs, transcript: string): Promise
 
 /**
  * How many jobs started since `since` still run (their output is not read). null: not known,
- * the file cannot be read, the scan stopped short of its end (its last line is still being
+ * the file or a line of it cannot be read, nor the answer to a call sent to the background, the
+ * scan stopped short of its end (its last line is still being
  * written), or the history before the tail's window is still being read (a later call has it).
+ * `scheduled`: a wake-up it set itself since then counts as one, done or not.
  */
-export async function openClaudeJobs(fs: MachineFs, transcript: string, since: number): Promise<number | null> {
+export async function openClaudeJobs(fs: MachineFs, transcript: string, since: number, scheduled = false): Promise<number | null> {
   const r = await scanOf(fs, transcript).catch(() => null)
   if (!r || r.entry.from > 0 || r.entry.s.size < r.size || r.entry.s.rest.length) return null
-  return r.entry.s.scan.running().filter(j => !j.startedAt || j.startedAt >= since).length
+  const { scan } = r.entry.s
+  if (scan.torn || scan.unknownAt >= since) return null
+  return scan.running().filter(j => !j.startedAt || j.startedAt >= since).length + (scheduled && scan.scheduledAt >= since ? 1 : 0)
 }
 
 // ---------------------------------------------------------------- Stop

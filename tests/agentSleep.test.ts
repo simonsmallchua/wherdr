@@ -6,49 +6,51 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { KEEP, KEEPER_LABEL, SESSION_LABEL, SLEEP_DIR, asleepOf, keeperSetup } from '../shared/sleepKeeper'
 import { sleepAgent, type SleepDeps } from '../server/utils/agentSleep'
 import { inTurn, typingInto } from '../server/utils/terminalTurns'
-import type { ChatItem, Pane } from '../shared/types'
+import { restOf, type Rest } from '../server/utils/turnEnd'
+import type { Pane } from '../shared/types'
 
 // The route's own way in: what it reads of the request, and the rest of wherdr behind it.
-const now = vi.hoisted(() => ({ deps: null as unknown }))
+const now = vi.hoisted(() => ({ deps: null as unknown, rest: null as null | ((p: Pane) => Promise<unknown>) }))
 vi.mock('../server/utils/coreAdminDeps', () => ({ coreAdminDeps: () => now.deps }))
-vi.mock('../server/utils/coreDraft', async orig => ({ ...(await orig<object>()), corePaint: async () => field }))
-vi.mock('../server/utils/state', () => ({ transcripts: { over: async () => true } }))
+vi.mock('../server/utils/state', () => ({ transcripts: { rest: async (p: Pane) => now.rest!(p) } }))
 vi.mock('../server/utils/http', () => ({ auth: { isUnlocked: () => true }, reqOf: (e: unknown) => e }))
 
 // The real keeper and the real scripts around a fake Claude, in a real terminal.
 let dir: string
 const PYTHON = execFileSync('/bin/sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).trim()
-const SESSION = '01234567-89ab-cdef-0123-456789abcdef'
+const sessionOf = (id: string) => `01234567-89ab-cdef-0123-${id.slice(1).padStart(12, '0')}`
+const SESSION = sessionOf('t1')
 
-// Notes its conversation as Claude does, draws what is typed (`<log>.slow` seconds later, nothing else
-// meanwhile) and its screen again when its size changes, and logs each message it takes. `child` starts a
+// Notes its conversation as Claude (or omp) does, takes what is typed (`<log>.slow` seconds later, nothing
+// else meanwhile) and logs each message. `child` starts a
 // program in its terminal, `piped` one it talks to, `server` the MCP server of its settings.
 const AGENT = String.raw`#!${PYTHON}
-import json, os, select, signal, subprocess, sys, termios, time, tty
+import json, os, subprocess, sys, termios, time, tty
 app = os.path.basename(sys.argv[0]); kids = []
 def log(*a):
     with open(os.environ['ALOG'], 'a') as f: f.write(json.dumps(a) + '\n')
-def draft(b):
-    with open(os.environ['ALOG'] + '.field', 'wb') as f: f.write(b.replace(b'\x1b[200~', b'').replace(b'\x1b[201~', b''))
+conv = next((a[9:] for a in sys.argv if a.startswith('--resume=')), os.environ['HOME'] + ('/.omp/agent/sessions/w/1.jsonl' if app == 'omp' else '/.claude/projects/w/' + os.environ['ASESSION'] + '.jsonl'))
+def turn(text):
+    at = time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(time.time())) + '.%03dZ' % (time.time() % 1 * 1000); said = [{'type': 'text', 'text': 'Which one?' if 'ask' in text else 'Done.'}]
+    r = [{'type': 'message', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}}, {'type': 'message', 'message': {'role': 'assistant', 'stopReason': 'stop', 'content': said}}] if app == 'omp' else \
+        [{'type': 'user', 'message': {'role': 'user', 'content': text}}, {'type': 'assistant', 'message': {'stop_reason': 'end_turn', 'content': said}}, {'type': 'system', 'subtype': 'turn_duration'}]
+    with open(conv, 'a') as f: f.write(''.join(json.dumps({**x, 'timestamp': at}) + '\n' for x in r))
 def say(s): os.write(1, f'\x1b]7501;state={s}:app={app}\x1b\\'.encode())
-os.makedirs(os.environ['HOME'] + '/.claude/sessions', exist_ok=True)
-with open(f"{os.environ['HOME']}/.claude/sessions/{os.getpid()}.json", 'w') as f: json.dump({'sessionId': '${SESSION}'}, f)
+time.sleep(0.05); os.makedirs(os.environ['HOME'] + '/.claude/sessions', exist_ok=True)
+with open(f"{os.environ['HOME']}/.claude/sessions/{os.getpid()}.json", 'w') as f: json.dump({'sessionId': os.environ['ASESSION']}, f)
 tty.setraw(0, termios.TCSAFLUSH); os.write(1, b'\x1b[?2004h')
-r, w = os.pipe(); os.set_blocking(w, False); signal.signal(signal.SIGWINCH, lambda *_: None); signal.set_wakeup_fd(w)
-log('start', sys.argv[1:]); say('working'); say('idle'); buf = b''
+open(conv, 'a').close(); log('start', sys.argv[1:]); say('working'); turn(sys.argv[-1]); say('idle'); buf = b''
 while True:
-    f = select.select([0, r], [], [])[0]
-    if 0 not in f: os.read(r, 99); os.write(1, b'\x1b[m'); continue
     b = os.read(0, 65536)
     if not b: break
     if os.path.exists(os.environ['ALOG'] + '.slow'): time.sleep(float(open(os.environ['ALOG'] + '.slow').read()))
-    buf += b; draft(buf.split(b'\r')[-1]); os.write(1, b'typed ' + b.replace(b'\r', b'\n').replace(b'\x1b', b''))
+    buf += b; os.write(1, b'typed ' + b.replace(b'\r', b'\n').replace(b'\x1b', b''))
     while b'\r' in buf:
         m, buf = buf.split(b'\r', 1); say('working')
         if b'child' in m: kids.append(subprocess.Popen(['sleep', '60']))
         for word, argv in ((b'piped', ['sleep', '60']), (b'server', [os.environ['HOME'] + '/bin/mcp-docs', '--root', os.environ['HOME']])):
             if word in m: kids.append(subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True))
-        log('got', m.decode()); say('idle')
+        turn(m.decode().replace('\x1b[A', '').replace('\x1b[200~', '').replace('\x1b[201~', '')); log('got', m.decode()); say('idle')
 `
 const DRIVER = String.raw`
 import json, os, pty, select, sys
@@ -82,9 +84,9 @@ class Terminal {
     this.id = id
     this.program = program
     this.log = path.join(dir, `log-${id}`)
-    this.labels = { [KEEPER_LABEL]: `z${id}` }
-    this.line = `${keeperSetup(`z${id}`)}; exec ${KEEP} '${program}' '--model' 'opus' '--' 'first'`
-    this.child = spawn(PYTHON, ['-c', DRIVER, this.line], { env: { PATH: `${dir}/bin:/usr/bin:/bin`, HOME: dir, ALOG: this.log }, stdio: ['pipe', 'pipe', 'inherit'] })
+    this.labels = { [KEEPER_LABEL]: `y${id}` }
+    this.line = `${keeperSetup(`y${id}`)}; exec ${KEEP} '${program}' '--model' 'opus' '--' 'first'`
+    this.child = spawn(PYTHON, ['-c', DRIVER, this.line], { env: { PATH: `${dir}/bin:/usr/bin:/bin`, HOME: dir, ALOG: this.log, ASESSION: sessionOf(id) }, stdio: ['pipe', 'pipe', 'inherit'] })
     this.child.on('exit', () => { this.ended = true })
     this.child.stdout!.on('data', (b: Buffer) => {
       this.out += b.toString()
@@ -98,32 +100,30 @@ class Terminal {
   // As herdr-core types a message: a paste, then Enter a moment later.
   async send(text: string) { this.type(`\x1b[200~${text}\x1b[201~`); await wait(40); this.type('\r') }
   events() { return fs.existsSync(this.log) ? fs.readFileSync(this.log, 'utf8').trim().split('\n').map(l => JSON.parse(l) as [string, string | string[]]) : [] }
-  up(starts = 1) { return expect.poll(() => this.status?.state === 'idle' && !asleepOf(this.get()) && this.events().filter(e => e[0] === 'start').length, { timeout: 15_000 }).toBe(starts) }
-  record() { return path.join(dir, SLEEP_DIR, `z${this.id}`) }
+  up(starts = 1) { return expect.poll(() => this.status?.state === 'idle' && !asleepOf(this.get()) && !fs.existsSync(`${this.record()}.wait`) && this.events().filter(e => e[0] === 'start').length, { timeout: 15_000 }).toBe(starts) }
+  record() { return path.join(dir, SLEEP_DIR, `y${this.id}`) }
   get() { return { address: this.id, cwd: '/w', state: this.ended ? 'finished' : 'running', pid: this.pid, created_ms: 1, labels: this.labels, argv: ['sh', '-c', this.line], status: this.status, status_ms: this.status_ms, turn: 0 } }
 }
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
 
 let terminals: Terminal[]
 let pane: Partial<Pane>
-let items: ChatItem[] | null
 let jobs: number | null
-let over: boolean | null
-let field: string
-let chats: (Partial<Pane> & { since?: number })[]
+let reads: Pane[]
 let env: Record<string, string>
 let beside: Awaited<ReturnType<SleepDeps['coordinator']>>
-let onChat: ((p: Pane) => ChatItem[] | undefined) | undefined
+let onRest: ((p: Pane) => Rest | null | undefined) | undefined
+const file = (program: string, id = 't1') => path.join(dir, program === 'omp' ? '.omp/agent/sessions/w/1.jsonl' : `.claude/projects/w/${sessionOf(id)}.jsonl`)
+const readRest = async (p: Pane) => { reads.push(p); const r = onRest?.(p); return r !== undefined ? r : restOf(fs.readFileSync(file(p.agent!, p.coreAddress), 'utf8'), p.agent!, true) as Rest | null }
 let onExec: ((what: string, t: Terminal) => unknown) | undefined
 const deps = (t: Terminal): SleepDeps => ({
-  coordinator: async () => beside, over: async () => over,
+  coordinator: async () => beside, rest: readRest,
   panes: () => [{ id: 'p', coreAddress: t.id, agent: t.program, status: t.status?.state === 'error' ? 'blocked' : t.status?.state ?? null, sleeps: true, asleep: asleepOf(t.get()), ...pane } as Pane],
   machines: () => [{ key: 'b', label: 'host-b', local: false, status: 'offline', error: null }],
-  chat: async (p, since) => { chats.push({ ...p, since }); return onChat?.(p) ?? items }, openJobs: async () => jobs, paint: async () => t.program === 'claude' && fs.existsSync(`${t.log}.field`) ? field.replace('\u00a0\n', `\u00a0${fs.readFileSync(`${t.log}.field`, 'utf8')}\n`) : field, settle: async () => {},
+  openJobs: async () => jobs, settle: async () => {},
   call: async <T>(method: string, params: object) => {
     const p = params as { argv: string[], input?: string, labels: Record<string, string> }
     if (method === 'terminal.get') return t.get() as T
-    if (method === 'terminal.read') return { text: t.out } as T
     if (method === 'terminal.list') return { terminals: [...terminals.map(x => x.get()), ...others] } as T
     if (method === 'terminal.label') return Object.assign(t.labels, p.labels) as T
     await onExec?.(p.argv[4]!, t)
@@ -151,15 +151,14 @@ const signals = () => fs.existsSync(path.join(dir, 'signals')) ? fs.readFileSync
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleep-'))
   fs.mkdirSync(path.join(dir, 'bin')); fs.writeFileSync(path.join(dir, 'bin/mcp-docs'), '#!/bin/sh\nsleep 60 & wait\n', { mode: 0o755 }); for (const a of ['claude', 'omp']) fs.writeFileSync(path.join(dir, 'bin', a), AGENT, { mode: 0o755 })
-  fs.mkdirSync(path.join(dir, '.claude/projects/w'), { recursive: true }); fs.writeFileSync(path.join(dir, `.claude/projects/w/${SESSION}.jsonl`), '{}\n')
-  terminals = []; pane = {}; jobs = 0; over = true; field = '❯\u00a0\n────'; onExec = undefined; others = []; onChat = undefined; chats = []; env = {}; beside = null
-  items = [{ role: 'user', text: 'first' }, { role: 'assistant', text: 'Done.' }] as ChatItem[]
+  for (const p of ['claude', 'omp']) { fs.mkdirSync(path.dirname(file(p)), { recursive: true }); fs.writeFileSync(file(p), '{}\n') }
+  terminals = []; pane = {}; jobs = 0; onExec = undefined; others = []; onRest = undefined; reads = []; now.rest = readRest; env = {}; beside = null
 })
 afterEach(() => {
   for (const t of terminals) if (!t.ended && t.pid) try { process.kill(t.pid, 'SIGKILL') } catch { /* ended */ }
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 })
-const resumed = (text: string) => ['start', ['--model', 'opus', '--resume', SESSION, '--', text]]
+const resumed = (text: string, id = 't1') => ['start', ['--model', 'opus', '--resume', sessionOf(id), '--', text]]
 
 describe('put to sleep', { timeout: 120_000 }, () => {
   it('ends the agent, keeps its terminal, and the next message wakes it once in its conversation; again and again', async () => {
@@ -174,16 +173,16 @@ describe('put to sleep', { timeout: 120_000 }, () => {
     }
   })
 
-  // Sent outside wherdr's own turns, at any moment of it, and drawn late by every other one: each
+  // Sent outside wherdr's own turns, at any moment of it, and taken late by every other one: each
   // terminal's first attempt, not raced, says how long it lasts here.
   it('loses no message and doubles none over 200 races', async () => {
     let slept = 0
     await Promise.all(Array.from({ length: 40 }, async (_, k) => {
       const t = await start(`t${k}`)
-      if (k % 2) fs.writeFileSync(`${t.log}.slow`, '0.4')
       const from = performance.now()
       await toSleep(t)
       const lasts = performance.now() - from
+      if (k % 2) fs.writeFileSync(`${t.log}.slow`, '0.4')
       await t.send('up'); await t.up(2)
       for (let n = 0; n < 5; n++) {
         const before = t.events().length
@@ -194,7 +193,7 @@ describe('put to sleep', { timeout: 120_000 }, () => {
         await expect.poll(() => t.events().length, { timeout: 20_000 }).toBeGreaterThan(before)
         await wait(1500)
         const got = t.events().slice(before)
-        expect(got).toEqual([got[0]![0] === 'start' ? resumed(`m${n}`) : ['got', `\x1b[200~m${n}\x1b[201~`]])
+        expect(got).toEqual([got[0]![0] === 'start' ? resumed(`m${n}`, t.id) : ['got', `\x1b[200~m${n}\x1b[201~`]])
         if (ok) slept++
         // Taken, and done with, before its input was held back: then it slept.
         if (ok && got[0]![0] === 'got') { await t.send('up'); await expect.poll(() => t.events().length).toBe(before + 2) }
@@ -209,7 +208,7 @@ describe('put to sleep', { timeout: 120_000 }, () => {
     const t = await start(), did: string[] = []
     onExec = (what) => { did.push(what) }
     await Promise.all([toSleep(t), toSleep(t)])
-    expect(did).toEqual(['gate', 'hold', 'end'])
+    expect(did).toEqual(['hold', 'end'])
     t.type('\x1b[200~one\x1b[201~\r\x1b[200~two\x1b[201~\r')
     await expect.poll(() => t.events().length, { timeout: 15_000 }).toBe(3)
     expect(t.events().slice(1)).toEqual([resumed('one'), ['got', '\x1b[200~two\x1b[201~']])
@@ -222,14 +221,11 @@ describe('put to sleep', { timeout: 120_000 }, () => {
     expect(t.events().slice(1)).toEqual([resumed('hi')])
   })
 
-  it('lets it go on when its record does not read back, or its screen moved', async () => {
+  it('lets it go on when its record does not read back', async () => {
     const t = await start()
     fs.mkdirSync(`${t.record()}.new`, { recursive: true })
     await expect(toSleep(t)).rejects.toThrow('sleep record')
     fs.rmdirSync(`${t.record()}.new`)
-    await free(t)
-    onExec = (what) => { if (what === 'hold') t.out += 'moved' }
-    await expect(toSleep(t)).rejects.toThrow('still doing something')
     await t.send('hi')
     await expect.poll(() => t.events().length).toBe(2)
     expect(fs.readdirSync(path.join(dir, SLEEP_DIR))).toEqual([])
@@ -254,29 +250,43 @@ describe('put to sleep', { timeout: 120_000 }, () => {
       await free(t)
       pane = {}; set()
       await expect(toSleep(t), why).rejects.toThrow(why)
-      items = [{ role: 'user', text: 'first' }, { role: 'assistant', text: 'Done.' }] as ChatItem[]; jobs = 0; field = '❯\u00a0\n────'; others = []; t.out = t.out.replace('Pasting…', '')
+      onRest = undefined; jobs = 0; others = []
     }
     for (const [why, p] of [
       ['cannot sleep', { sleeps: undefined }], ['restart it once', { sleeps: false }], ['not connected', { machine: 'b' }],
       ['waking up', { asleep: 'waking' }], ['still waits', { asleep: 'failed' }], ['updating', { installing: true }], ['updating', { restart: { phase: 'starting', agent: 'claude' } }],
       ['is working', { status: 'working' }], ['your answer', { status: 'blocked' }], ['your answer', { prompt: {} }], ['not known', { status: 'unknown' }],
       ['background job', { background: '1 shell' }], ['on its way', { queued: [{}] }], ['on its way', { sending: true }], ['on its way', { pendingPrompt: true }],
-      ['own input field', { draft: {} }], ['usage limit', { usageLimit: {} }], ['did not end', { error: { kind: 'api' } as never }],
+      ['own input field', { draft: {} }], ['usage limit', { usageLimit: {} }], ['last turn ended', { error: { kind: 'api' } as never }],
     ] as [string, Partial<Pane>][]) await refused(why, () => { pane = p })
-    await refused('own input field', () => { field = '❯\u00a0half a thought\n────' })
-    await refused('could not be read', () => { field = 'a menu' })
     await refused('background job', () => { jobs = 1 })
     await refused('not known for certain', () => { jobs = null })
-    await refused('not known for certain', () => { items = null })
-    for (const o of [false, null]) await refused('did not end', () => { over = o })
-    over = true
-    await refused('tool of it', () => { items = [{ role: 'assistant', text: '', toolPending: true }] as unknown as ChatItem[] })
-    await refused('on its way', () => { t.out += '\n❯\n────\n Pasting…' })
+    await refused('last turn ended', () => { onRest = () => null })
+    await refused('asks you something', () => { onRest = () => ({ last: null, said: [{ text: 'Which one do you want?', at: 1 }] }) })
     await refused('not known for certain', () => { pane = { coordinator: 'x' } as never })
     await refused('waits for your answer', () => { pane = { coordinator: 'x' } as never; beside = { open: true, elsewhere: [] } })
     await refused('An agent it started', () => { others = [{ address: 't9', state: 'running', cwd: '/w', parent: t.id }] })
-    // Its field is read once its input is held back, and it is never frozen for it.
-    expect(exec.mock.calls.map(c => c[0])).toEqual(['gate', 'go', 'gate', 'go'])
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('refuses what its keeper knows and its conversation does not show', async () => {
+    const t = await start()
+    t.type('\x1b[A')
+    await wait(100); await expect(toSleep(t)).rejects.toThrow('Keys were pressed')
+    // Its next message proves it at rest again.
+    await free(t); await t.send('two'); await expect.poll(() => t.events().length).toBe(2)
+    await toSleep(t); await t.send('three'); await t.up(2); await toSleep(t)
+    await t.send('hi'); await t.up(3)
+    // A message only the first conversation has: it is in another one by now.
+    const its = fs.readFileSync(file('claude'), 'utf8')
+    for (const gone of [its.replace('"hi"', '"other"'), its.replaceAll(/20\d\d-/g, '2001-')]) {
+      await free(t); fs.writeFileSync(file('claude'), gone)
+      await expect(toSleep(t)).rejects.toThrow('does not show the last message')
+    }
+    // Drawn, but never taken.
+    fs.writeFileSync(file('claude'), its); await free(t); fs.writeFileSync(`${t.log}.slow`, '3')
+    await t.send('late'); await expect(toSleep(t)).rejects.toThrow('does not show the last message')
+    await expect.poll(() => t.events().at(-1), { timeout: 10_000 }).toEqual(['got', '\x1b[200~late\x1b[201~'])
   })
 
   it('sends no signal without its keeper and that keeper\'s own child', async () => {
@@ -295,7 +305,7 @@ describe('put to sleep', { timeout: 120_000 }, () => {
     // Gone once the agent is held: neither its end nor the clean-up signals anything.
     onExec = async (what) => {
       if (what !== 'end') return
-      expect(signals()).toMatch(/^STOP -\d+\n$/)
+      expect(signals()).toMatch(/^(?:WINCH \d+\n)+STOP -\d+\n$/)
       process.kill(real, 'SIGKILL'); await expect.poll(() => t.ended).toBe(true)
       fs.rmSync(path.join(dir, 'signals'))
     }
@@ -304,27 +314,25 @@ describe('put to sleep', { timeout: 120_000 }, () => {
     expect(signals()).toBe('')
   })
 
-  // Its redraw comes long after any time one could wait for it.
-  it('lets it go on when it took a message it has not drawn yet, however long ago', async () => {
-    const t = await start()
-    fs.writeFileSync(`${t.log}.slow`, '22')
-    t.type('\x1b[200~hi\x1b[201~\r')
-    for (const _ of [1, 2]) {
-      await wait(6000)
-      expect(t.out).not.toContain('typed')
-      await expect(toSleep(t)).rejects.toThrow('did not answer')
-      await free(t)
-    }
-    await expect.poll(() => t.events().slice(1), { timeout: 25_000 }).toEqual([['got', '\x1b[200~hi\x1b[201~']])
-  })
-
   it('refuses while a program it started runs, but for the MCP servers of its settings', async () => {
     const t = await start()
-    const settings = (command: string) => fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ projects: { '/w': { mcpServers: { docs: { command, args: ['--root', '${HOME}'] } } } } }))
-    settings('mcp-other')
+    const settings = (at: object, more = {}) => fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ ...more, projects: at }))
+    const docs = { docs: { command: 'mcp-docs', args: ['--root', '${HOME}'] } }
     await t.send('server'); await expect.poll(() => t.events().length).toBe(2)
-    await expect(toSleep(t)).rejects.toThrow('program it started')
-    await free(t); settings('mcp-docs')
+    // Another project's, one that is off, one with something unknown in it, another program's.
+    for (const set of [
+      () => {}, () => settings({ '/other': { mcpServers: docs } }), () => settings({ '/w': { mcpServers: docs, disabledMcpServers: ['docs'] } }),
+      () => settings({ '/w': { mcpServers: { docs: { command: 'mcp-docs', args: ['--root', '${WHERE}'] } } } }),
+      () => { settings({}); fs.mkdirSync(path.join(dir, '.omp/agent'), { recursive: true }); fs.writeFileSync(path.join(dir, '.omp/agent/mcp.json'), JSON.stringify({ mcpServers: docs })) },
+      () => { fs.mkdirSync(path.join(dir, '.claude/plugins/cache/m/p/1'), { recursive: true }); fs.writeFileSync(path.join(dir, '.claude/plugins/cache/m/p/1/.mcp.json'), JSON.stringify({ mcpServers: docs })) },
+    ]) { set(); await expect(toSleep(t)).rejects.toThrow('program it started'); await free(t) }
+    // One of a plugin that its organisation turned on.
+    fs.writeFileSync(path.join(dir, '.claude/plugins/installed_plugins.json'), JSON.stringify({ plugins: { 'p@m': [{ scope: 'managed', installPath: path.join(dir, '.claude/plugins/cache/m/p/1') }] } }))
+    fs.writeFileSync(path.join(dir, '.claude/remote-settings.json'), JSON.stringify({ enabledPlugins: { 'p@m': true } }))
+    // One process for each: a second one is a job.
+    await t.send('server'); await expect.poll(() => t.events().length).toBe(3)
+    await expect(toSleep(t)).rejects.toThrow('program it started'); await free(t)
+    execFileSync('sh', ['-c', `kill $(pgrep -n -f '${dir}/bin/[m]cp-docs')`]); await wait(200)
     const server = () => execFileSync('sh', ['-c', `pgrep -f '${dir}/bin/[m]cp-docs' || :`], { encoding: 'utf8' })
     expect(server()).not.toBe('')
     await toSleep(t); await expect.poll(server).toBe('')
@@ -332,7 +340,7 @@ describe('put to sleep', { timeout: 120_000 }, () => {
       if (n) await toSleep(t)
       await t.send('hi'); await t.up(n + 2)
       const got = t.events().length
-      await t.send(m); await expect.poll(() => t.events().length).toBe(got + 1)
+      await t.send(m); await expect.poll(() => t.events().length).toBe(got + 1); await t.up(n + 2)
       await expect(toSleep(t)).rejects.toThrow('program it started')
       await free(t)
       execFileSync('pkill', ['-P', String(childOf(t.pid))]); await wait(100)
@@ -343,24 +351,19 @@ describe('put to sleep', { timeout: 120_000 }, () => {
 
   it('reads the conversation of the frozen agent, whichever it is now', async () => {
     const t = await start()
-    onChat = p => p.asleep ? [{ role: 'user', text: 'first' }, { role: 'assistant', text: 'Which one do you want?' }] as ChatItem[] : undefined
+    onRest = p => p.asleep ? { last: { text: 'first', at: Date.now(), images: 0 }, said: [{ text: 'Which one do you want?', at: 1 }] } : undefined
     await expect(toSleep(t)).rejects.toThrow('asks you something')
-    expect(chats.at(-1)).toMatchObject({ agentSession: SESSION, asleep: 'asleep' })
+    expect(reads.at(-1)).toMatchObject({ agentSession: SESSION, asleep: 'asleep' })
     await t.send('hi'); await expect.poll(() => t.events().length).toBe(2)
   })
 
-  it('reads further back for the user\'s last message, in the conversation it is in once frozen too', async () => {
-    const t = await start(), done = { role: 'assistant', text: 'Done.' }
-    const back = (of: Pane) => !!of.asleep, asks = [{ role: 'user', text: 'first' }, { role: 'assistant', text: 'Which one do you want?' }, done] as ChatItem[]
-    for (const it of [(_: Pane) => true, back]) {
-      onChat = of => (!it(of) ? undefined : chats.at(-1)!.since === 0 ? asks : [done] as ChatItem[])
-      await expect(toSleep(t)).rejects.toThrow('asks you something')
-      await free(t)
-    }
-    // The first conversation's own beginning says nothing of the second's.
-    onChat = of => (!of.asleep ? chats.at(-1)!.since === undefined ? [done] : [{ role: 'user', text: 'x' }, done] : chats.at(-1)!.since === undefined ? [done] : asks) as ChatItem[]
-    await expect(toSleep(t)).rejects.toThrow('asks you something')
-    expect(chats.filter(c => c.asleep).at(-1)!.since).toBeGreaterThan(0)
+  it('sleeps once its record is written, though its script is killed right then', async () => {
+    const t = await start()
+    perl('*CORE::GLOBAL::rename = sub { CORE::rename($_[0], $_[1]); CORE::kill("KILL", $$) }')
+    await toSleep(t)
+    await expect.poll(() => asleepOf(t.get())).toBe('asleep')
+    await t.send('hi'); await t.up(2)
+    expect(t.events().slice(1)).toEqual([resumed('hi')])
   })
 
   it('never lets it go on under its end, however late that is', async () => {
@@ -400,10 +403,8 @@ describe('put to sleep', { timeout: 120_000 }, () => {
 
     it('puts an omp to sleep in the session it noted itself, not one noted before it', async () => {
       const t = await start('t1', 'omp'), born = fs.statSync(t.log).mtimeMs / 1000
-      field = '╭ status\n╰─ '
       const session = path.join(dir, '.omp/agent/sessions/w/1.jsonl'), notes = path.join(dir, '.omp/agent/terminal-sessions')
-      for (const d of [path.dirname(session), notes]) fs.mkdirSync(d, { recursive: true })
-      fs.writeFileSync(session, '{}\n')
+      fs.mkdirSync(notes, { recursive: true })
       const note = path.join(notes, execFileSync('ps', ['-o', 'tty=', '-p', String(childOf(t.pid))], { encoding: 'utf8' }).trim().replaceAll('/', '-'))
       fs.writeFileSync(note, `/w\n${session}\n`)
       // Its start as the kernel counts it, and what clocks round.
@@ -423,7 +424,7 @@ describe('put to sleep', { timeout: 120_000 }, () => {
 
   it('refuses a conversation it is not certain of', async () => {
     const t = await start()
-    fs.renameSync(path.join(dir, '.claude/projects/w'), path.join(dir, 'gone'))
+    fs.rmSync(path.join(dir, '.claude/sessions'), { recursive: true })
     await expect(toSleep(t)).rejects.toThrow('not known for certain')
     await t.send('hi')
     await expect.poll(() => t.events().length).toBe(2)

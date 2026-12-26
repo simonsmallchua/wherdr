@@ -497,44 +497,53 @@ message wakes it in the same conversation. Nothing else puts an agent to sleep: 
 an agent's or a coordinator's token is refused. An agent started before this version must be restarted
 once first, and the entry says so.
 
-wherdr refuses, with the reason, unless it can prove the agent is at rest (`server/utils/agentSleep.ts`):
+An agent sleeps only on proof, taken while it is frozen (`server/utils/agentSleep.ts`). In every other case,
+a record or a date that cannot be read included, wherdr refuses with the reason:
 
-- no turn, tool, background job, permission or update, and its conversation file says that its last turn
-  ended by itself with a reply (`server/utils/turnEnd.ts`): not interrupted, replaced or failed;
+- its conversation file ends with the program's own mark of a turn that ended with a reply, and nothing
+  after it but a few records known to mean nothing (`server/utils/turnEnd.ts`): not interrupted, replaced,
+  failed or followed by anything new;
+- the last message it was given is in that conversation. All its input goes through the keeper, which alone
+  knows it for certain. After keys pressed in the agent itself (an arrow, a click, an answer to a
+  permission, text without its Enter) it cannot sleep until its next message is answered; what a terminal
+  sends by itself (focus, the wheel, answers to queries) does not count;
+- no permission, update, background job, or wake-up that Claude set itself; a job whose date, state or
+  answer is not known counts as open;
 - nothing it asked since your last message is open, and for a coordinator no proposal of it and no wake
   on its way;
-- nothing typed in its own input, on any row, and no message on its way;
 - no agent and no other program it started still running, but for omp's Python runner, Codex's script host
-  and its MCP servers: a command that its settings name (Claude's, its plugins', `.mcp.json`, Codex's
-  `config.toml`, omp's `mcp.json`), started in its first minute, spoken to over its input and output. Any
-  other counts as work, one given on the agent's command line too;
+  and its MCP servers: one process for each command that its own program's settings turn on in this folder
+  (Claude's own, its enabled plugins', those its organisation turns on, and the approved ones of `.mcp.json`, Codex's `config.toml`, omp's
+  `mcp.json`), started in its first minute, spoken to over its input and output. Any other counts as work,
+  one given on the agent's command line too;
 - a conversation known for certain.
 
-A message the agent has read may not show yet, however long ago that was. So the keeper first holds back
-what is typed, and wherdr changes the size of the agent's terminal by one row and back: an agent that does
-not draw its screen again within 3 s goes on. Only then are its input field and its state looked at, and
-if it read nothing since, wherdr freezes it, reads the conversation that very process is in and checks all of this again,
-writes the sleep record and ends it. Only the one child of that terminal's own keeper is ever frozen or
-ended; when the keeper is not found, nothing is. If wherdr stops halfway, the keeper lets the agent go on
-after 10 s, never while a step of wherdr's is under way; an agent wherdr had already ended sleeps.
+wherdr first has the keeper hold back what is typed and say what it last gave the agent; then it freezes the
+agent, reads the conversation that very process is in, checks all of this, writes the sleep record and ends
+it. Only the one child of that terminal's own keeper is ever frozen or ended; when the keeper is not
+found, nothing is. From the moment the record is written the agent sleeps: if wherdr stops before, the
+keeper lets it go on after 10 s; if it stops after, the keeper ends it. Neither happens while a step of
+wherdr's is under way.
 
 When an agent ends while `~/.local/state/wherdr/sleep/<id>` exists on its machine
 (`<id>` is the terminal's `wherdr.keeper` label; the file holds the words of the command that takes
 the conversation up again, separated by NUL bytes), the keeper stays:
 
 - the terminal keeps its address, and core reports it idle;
-- the next message (a paste or typed text, then Enter) deletes the file and starts that command once,
-  with the message as its prompt. Opening the terminal, focus, mouse, arrow keys and Enter alone do not
+- the next message (a paste or typed text, then Enter) starts that command once, with the message as its
+  prompt. Opening the terminal, focus, mouse, arrow keys and Enter alone do not
   wake it;
-- the message stays in `<id>.wait`, beside the record, until the agent has taken it (it says that it works,
-  or stays ready for 5 s), so it outlives the keeper. When it cannot be saved there, the terminal says so and nothing starts: Enter
+- the message stays in `<id>.wait`, beside the record, until the agent wrote it down as yours in its
+  conversation, so it outlives the keeper; nothing else removes either file. When it cannot be saved there, the terminal says so and nothing starts: Enter
   alone tries again;
 - when the agent cannot start again, the message is kept, and Enter alone in the terminal tries again. A
   new message does not: it waits too, and follows as a message of its own;
 - only the first message is the prompt. What comes after its Enter is held until the agent reports that
-  it is idle or working and has taken the first, then typed as it came; each stays in `<id>.wait` until its
-  Enter is typed and the agent works, or 5 s have passed. While it shows a dialog or reports nothing for 15 s,
+  it is idle or working and has written down the first, then typed as it came; each stays in `<id>.wait`
+  until it is written down too. While it shows a dialog or reports nothing for 15 s,
   keys go through to answer it, and messages still wait;
+- when the agent is ready but has not written the message down after 15 s, it shows as waiting for you: look at
+  it, and Enter alone in the terminal gives it to you as it is. The files stay;
 - when the machine has no terminal to give, the agent stays asleep and its messages wait for one.
 
 ## Agent actions

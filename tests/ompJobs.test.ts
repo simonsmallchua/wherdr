@@ -27,6 +27,16 @@ it('is not known when the text read starts after then', () => {
   expect(open([''])).toBeNull()
 })
 
+it('is not known with a job whose date or state is not', () => {
+  for (const timestamp of [undefined, 'soon']) {
+    const undated = JSON.stringify({ type: 'message', timestamp, message: { role: 'toolResult', details: { async: { state: 'running', jobId: 'a' } } } })
+    expect(open([line(11, { type: 'message' }), undated])).toBeNull()
+    expect(open([undated, line(9, { type: 'message' }), line(11, { type: 'message' })])).toBe(0)
+  }
+  expect(open([line(11, { type: 'message' }), JSON.stringify({ type: 'title' })])).toBe(0)
+  expect(open([started(11, 'a'), result(12, { async: { state: 'paused', jobId: 'a' } }), result(13, { jobs: [{ id: 'a' }] })])).toBe(1)
+})
+
 const report = (s: number, key: string, body = '- CI: running') => line(s, { type: 'custom_message', customType: 'pr-monitor', content: `[PR Monitor] [${key}](https://github.com/acme/shop/pull/1) — "Fix the cart"\n${body}` })
 const output = (s: number, text: string, toolName = 'bash') => line(s, { type: 'message', message: { role: 'toolResult', toolName, content: [{ type: 'text', text }] } })
 const call = (s: number, name: string, args: object) => line(s, { type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', name, arguments: args }] } })

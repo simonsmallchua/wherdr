@@ -16,12 +16,18 @@ const PYTHON = execFileSync('/bin/sh', ['-c', 'command -v python3'], { encoding:
 // Logs its arguments, its window and each message; what is typed before it is ready is lost, as
 // with the real ones. `exit7` and `boom` (SIGKILL) end it; `paint` sets a title and a colour, `cooked`
 // lets Ctrl-C interrupt it as in a shell. A resumed one with SAYS reports that state 0.1 s before it
-// drops its input, with ASKS shows a dialog, until Enter, and with QUIET never says it works on its message;
+// drops its input, with ASKS shows a dialog, until Enter, and with QUIET never writes a message down in its conversation;
 // with DIES it ends by itself so many seconds later. `leave` ends it before the Enter that follows it.
 const AGENT = String.raw`#!${PYTHON}
-import json, os, signal, sys, termios, time, tty
+import glob, json, os, signal, sys, termios, time, tty
 def log(*a):
     with open(os.environ['ALOG'], 'a') as f: f.write(json.dumps(a) + '\n')
+conv = next((a[9:] for a in sys.argv if a.startswith('--resume=')), None) or next((f for f in glob.glob(os.environ['HOME'] + '/.c*/**/*.jsonl', recursive=True) if sys.argv[2:] and f.endswith(sys.argv[2] + '.jsonl')), None)
+def took(text):
+    if not conv or os.environ.get('QUIET'): return
+    c = f'<command-name>{text}</command-name>\n<command-args></command-args>' if text.startswith('/') and '/.claude/' in conv else text
+    m = {'role': 'user', 'content': c if '/.claude/' in conv else [{'type': 'text', 'text': c}]}
+    with open(conv, 'a') as f: f.write(json.dumps({'type': 'response_item', 'payload': m} if '/.codex/' in conv else {'type': 'user', 'message': m}) + '\n')
 def size(*_): log('size', *os.get_terminal_size(0))
 def hup(*_): log('hup'); os._exit(0)
 signal.signal(signal.SIGHUP, hup); signal.signal(signal.SIGINT, signal.SIG_DFL); mode = termios.tcgetattr(0)
@@ -36,18 +42,20 @@ if len(sys.argv) > 1 and os.environ.get('ASKS'):
     tty.setraw(0); os.write(1, b'\x1b]7501;kind=permission:state=blocked:app=x\x1b\\'); a = b''
     while not a.endswith(b'\r'): a += os.read(0, 65536); log('dialog', a.decode())
 tty.setraw(0, termios.TCSAFLUSH)
-if len(sys.argv) > 1 and not os.environ.get('QUIET'): os.write(1, b'\x1b]7501;state=working:app=x\x1b\\')
+if len(sys.argv) > 2: took(sys.argv[-1])
+if len(sys.argv) > 1: os.write(1, b'\x1b]7501;state=working:app=x\x1b\\')
 os.write(1, b'\x1b[?2004h\x1b]7501;state=idle:app=x\x1b\\'); log('ready')
 if len(sys.argv) > 1 and os.environ.get('DIES'): time.sleep(float(os.environ['DIES'])); sys.exit(1)
 buf = b''
 while True:
-    b = os.read(0, 65536)
+    try: b = os.read(0, 65536)
+    except OSError: b = b''
     if b'leave' in b: log('left'); sys.exit(1)
-    if not b: break
+    if not b: time.sleep(5); break
     if b == b'\x03': log('ctrl-c'); continue
     buf += b
     if buf.endswith(b'\r'):
-        log('got', buf.decode())
+        log('got', buf.decode()); os.environ.get('ONCE') or took(buf.decode().replace('\x1b[200~', '').replace('\x1b[201~', '').strip())
         if b'update' in buf: open(os.environ['ALOG'] + '.v', 'w').write('2')
         if b'exit7' in buf or b'update' in buf: sys.exit(7)
         if b'boom' in buf: os.kill(os.getpid(), signal.SIGKILL)
@@ -58,7 +66,7 @@ while True:
 
 // Runs argv[1] in a terminal through argv[2]'s steps: [until, text, times] in the output or the
 // log, [send, text], [size, rows, columns], [wait, seconds], [kill] (SIGKILL to the terminal's own
-// process), [link, to, from], [touch, file], [rm, file], [freeze] (the agent). Prints the output and how it ended.
+// process), [link, to, from], [mv, from, to], [touch, file], [rm, file], [freeze] (the agent). Prints the output and how it ended.
 const DRIVER = String.raw`
 import fcntl, json, os, pty, select, struct, sys, termios, time
 pid, fd = pty.fork()
@@ -91,6 +99,7 @@ for s in json.loads(sys.stdin.read()):
             pump(0)
     elif s[0] == 'size': size(s[1], s[2])
     elif s[0] == 'kill': os.kill(pid, 9)
+    elif s[0] == 'mv': os.rename(s[1], s[2])
     elif s[0] == 'link': os.symlink(s[1], s[2])
     elif s[0] == 'touch': open(s[1], 'w').close()
     elif s[0] == 'rm': os.unlink(s[1])
@@ -107,7 +116,7 @@ while True:
 print(json.dumps({'out': out.decode(errors='replace'), 'code': os.WEXITSTATUS(st) if os.WIFEXITED(st) else None, 'signal': os.WTERMSIG(st) if os.WIFSIGNALED(st) else None}))
 `
 
-type Step = ['until', string, number?] | ['send', string] | ['size', number, number] | ['wait', number] | ['kill'] | ['link', string, string] | ['touch' | 'rm', string] | ['freeze']
+type Step = ['until', string, number?] | ['send', string] | ['size', number, number] | ['wait', number] | ['kill'] | ['link' | 'mv', string, string] | ['touch' | 'rm', string] | ['freeze']
 const record = () => path.join(dir, SLEEP_DIR, ID)
 const words = (argv: string[]) => argv.map(quote).join(' ')
 const keptLine = (...argv: string[]) => `${keeperSetup(ID)}; exec ${KEEP} ${words(argv)}`
@@ -123,6 +132,11 @@ async function run(line: string, steps: Step[], env: Record<string, string> = {}
 }
 // Asleep: the agent's session is recorded, then it is ended.
 const sleep = (argv: string[]) => { fs.mkdirSync(path.dirname(record()), { recursive: true }); fs.writeFileSync(record(), sleepRecord(argv)) }
+
+// Where each program keeps the conversation it is started in again, and how.
+const conv = (program: string) => path.join(dir, { claude: '.claude/projects/w/id 1.jsonl', codex: '.codex/sessions/2026/01/02/rollout-id 1.jsonl' }[program] ?? 's.jsonl')
+const back = (program: string) => program === 'omp' ? [`--resume=${conv(program)}`] : ['--resume', 'id 1']
+const converse = (program: string, said = '') => { fs.mkdirSync(path.dirname(conv(program)), { recursive: true }); fs.writeFileSync(conv(program), `{}\n${said}`) }
 
 // A Perl that runs another keeper than the one its check (-c) saw.
 const otherPerl = (edit: string) => {
@@ -189,7 +203,7 @@ describe('an agent started through its keeper', { timeout: 40_000 }, () => {
   it('keeps the terminal as a shell after a Codex update, from which Codex starts through the keeper again', async () => {
     fs.writeFileSync(path.join(dir, 'bin', 'hc'), '#!/bin/sh\necho "[\\"hc\\", \\"$*\\"]" >> "$ALOG"\n', { mode: 0o755 })
     const line = `${keeperSetup(ID)}; ${codexLine([], KEEP)}`
-    sleep(['codex', 'resume', 'id1'])
+    converse('codex'); sleep(['codex', 'resume', 'id 1'])
     fs.renameSync(record(), `${record()}.later`)
     const r = await run(line, [
       ['until', 'ready'], ...paste('update'), ['until', 'wherdr.codex-updated=1'], ['wait', 0.3],
@@ -197,14 +211,17 @@ describe('an agent started through its keeper', { timeout: 40_000 }, () => {
       ['until', '"ready"', 2], ...paste('boom'), ['until', 'Asleep'], ...paste('hello'), ['until', '"ready"', 3], ['wait', 1], ...paste('exit7'),
     ], { HC_TERMINAL_ID: 't7' })
     const off = ['-c', 'check_for_update_on_startup=false']
-    expect(r).toMatchObject({ code: 7, starts: [off, [...off, 'resume', '--last'], ['resume', 'id1', '--', 'hello']] })
+    expect(r).toMatchObject({ code: 7, starts: [off, [...off, 'resume', '--last'], ['resume', 'id 1', '--', 'hello']] })
   })
 })
 
 describe('an agent asleep', { timeout: 40_000 }, () => {
+  let said = ''
+  beforeEach(() => { said = '' })
   // Started, put to sleep with its session recorded, then written to.
   const asleep = (program: string, steps: Step[], env = {}) => {
-    sleep([program, '--resume', 'id 1'])
+    converse(program, said)
+    sleep([program, ...back(program)])
     return run(keptLine(program), [['until', 'ready'], ...paste('boom'), ['until', 'state=idle:app=' + program], ...steps], env)
   }
   const bye: Step[] = [['until', '"ready"', 2], ['wait', 0.8], ...paste('exit7')]
@@ -244,7 +261,7 @@ describe('an agent asleep', { timeout: 40_000 }, () => {
 
   it('is started with the first message only, the next one sent right behind it', async () => {
     const r = await asleep('omp', [['send', '\x1b[200~one\x1b[201~\r\x1b[200~two\x1b[201~\r'], ['until', 'two'], ['wait', 0.5], ...paste('exit7')])
-    expect(r.starts[1]).toEqual(['--resume', 'id 1', 'one'])
+    expect(r.starts[1]).toEqual([...back('omp'), 'one'])
     expect(r.got.slice(1)).toEqual(['\x1b[200~two\x1b[201~\r', '\x1b[200~exit7\x1b[201~\r'])
   })
 
@@ -289,17 +306,18 @@ describe('an agent asleep', { timeout: 40_000 }, () => {
     ['omp', '-p', [' -p']],
     ['omp', '@notes.md read it', [' @notes.md read it']],
     ['codex', '/status', ['--', '/status']],
+    ['claude', '/compact', ['--', '/compact']],
   ])('gives %s the message %s as text, not as an option or a file', async (program, text, last) => {
-    expect((await asleep(program, [...paste(text), ...bye])).starts[1]).toEqual(['--resume', 'id 1', ...last])
+    expect((await asleep(program, [...paste(text), ...bye])).starts[1]).toEqual([...back(program), ...last])
   })
 
   it('takes a message typed by hand, with its corrections', async () => {
-    expect((await asleep('omp', [['send', 'helli\x7fo é'], ['wait', 0.1], ['send', '\r'], ...bye])).starts[1]).toEqual(['--resume', 'id 1', 'hello é'])
+    expect((await asleep('omp', [['send', 'helli\x7fo é'], ['wait', 0.1], ['send', '\r'], ...bye])).starts[1]).toEqual([...back('omp'), 'hello é'])
   })
 
   it('is not woken by a viewer: focus, mouse, keys and answers to queries', async () => {
     const r = await asleep('omp', [['send', '\x1b[I\x1b[O\x1b[<0;3;4M\x1b[A\x1b[?62;22c\x1b]11;rgb:0000/0000/0000\x1b\\\x1bP1+r\x1b\\'], ['wait', 1], ['send', 'x\x7f'], ['until', '\b \b'], ...paste('hi'), ...bye])
-    expect(r.starts).toEqual([[], ['--resume', 'id 1', 'hi']])
+    expect(r.starts).toEqual([[], [...back('omp'), 'hi']])
   })
 
   it('is given further messages once it is ready, in order, none lost while it starts', async () => {
@@ -309,7 +327,7 @@ describe('an agent asleep', { timeout: 40_000 }, () => {
   })
 
   it('is not woken by Enter alone', async () => {
-    expect((await asleep('omp', [['send', '\r'], ['wait', 0.1], ['send', ' \r'], ['wait', 1], ...paste('hi'), ...bye])).starts).toEqual([[], ['--resume', 'id 1', 'hi']])
+    expect((await asleep('omp', [['send', '\r'], ['wait', 0.1], ['send', ' \r'], ['wait', 1], ...paste('hi'), ...bye])).starts).toEqual([[], [...back('omp'), 'hi']])
   })
 
   it('keeps the message that could not wake it: only Enter alone tries again, and others wait behind it, each its own', async () => {
@@ -336,14 +354,14 @@ describe('an agent asleep', { timeout: 40_000 }, () => {
     expect(fs.readFileSync(record(), 'utf8')).toBe(sleepRecord(['claude', '--resume', 'id 1']))
   })
 
-  it('keeps a message the agent did not say it works on before it was gone', async () => {
-    const early = await asleep('claude', [...paste('one'), ['until', '"ready"', 2], ['wait', 0.8], ...paste('exit7'), ['until', 'state=error'], ['kill']], { QUIET: '1' })
+  it('keeps a message the agent did not write down before it was gone', async () => {
+    const early = await asleep('claude', [...paste('one'), ['until', 'state=error'], ['kill']], { QUIET: '1', DIES: '1' })
     expect(early.starts).toEqual([[], ['--resume', 'id 1', '--', 'one']])
     expect(waiting()).toBe('one')
   })
 
   it('keeps a second message whole when the agent is gone between its text and its Enter', async () => {
-    const r = await asleep('claude', [...paste('one'), ['until', '"ready"', 2], ['send', '\x1b[200~two\x1b[201~'], ['until', 'state=error'], ['send', '\r'], ['until', 'Another message'], ['kill']], { QUIET: '1', DIES: '1.5' })
+    const r = await asleep('claude', [...paste('one'), ['until', '"ready"', 2], ['wait', 0.8], ['send', '\x1b[200~two\x1b[201~'], ['until', 'state=error'], ['send', '\r'], ['until', 'Another message'], ['kill']], { QUIET: '1', DIES: '1.5' })
     expect(r.starts).toEqual([[], ['--resume', 'id 1', '--', 'one']])
     expect(waiting()).toBe('one\n\ntwo')
   })
@@ -361,34 +379,63 @@ describe('an agent asleep', { timeout: 40_000 }, () => {
     expect(r.out.indexOf(btoa('Waking'))).toBeGreaterThan(r.out.lastIndexOf('could not be saved'))
   })
 
-  it('takes an agent that stayed ready for a while to have its message', async () => {
-    const late = await asleep('claude', [...paste('one'), ['until', '"ready"', 2], ['wait', 6.5], ...paste('exit7')], { QUIET: '1' })
-    expect(late).toMatchObject({ code: 7 })
-    expect(fs.readdirSync(path.dirname(record()))).toEqual([])
+  it('keeps message and record of an agent that never writes it down, asks for a look, and gives it as it is on Enter alone', async () => {
+    otherPerl('s/^  my $max = $cut + 15;/  my $max = $cut + 2;/')
+    // The same words from before it woke prove nothing.
+    said = '{"type":"user","message":{"role":"user","content":"one"}}\n'
+    const late = await asleep('claude', [...paste('one'), ['until', '"ready"', 2], ...paste('two'), ['until', 'state=blocked'], ['wait', 0.5], ['send', '\r'], ['until', 'two'], ['wait', 0.3], ...paste('exit7'), ['until', 'state=error'], ['kill']], { QUIET: '1' })
+    expect(late.starts).toHaveLength(2)
+    expect(waiting().trim().split(/\s+/)).toEqual(['one', 'two'])
+    expect(fs.existsSync(record())).toBe(true)
+  })
+
+  it('keeps a later message until it is written down', async () => {
+    await asleep('claude', [...paste('one'), ...paste('boom')], { ONCE: '1' })
+    expect(waiting().trim()).toBe('boom')
   })
 
   it('is given a message too long for a command line as a file', async () => {
     const long = 'é0123456789\n'.repeat(12_000)
     const r = await asleep('omp', [...paste(long), ...bye])
-    expect((r.starts[1] as string[])[2]).toContain(`${record()}.txt`)
+    expect((r.starts[1] as string[]).at(-1)).toContain(`${record()}.txt`)
     expect(fs.readFileSync(`${record()}.txt`, 'utf8').trim()).toBe(long.trim())
   })
 })
 
-// Frozen, its record written, and wherdr gone before it ended it.
-it('goes on, awake, when wherdr stops while putting it to sleep', { timeout: 40_000 }, async () => {
-  otherPerl('s/ < 10;/ < 1;/')
-  sleep(['claude', '--resume', 'id 1'])
-  const r = await run(keptLine('claude'), [['until', 'ready'], ['touch', `${record()}.hold`], ['freeze'], ...paste('hi'), ['until', '"got"'], ...paste('exit7')])
-  expect(r).toMatchObject({ code: 7, starts: [[]] })
-  expect(r.got.join('')).toContain('hi')
-  expect(fs.readdirSync(path.dirname(record()))).toEqual([])
+// Frozen, and wherdr gone: before its record was written, then after, its end still missing.
+it.each([['goes on, awake,', false], ['sleeps, its record kept,', true]])('%s when wherdr stops while putting it to sleep', { timeout: 40_000 }, async (_, written) => {
+  otherPerl('s/ < 10;/ < 2;/')
+  converse('claude'); sleep(['claude', '--resume', 'id 1']); fs.renameSync(record(), `${record()}.later`)
+  const r = await run(keptLine('claude'), [['until', 'ready'], ['touch', `${record()}.hold`], ['size', 31, 99], ['until', '99, 31'], ['wait', 0.2], ...(written ? [['mv', `${record()}.later`, record()]] as Step[] : []), ['freeze'], ...paste('hi'),
+    ...(written ? [['until', 'Asleep'], ['until', '"ready"', 2], ['kill']] as Step[] : [['until', '"got"'], ...paste('exit7')] as Step[])])
+  expect(r.starts).toEqual(written ? [[], ['--resume', 'id 1', '--', 'hi']] : [[]])
+  expect(r.got.join('').includes('hi')).toBe(!written)
+  expect(fs.existsSync(record())).toBe(written)
+})
+
+// The keeper alone knows what the agent was given.
+it.each([
+  ['nothing', [], ['0', '0', '']],
+  ['a message', paste('two\nlines'), ['1', '0', 'two\nlines']],
+  ['what a terminal sends by itself after it', [...paste('one'), ['send', '\x1b[I\x1b[O\x1b[<35;3;4M\x1b[<64;3;4M\x1b[<0;3;4m\x1b[?62;22c\x1b[12;4R\x1b]11;rgb:0/0/0\x1b\\\x1b[?2026;2$y\x1b[8;0$y\x1b[?5u']], ['1', '0', 'one']],
+  ['text without its Enter', [...paste('one'), ['send', 'x']], ['1', '1', 'one']],
+  ['text erased, then a message', [['send', 'abc\x15dé\x7f\x7f'], ...paste('one')], ['1', '0', 'one']],
+  ['a key', [...paste('one'), ['send', '\x1b[A']], ['1', '1', 'one']],
+  ['a press of the mouse', [...paste('one'), ['send', '\x1b[<0;3;4M']], ['1', '1', 'one']],
+  ['Enter alone', [...paste('one'), ['send', '\r']], ['1', '1', 'one']],
+] as [string, Step[], string[]][])('says what the agent was given: %s', { timeout: 40_000 }, async (_, steps, says) => {
+  fs.mkdirSync(path.dirname(record()), { recursive: true })
+  await run(keptLine('claude'), [['until', 'ready'], ...steps, ['wait', 0.3], ['touch', `${record()}.hold`], ['size', 31, 99], ['until', '99, 31'], ['wait', 0.3], ['kill']])
+  const [ino, , at, ...rest] = fs.readFileSync(`${record()}.fed`, 'utf8').split('\0')
+  expect(ino).toBe(String(fs.statSync(`${record()}.hold`).ino))
+  expect([at === '0' ? '0' : '1', ...rest]).toEqual(says)
+  if (at !== '0') expect(Math.abs(Number(at) * 1000 - Date.now())).toBeLessThan(10_000)
 })
 
 // Its script has the lock: it is ending the agent, however long that takes.
 it('stays frozen past the time while the script that ends it is at work, and goes on once it is gone', { timeout: 40_000 }, async () => {
   otherPerl('s/ < 10;/ < 1;/')
-  sleep(['claude', '--resume', 'id 1'])
+  fs.mkdirSync(path.dirname(record()), { recursive: true })
   const hold = `${record()}.hold`, log = () => fs.readFileSync(path.join(dir, 'log'), 'utf8')
   fs.writeFileSync(hold, '')
   const lock = execFile(PERL, ['-e', 'use Fcntl ":flock"; open my $f, "+<", shift; flock $f, LOCK_EX; $| = 1; print "ok"; sleep 60', hold])
@@ -397,16 +444,14 @@ it('stays frozen past the time while the script that ends it is at work, and goe
   await new Promise(r => setTimeout(r, 4000))
   expect(log()).toContain('ready')
   expect(log()).not.toContain('got')
-  expect(fs.existsSync(record())).toBe(true)
   lock.kill('SIGKILL')
   expect((await r).got.join('')).toContain('hi')
-  expect(fs.existsSync(record())).toBe(false)
 })
 
 // Its script was killed right after it ended the agent, its hold long past its time.
 it('sleeps when the agent was ended, though nobody was left to say so', { timeout: 40_000 }, async () => {
   otherPerl('s/ < 10;/ < 1;/')
-  sleep(['claude', '--resume', 'id 1'])
+  converse('claude'); sleep(['claude', '--resume', 'id 1'])
   const hold = `${record()}.hold`, log = path.join(dir, 'log')
   fs.writeFileSync(hold, '')
   const end = execFile(PERL, ['-e', 'use Fcntl ":flock"; open my $f, "+<", shift; flock $f, LOCK_EX; $| = 1; print "ok"; sleep 5; open my $l, "<", shift; my ($p) = map { /^\\["pid", (\\d+)/ } <$l>; kill "KILL", -$p; kill "KILL", $$', hold, log])

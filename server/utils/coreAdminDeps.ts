@@ -21,7 +21,7 @@ export function coreAdminDeps(): CoreAdminDeps {
     recent: m => recentDirs({ local: m.local, key: m.key, profileId: null }),
     remember: (dir, m) => rememberDir(dir, { local: m.local, key: m.key, profileId: null }),
     chat: async (pane, since) => since === undefined ? (await transcripts.chat(pane)).items ?? null : chatSince(o => transcripts.chat(pane, o), since),
-    openJobs: (pane, since) => transcripts.openJobs(pane, since),
+    openJobs: (pane, since, scheduled) => transcripts.openJobs(pane, since, scheduled),
     ompSession: pane => transcripts.ompSession(pane),
     hold: (pane, text, byHolder) => heldMessages.hold(pane, text, undefined, byHolder),
     handOver: (address, id, typed) => heldMessages.handOver(address, id, typed),

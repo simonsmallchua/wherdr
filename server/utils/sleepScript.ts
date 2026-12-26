@@ -1,16 +1,17 @@
 // What Put to sleep (agentSleep.ts) runs on the agent's machine, beside its keeper (shared/sleepKeeper.ts).
 import { HOLD, SLEEP_DIR } from '../../shared/sleepKeeper'
 
-// gate: holds its input back and has it draw its screen; hold: freezes it and says which conversation it is
-// in; end: writes the record (its input) and ends the agent; go: lets it go on. Prints `why` or `ok`, then
-// details. Each has the lock on "<record>.hold" while it runs: the keeper lets nothing go on under it, and
-// none of them undoes what another does. No signal leaves it but to the only child of the terminal's own
-// keeper, and at its end to what that child started.
+// hold: has the keeper hold its input back and say what it last gave it, freezes it, and says which
+// conversation it is in; end: writes the record (its input), from which on it sleeps, and ends the agent; go:
+// lets it go on. Prints `why` or `ok`, then details. Each has the lock on "<record>.hold" while it runs: the
+// keeper lets nothing go on under it, and none of them undoes what another does. No signal leaves it but to
+// the only child of the terminal's own keeper, at its end to what that child started, and SIGWINCH, which
+// only has it look, to the keeper.
 export const SCRIPT = String.raw`
 use strict; use File::Glob "bsd_glob"; use Fcntl qw(:DEFAULT :flock); use POSIX (); use Time::HiRes ();
 my ($do, $root, $id, $app, $known, $cwd, $frozen, $token) = @ARGV;
 my $dir = "$ENV{HOME}/${SLEEP_DIR}"; my $rec = "$dir/$id"; my $hold = "$rec.hold"; my $mac = $^O eq "darwin"; $ENV{PATH} .= ":/usr/sbin" if $mac;
-my (%p, %kids, $keeper, $agent, @self, $lock);
+my (%p, %kids, $keeper, $agent, @self, $lock); my $done = "ok";
 sub under { map { ($_, under($_)) } @{$kids{$_[0]} || []} }
 sub look {
   %p = %kids = @self = (); $keeper = $agent = 0;
@@ -30,9 +31,20 @@ sub look {
   for (@self) { push @self, grep { $p{$_}{args} =~ m{^(?:\S*/)?(?:node\s+\S*/)?$app(?:\s|$)} } @{$kids{$_} || []} }
 }
 sub say_ { print join("\t", @_), "\n"; exit }
-my $cold = $do !~ /^(?:gate|hold)$/;
+my $cold = $do ne "hold";
 # Without its agent in sight, the hold stays: the keeper lets its child go on once it is too old.
-sub go { kill "CONT", -$agent if $agent && $cold; unlink "$rec.new", $rec, $agent || !$cold ? $hold : (); say_(@_) }
+sub go { kill "CONT", -$agent if $agent && $cold; unlink "$rec.new", "$rec.fed", $agent || !$cold ? $hold : (); say_(@_) }
+# Its record is written: it sleeps, whatever comes, and only its end is missing.
+sub finish {
+  my %left = map { $_ => $p{$_}{args} } grep { my $k = $_; !grep { $_ == $k } @self } under($agent);
+  kill "KILL", -$agent;
+  my $there = 1; for (1 .. 50) { last if !($there = kill 0, $agent); select undef, undef, undef, 0.1 }
+  # Still ending: the keeper sees to it.
+  say_($done) if $there;
+  # What it started with it, and would have ended itself (its MCP servers).
+  look(); my @left = grep { $p{$_} && $p{$_}{args} eq $left{$_} } keys %left; kill "TERM", @left if @left;
+  unlink "$rec.fed", $hold; say_($done);
+}
 # The lock, on the file that is there now; false when there is none.
 sub locked {
   my ($flags, $wait) = @_;
@@ -43,54 +55,56 @@ sub locked {
   }
 }
 sub still { !grep { ($p{$_}{st} || "") !~ /^T/ } @self }
-sub dev { my $t = $p{$_[0]}{tty}; $t = "tty$t" if $t =~ /^s\d/; "/dev/$t" }
-sub terminal { my $f; return sysopen($f, dev($_[0]), 2 | ($mac ? 0x20004 : 0x900)) ? $f : undef }
-# What waits unread in a terminal, in bytes; one that cannot be read has something.
-sub unread {
-  my $n = pack "i", 0; my $f = terminal($_[0]);
-  $f && ioctl($f, $mac ? 0x4004667F : 0x541B, $n) or return 1;
-  return unpack "i", $n;
-}
-# When its terminal was last read from and written to, set back to a moment of no use of it: any use since shows.
-my $mark = 1_000_000;
-sub mark { utime $mark, $mark, dev($agent) or go("gone") }
-sub used { my @s = stat dev($agent) or return 1; return int $s[$_[0]] != $mark }
-# What waits with the keeper is no reason to go on: the agent's own questions to the terminal are answered
-# there as it draws. A message among it wakes the agent again.
-sub written { unread($agent) ? "input" : used(8) ? "typed" : "" }
-# Has it draw its screen: one row less, then as it was.
-sub draws {
-  my ($get, $set) = $mac ? (0x40087468, 0x80087467) : (0x5413, 0x5414);
-  my ($f, $was) = (terminal($agent), "\0" x 8); $f && ioctl $f, $get, $was or return 0;
-  my ($rows, @rest) = unpack "S4", $was;
-  my $less = pack "S4", $rows + ($rows > 1 ? -1 : 1), @rest; ioctl $f, $set, $less or return 0;
-  my $drew; for (1 .. 60) { last if $drew = used(9); select undef, undef, undef, 0.05 }
-  # Not if its terminal took another size meanwhile.
-  my $now = "\0" x 8; ioctl $f, $set, $was if ioctl($f, $get, $now) && $now eq $less;
-  return $drew;
-}
 # Where its input comes from and its output goes.
 sub ends {
   my ($k) = @_; return map { readlink("/proc/$k/fd/$_") // "" } 0, 1 if !$mac;
   my (%e, $f); for (qx(lsof -a -p $k -d 0,1 -Fft 2>/dev/null)) { if (/^f(\d+)/) { $f = $1 } elsif (/^t(\S+)/) { $e{$f} = $1 } }
   return map { $e{$_} // "" } 0, 1;
 }
-# The MCP servers named in the settings of the programs, as the commands they show as.
+# The MCP servers that this program starts in this folder, by its own settings, as the commands they show
+# as. One that is off, or not known for certain to be on, is none of them.
+sub json { my $x; if (open my $in, "<", $_[0]) { local $/; $x = eval { require JSON::PP; JSON::PP->new->utf8->decode(<$in>) } } return ref $x eq "HASH" ? $x : {} }
+sub hash { return ref $_[0] eq "HASH" ? $_[0] : {} }
+sub list { return map { $_ => 1 } ref $_[0] eq "ARRAY" ? @{$_[0]} : () }
 sub servers {
-  my @said; my $h = $ENV{HOME};
-  for my $f ("$h/.claude.json", "$cwd/.mcp.json", bsd_glob("$h/.claude/plugins/cache/*/*/*/{.mcp,.claude-plugin/plugin}.json"), "/etc/claude-code/managed-mcp.json", "$h/.omp/agent/mcp.json", "$cwd/.omp/mcp.json") {
-    open my $in, "<", $f or next; local $/;
-    my @todo = eval { require JSON::PP; JSON::PP->new->utf8->decode(<$in>) };
-    while (@todo) {
-      my $x = shift @todo; if (ref $x eq "ARRAY") { push @todo, @$x; next } next if ref $x ne "HASH";
-      push @said, [$x->{command}, ref $x->{args} eq "ARRAY" ? @{$x->{args}} : ()] if defined $x->{command} && !ref $x->{command};
-      push @todo, values %$x;
+  my @said; my $h = $ENV{HOME}; my %off;
+  my $add = sub {
+    my ($set, $name, $root) = (hash($_[0]), $_[1] // "", $_[2]);
+    for my $n (keys %$set) {
+      my $x = hash($set->{$n}); next if $off{"$name$n"} || !defined $x->{command} || ref $x->{command};
+      next if exists $x->{enabled} && !$x->{enabled} || $x->{disabled};
+      my @w = ($x->{command}, ref $x->{args} eq "ARRAY" ? @{$x->{args}} : ());
+      for (@w) { s/\$\{HOME\}/$h/g; s/\$\{CLAUDE_PLUGIN_ROOT\}/$root/g if defined $root }
+      push @said, \@w if !grep { ref || /\$/ } @w;
     }
-  }
-  for my $f ("$h/.codex/config.toml", "$cwd/.codex/config.toml") {
-    open my $in, "<", $f or next; local $/; my $t = <$in>;
-    while ($t =~ /^\[mcp_servers\.[^\]\n]+\][^\n]*\n((?:(?!\[)[^\n]*\n?)*)/mg) {
-      my $b = $1; my $str = qr/"([^"\\]*)"|'([^']*)'/; $b =~ /^command\s*=\s*$str/m or next; my @w = $1 // $2;
+  };
+  if ($app eq "claude") {
+    my $all = json("$h/.claude.json"); my $here = hash(hash($all->{projects})->{$cwd});
+    my @set = ($here, map { json($_) } "$h/.claude/settings.json", "$cwd/.claude/settings.json", "$cwd/.claude/settings.local.json",
+      # What its organisation or its computer sets goes before these.
+      "$h/.claude/remote-settings.json", $mac ? "/Library/Application Support/ClaudeCode/managed-settings.json" : "/etc/claude-code/managed-settings.json");
+    %off = map { list($_->{disabledMcpServers}) } @set; $add->($all->{mcpServers}); $add->($here->{mcpServers});
+    $add->(json("/etc/claude-code/managed-mcp.json")->{mcpServers});
+    # Those of the project, once the user let them.
+    my %on = map { list($_->{enabledMcpjsonServers}) } @set; my %no = map { list($_->{disabledMcpjsonServers}) } @set;
+    my $any = grep { $_->{enableAllProjectMcpServers} } @set; my $its = hash(json("$cwd/.mcp.json")->{mcpServers});
+    $add->({ map { $_ => $its->{$_} } grep { !$no{$_} && ($any || $on{$_}) } keys %$its });
+    my %plugs = map { %{hash($_->{enabledPlugins})} } @set; my $in = hash(json("$h/.claude/plugins/installed_plugins.json")->{plugins});
+    for my $plug (grep { $plugs{$_} } keys %plugs) {
+      (my $name = $plug) =~ s/\@.*//;
+      for my $x (map { hash($_) } ref $in->{$plug} eq "ARRAY" ? @{$in->{$plug}} : ()) {
+        my $root = $x->{installPath} // next; next if defined $x->{projectPath} && $x->{projectPath} ne $cwd;
+        my $own = json("$root/.mcp.json"); $add->($own->{mcpServers} // $own, "plugin:$name:", $root);
+        $add->(json("$root/.claude-plugin/plugin.json")->{mcpServers}, "plugin:$name:", $root);
+      }
+    }
+  } elsif ($app eq "omp") {
+    my @set = map { json($_) } "$h/.omp/agent/mcp.json", "$cwd/.omp/mcp.json";
+    %off = map { list($_->{disabledServers}) } @set; $add->($_->{mcpServers}) for @set;
+  } elsif (open my $in, "<", "$h/.codex/config.toml") {
+    local $/; my $t = <$in>;
+    while ($t =~ /^\[mcp_servers\.[^\].\n]+\][^\n]*\n((?:(?!\[)[^\n]*\n?)*)/mg) {
+      my $b = $1; my $str = qr/"([^"\\]*)"|'([^']*)'/; next if $b =~ /^enabled\s*=\s*false/m; $b =~ /^command\s*=\s*$str/m or next; my @w = $1 // $2;
       if ($b =~ /^args\s*=\s*\[(.*?)\]\s*$/ms) { my $a = $1; push @w, $1 // $2 while $a =~ /$str/g }
       push @said, \@w;
     }
@@ -98,32 +112,37 @@ sub servers {
   return map {
     my ($c, @w) = @$_; $c =~ s{.*/}{};
     if ($c eq "npx") { shift @w while @w && $w[0] =~ /^(?:-y|--yes)$/; ($c, @w) = ("npm", "exec", @w) }
-    # A variable in it: whatever it stands for.
-    my $w = join " +", map { join '\S*', map { quotemeta } split /\$\{[^}]*\}/, $_, -1 } $c, @w;
+    my $w = join " +", map { quotemeta } $c, @w;
     # A script shows behind what runs it.
     @w || $c !~ /^(?:node|python[\d.]*|bun|deno|(?:ba|z|da)?sh)$/ ? qr{^(?:(?:\S*/)?(?:node|python[\d.]*|bun|(?:ba|da)?sh) )?(?:\S*/)?$w\s*$} : ();
   } @said;
 }
 # A program it started is work, but for its helpers: an idle Python of omp's and what runs Codex's
-# scripts (what these started is work), and its MCP servers with all they started: known by the
-# settings, started with it, and talked to over their input and output.
+# scripts (what these started is work), and its MCP servers with all they started: one for each in the
+# settings, started by itself, with it, and talked to over their input and output.
+my %helper = (omp => qr{/omp-python-runner}, codex => qr{^\S*/codex-code-mode-host(?:\s|$)});
 sub busy {
   my @own = @self; my $known;
   for my $me (@own) {
+    my $itself = grep { $_ == $me } @self;
     for my $k (grep { my $k = $_; !grep { $_ == $k } @self } @{$kids{$me} || []}) {
       my $a = $p{$k}{args};
-      if ($a =~ m{/omp-python-runner|^\S*/codex-code-mode-host(?:\s|$)}) { push @own, $k; next }
+      if ($itself && $helper{$app} && $a =~ $helper{$app}) { push @own, $k; next }
+      return 1 if !$itself || $p{$k}{age} < $p{$agent}{age} - 60 || 2 != grep { /^(?:pipe:|socket:|PIPE|unix)/ } ends($k);
       $known ||= [servers()];
-      next if (grep { $a =~ $_ } @$known) && $p{$k}{age} >= $p{$agent}{age} - 60 && 2 == grep { /^(?:pipe:|socket:|PIPE|unix)/ } ends($k);
-      return 1;
+      my ($n) = grep { $a =~ $known->[$_] } 0 .. $#$known; return 1 if !defined $n;
+      splice @$known, $n, 1;
     }
   }
 }
+# A message it was woken with and has not taken yet, or others.
+sub waits { return -e $rec || -e "$rec.wait" }
 
 if ($do eq "go") {
   my $there = locked(0, 5); look();
   # Its end came through, only the answer did not.
-  if ($keeper && !$agent && -s $rec) { unlink $hold; say_("asleep") }
+  if ($keeper && !$agent && -s $rec) { unlink "$rec.fed", $hold; say_("asleep") }
+  if ($there && $agent && -s $rec) { $done = "asleep"; finish() }
   go("ok") if $there; say_("ok");
 }
 
@@ -132,53 +151,41 @@ if ($do eq "end") {
   say_("late") if (locked(0, 1) || 0) != $token;
   look(); go("gone") if !$agent;
   go("late") if abs(time - (stat $lock)[9]) > ${HOLD} || !still();
-  my $in = written(); go($in) if $in; go("child") if busy();
+  go("child") if busy(); go("input") if waits();
   my $back = "";
-  if (open my $f, ">", "$rec.new") { print $f $words; if (close $f and rename "$rec.new", $rec and open $f, "<", $rec) { local $/; $back = <$f> // "" } }
-  go("record") if $words eq "" || $back ne $words;
-  go("input") if unread($agent);
-  my @left = grep { my $k = $_; !grep { $_ == $k } @self } under($agent);
-  kill "KILL", -$agent;
-  for (1 .. 50) { last if !kill 0, $agent; select undef, undef, undef, 0.1 }
-  # What it started with it, and would have ended itself (its MCP servers).
-  kill "TERM", @left if @left; unlink $hold;
-  say_("ok");
+  if (open my $f, ">", "$rec.new") { print $f $words; if (close $f and open $f, "<", "$rec.new") { local $/; $back = <$f> // "" } }
+  $SIG{$_} = "IGNORE" for qw(HUP INT TERM);
+  go("record") if $words eq "" || $back ne $words || !rename "$rec.new", $rec;
+  finish();
 }
 
-if ($do eq "gate") {
-  look(); say_("gone") if !$agent;
-  # A message it was woken with and has not taken yet.
-  say_("input") if -e "$rec.wait";
-  my $made = ""; for (split m{/}, $dir) { $made .= "$_/"; mkdir $made, 0700 }
-  $token = locked(O_CREAT, 0) or say_("record"); utime undef, undef, $hold; unlink $rec;
-  $SIG{$_} = sub { go("late") } for qw(HUP INT TERM);
-  go("child") if busy();
-  # What the keeper passed on just before.
-  for (1 .. 10) { select undef, undef, undef, 0.1; last if !unread($agent) }
-  mark(); go("mute") if !draws();
-  # Until it is done drawing.
-  for (1 .. 8) { last if !used(9); my @s = stat dev($agent); utime $s[8], $mark, dev($agent); select undef, undef, undef, 0.4 }
-  my $in = written(); go($in) if $in;
-  utime undef, undef, $hold;
-  say_("ok", $agent, $token);
-}
-
-say_("late") if (locked(0, 1) || 0) != $token;
 look(); say_("gone") if !$agent;
-go("late") if abs(time - (stat $lock)[9]) > ${HOLD};
-utime undef, undef, $hold;
-my $in = written(); go($in) if $in; go("child") if busy();
+my $made = ""; for (split m{/}, $dir) { $made .= "$_/"; mkdir $made, 0700 }
+say_("input") if waits();
+$token = locked(O_CREAT, 0) or say_("record");
 $SIG{$_} = sub { go("late") } for qw(HUP INT TERM);
+go("input") if waits(); go("child") if busy();
+unlink "$rec.fed"; utime undef, undef, $hold;
+# What the keeper says for this very hold: from then on it gives the agent nothing.
+my @fed;
+for (1 .. 30) {
+  kill "WINCH", $keeper; select undef, undef, undef, 0.1;
+  open my $f, "<", "$rec.fed" or next; local $/; @fed = split /\0/, <$f> // "", 5;
+  last if @fed == 5 && $fed[0] == $token && $fed[1] == $agent; @fed = ();
+}
+go("mute") if !@fed; go("typed") if $fed[3];
+utime undef, undef, $hold;
 $cold = 1; kill "STOP", -$agent or go("gone");
 select undef, undef, undef, 0.35;
 my $was = $agent; look();
 if ($agent != $was) { $agent = 0; go("gone") }
-go("moved") if !still(); $in = written(); go($in) if $in; go("child") if busy();
+go("moved") if !still(); go("child") if busy();
 my $uuid = qr/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/; my %found;
 if ($app eq "claude") {
-  # What Claude keeps of the conversation each of its processes is in.
+  # What Claude keeps of the conversation each of its processes is in: not one that had its number before.
   for (@self) {
-    open my $f, "<", "$ENV{HOME}/.claude/sessions/$_.json" or next; local $/;
+    my $c = "$ENV{HOME}/.claude/sessions/$_.json"; next if ((Time::HiRes::stat($c))[9] || 0) <= born($_);
+    open my $f, "<", $c or next; local $/;
     $found{$1} = 1 if <$f> =~ /"sessionId"\s*:\s*"($uuid)"/;
   }
   for my $s (keys %found) { delete $found{$s} if !grep { -s } bsd_glob("$ENV{HOME}/.claude/projects/*/$s.jsonl") }
@@ -196,7 +203,7 @@ if ($app eq "claude") {
   }
 }
 go("session") if keys %found != 1;
-say_("ok", keys %found);
+say_("ok", $agent, $token, $fed[2], keys %found, unpack "H*", $fed[4]);
 
 # The latest a process can have started, as a file's date shows it; not known: never yet.
 sub born {

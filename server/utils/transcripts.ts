@@ -1,4 +1,4 @@
-import { turnOver } from './turnEnd'
+import { restOf, type Rest } from './turnEnd'
 import { createHash, type Hash } from 'node:crypto'
 import { imageTagCount, uploadNames, withoutUploads } from '../../shared/queuedMatch'
 import type { ChatItem, ChatResponse, ClaudeQueueEntry, ModelInfo, ToolUpdate } from '../../shared/types'
@@ -2525,13 +2525,14 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     return loc && transcriptKind(loc.file) !== 'cmd' ? readParsedJobs(fs, loc.file) : []
   }
 
-  // Background jobs and PR watches started since `since` and still open; null: not known. Claude
+  // Background jobs and PR watches started since `since` and still open, with `scheduled` also the
+  // wake-ups Claude set itself since; null: not known. Claude
   // Code and omp write theirs in the conversation; the other programs have none that outlive a turn.
-  async function openJobs(pane: TranscriptPane, since: number): Promise<number | null> {
+  async function openJobs(pane: TranscriptPane, since: number, scheduled = false): Promise<number | null> {
     if (pane.agent !== 'claude' && pane.agent !== 'omp') return 0
     const loc = await locate(pane)
     if (!loc) return null
-    return (pane.agent === 'claude' ? openClaudeJobs : readOmpJobs)(fs, loc.file, since)
+    return pane.agent === 'claude' ? openClaudeJobs(fs, loc.file, since, scheduled) : readOmpJobs(fs, loc.file, since)
   }
 
   // opts.since : token of the last state seen ("unchanged" reply if it has not moved)
@@ -2920,13 +2921,18 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     return calls
   }
 
-  // Did its last turn end by itself, with a reply? null: not known (turnEnd.ts).
-  async function over(pane: TranscriptPane): Promise<boolean | null> {
+  // Its last turn, once its conversation proves that it is over; null: it does not (turnEnd.ts).
+  async function rest(pane: TranscriptPane): Promise<Rest | null> {
     const loc = await locate(pane)
     if (!loc) return null
     try {
       const { size } = await fs.stat(loc.file)
-      return turnOver((await reads.readRange(loc.file, Math.max(0, size - PENDING_WINDOW), size)).text, transcriptKind(loc.file) || pane.agent!)
+      for (let bytes = PENDING_WINDOW; ; bytes *= 8) {
+        const from = Math.max(0, size - bytes), buf = await fs.read(loc.file, from, size - from)
+        if (buf.length < size - from) return null
+        const r = restOf(buf.toString('utf8', from ? buf.indexOf(10) + 1 : 0), transcriptKind(loc.file) || pane.agent!, !from)
+        if (r !== 'more') return r
+      }
     } catch { return null }
   }
 
@@ -2983,7 +2989,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   const sessionModel = (pane: TranscriptPane) => model(pane, true)
 
 
-  return { chat, preview, latestReply, image, forget, locate, ompSession, model, sessionModel, jobs, openJobs, over, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions, current, live }
+  return { chat, preview, latestReply, image, forget, locate, ompSession, model, sessionModel, jobs, openJobs, rest, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions, current, live }
 }
 
 export type Transcripts = ReturnType<typeof createTranscripts>

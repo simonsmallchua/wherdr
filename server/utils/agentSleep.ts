@@ -1,50 +1,49 @@
 // Put to sleep: an agent at rest is ended, its memory given back, while its keeper
 // (shared/sleepKeeper.ts) holds its terminal and starts the same conversation again with the next
-// message. Only the user's click does it, never a rule. Whatever cannot be read counts as not at rest.
-// Its input is what could lose a message. The keeper first holds back what comes: it stays unread in
-// the terminal, and goes to the agent after, or wakes it. Then the agent must draw its screen again, asked
-// by a change of its size: by then it has dealt with all it read before, and its screen shows it. Only then
-// is it looked at, and frozen if it read nothing since. Its conversation is read once it is frozen, the very
-// one it is in. Should wherdr stop halfway, the keeper lets it go on (HOLD). What runs there: sleepScript.ts.
+// message. Only the user's click does it, never a rule. It sleeps only on proof, taken while it is frozen;
+// whatever cannot be read, or is not known, refuses:
+// - the keeper, through which all its input goes, says what it was last given, and holds the rest back;
+// - its conversation file has that message, and its last turn ended by the program's own mark, with
+//   nothing after it (turnEnd.ts);
+// - it runs no program but the known helpers of its own (sleepScript.ts, which freezes and ends it too).
+// Should wherdr stop halfway, the keeper lets it go on, or sleeps once the record is written.
 import { asksIn } from '../../shared/questions'
-import { isAgentMessage } from '../../shared/agentMessage'
+import { typedText } from '../../shared/agentMessage'
 import { answeredElsewhere, type Elsewhere } from '../../shared/pm/elsewhere'
 import { programRuns, type CoreTerminal } from '../../shared/coreInventory'
 import { quote } from '../../shared/codexLaunch'
 import { HOLD, KEEP, KEEPER_LABEL, SESSION_LABEL, asleepOf, canSleep, sleepRecord } from '../../shared/sleepKeeper'
-import type { ChatItem, Pane } from '../../shared/types'
+import { uploadNames, withoutImageTags, withoutUploads } from '../../shared/queuedMatch'
+import type { Pane } from '../../shared/types'
 import type { CoreAdminDeps } from './coreCreate'
-import { pasting } from './coreDraft'
 import { failure } from './coreInput'
 import { machineOfAddress } from './coreTranscripts'
 import { HerdrError } from './herdr'
 import { exec } from './pmLaunch'
 import { SCRIPT } from './sleepScript'
 import { inTurn, typingInto } from './terminalTurns'
-import { ownInput } from './unqueue'
+import type { Rest, Said } from './turnEnd'
 
-export type SleepDeps = Pick<CoreAdminDeps, 'call' | 'panes' | 'machines' | 'chat' | 'openJobs' | 'settle'> & {
-  /** The colored screen of a terminal (corePaint). */
-  paint: (address: string) => Promise<string>
+export type SleepDeps = Pick<CoreAdminDeps, 'call' | 'panes' | 'machines' | 'openJobs' | 'settle'> & {
   /** What a coordinator waits for outside its conversation, and what the user answered there; null: not known. */
   coordinator: (address: string) => Promise<{ open: boolean, elsewhere: readonly Elsewhere[] } | null>
-  /** Did its last turn end by itself, with a reply (turnEnd.ts)? null: not known. */
-  over: (pane: Pane) => Promise<boolean | null>
+  /** Its last turn, once its conversation proves that it is over; null: it does not. */
+  rest: (pane: Pane) => Promise<Rest | null>
 }
 
 const REST = {
   gone: 'This agent has ended.',
   input: 'A message is on its way to it.',
-  typed: 'Something was just typed into it: try again.',
-  mute: 'It did not answer when asked to draw its screen: it may be busy. Try again in a moment.',
+  typed: 'Keys were pressed in it since its last message: send it a message first.',
+  mute: 'What it was last given could not be told: try again in a moment.',
+  unsure: 'Its conversation does not show the last message it was given: send it a message first.',
   moved: 'It is still doing something: try again in a moment.',
   late: 'It took too long: the agent goes on. Try again.',
   session: 'Its conversation is not known for certain, so it could not be started again.',
   record: 'Its sleep record could not be written on its computer.',
   child: 'A program it started is still running.',
   asks: 'Its last reply asks you something.',
-  tool: 'A tool of it is still running.',
-  ended: 'Its last turn did not end with a reply: send it a message first.',
+  ended: 'Its conversation does not show that its last turn ended with a reply: send it a message first.',
 }
 const refuse = (text: string): never => { throw new HerdrError('awake', text) }
 
@@ -68,40 +67,50 @@ const FIELD = 'There is text in its own input field: send it or clear it first.'
 
 // Options of the launch lines that take the next word as their value (coreCreate.ts, coordinatorArgs).
 const VALUED = new Set(['--model', '--add-dir', '--tools', '--append-system-prompt', '-C', '-c'])
-// The words that start `program` again in `session`, with the options of its launch line: not its first
-// message, nor the conversation it took up then. undefined: no such line.
-export function wakeArgv(line: string, program: string, session: string): string[] | undefined {
+// The words of the launch line of `program` after its name; `whole`: up to the command's end.
+function launchWords(line: string, program: string): { words: string[], whole: boolean } | undefined {
   const at = line.lastIndexOf(`${KEEP} `)
   if (at < 0) return
   const words: string[] = []
   const word = /\s*((?:'[^']*'|\\'|[^\s;'"\\$|&()<>])+)/y
-  word.lastIndex = at + KEEP.length
-  for (let m; (m = word.exec(line));) words.push(m[1]!.replace(/'([^']*)'|\\(')/g, '$1$2'))
-  if (words[0] !== program) return
+  let to = word.lastIndex = at + KEEP.length
+  for (let m; (m = word.exec(line)); to = word.lastIndex) words.push(m[1]!.replace(/'([^']*)'|\\(')/g, '$1$2'))
+  return words.shift() === program ? { words, whole: /^\s*(?:;|$)/.test(line.slice(to)) } : undefined
+}
+// The words that start `program` again in `session`, with the options of its launch line: not its first
+// message, nor the conversation it took up then. undefined: no such line.
+export function wakeArgv(line: string, program: string, session: string): string[] | undefined {
+  const words = launchWords(line, program)?.words
+  if (!words) return
   const argv = [program]
-  for (let i = 1; i < words.length && words[i] !== '--'; i++) {
+  for (let i = 0; i < words.length && words[i] !== '--'; i++) {
     const w = words[i]!
     if (VALUED.has(w) && !(program === 'claude' && w === '-c')) argv.push(w, words[++i] ?? '')
     else if (w.startsWith('-') && !/^(?:-c|--last|--continue|--resume(?:=.*)?)$/.test(w)) argv.push(w)
   }
   return [...argv, ...(program === 'claude' ? ['--resume', session] : program === 'codex' ? ['resume', session] : [`--resume=${session}`])]
 }
-
-// Why its conversation, since the user's last message, is not at rest: another agent's message answers
-// nothing they were asked.
-export function notOver(items: ChatItem[], elsewhere: readonly Elsewhere[] = []): string | undefined {
-  const turn = items.slice(items.findLastIndex(i => i.role === 'user') + 1)
-  if (turn.some(i => i.toolPending)) return REST.tool
-  const end = turn.findLast(i => ['assistant', 'thinking', 'tool', 'bash'].includes(i.role) || i.error || isAgentMessage(i) || (i.role === 'system' && i.text === 'Interrupted'))
-  if (end?.role !== 'assistant' || end.error || !end.text.trim() || /^API Error\b/.test(end.text)) return REST.ended
-  for (const i of turn) {
-    if (i.role !== 'assistant') continue
-    const { card, question } = asksIn(i.text)
-    if (question || (card && !answeredElsewhere(elsewhere, { text: i.text, at: Date.parse(i.ts ?? '') }))) return REST.asks
-  }
+// The message its launch line started it with, '' for none; undefined: not known.
+export function launchMessage(line: string, program: string): string | undefined {
+  const { words = [], whole = false } = launchWords(line, program) ?? {}
+  if (!whole) return
+  const end = words.indexOf('--')
+  if (end >= 0) return words.length === end + 2 ? words[end + 1] : undefined
+  if (program !== 'omp') return ''
+  const said = words.filter((w, i) => !w.startsWith('-') && !VALUED.has(words[i - 1] ?? ''))
+  return said.length > 1 ? undefined : said[0] ?? ''
 }
-// How far its conversation is read back for the user's last message, when its last page does not have it.
-const BACK = [3_600_000, 86_400_000, Infinity]
+
+// Is `last` the message it was given? Its photos show as images there, or as their paths.
+const plain = (text: string) => withoutImageTags(withoutUploads(typedText(text))).replace(/\s+/g, ' ').trim()
+export const confirms = (last: Rest['last'], given: Said) =>
+  !!last && last.at >= given.at && plain(last.text) === plain(given.text) && last.images >= uploadNames(given.text).length
+
+// Does a reply since the user's own last message ask them something?
+export const asks = (said: Said[], elsewhere: readonly Elsewhere[] = []) => said.some((i) => {
+  const { card, question } = asksIn(i.text)
+  return question || (card && !answeredElsewhere(elsewhere, i))
+})
 
 const attempts = new Map<string, Promise<{ ok: true }>>()
 // { pane_id }: from the user only (a token is an agent's). A second click shares the first one's attempt.
@@ -128,34 +137,24 @@ async function putToSleep(deps: SleepDeps, id: string, terminal: string): Promis
     return why ? refuse(why) : p
   }
   const p = pane(), program = p.agent!
-  // Its state and its screen, from herdr-core now.
+  // Its state, from herdr-core now.
   const look = async () => {
-    const [t, screen] = await Promise.all([
-      deps.call<Terminal>('terminal.get', { terminal }, 4000), deps.call<{ text?: string }>('terminal.read', { terminal, lines: 0 }, 4000),
-    ])
+    const t = await deps.call<Terminal>('terminal.get', { terminal }, 4000)
     if (!programRuns(t)) refuse(REST.gone)
-    if (program === 'claude' && pasting(screen.text ?? '')) refuse(REST.input)
     if (!canSleep(t) || asleepOf(t) || !['idle', 'done'].includes(t.status?.state ?? '')) refuse(REST.moved)
-    return { t, seen: JSON.stringify([t.status, t.status_ms, t.turn, screen.text]) }
+    return t
   }
-  // Why it is not at rest, from its conversation and what it waits for outside it.
-  const talks = async (of: Pane, since: number) => {
-    const [aside, jobs, over, found] = await Promise.all([
-      p.coordinator ? deps.coordinator(terminal) : { open: false, elsewhere: [] },
-      deps.openJobs?.(of, since),
-      deps.over(of),
-      (async () => {
-        let items = await deps.chat?.(of)
-        for (const back of BACK) {
-          if (!items || items.some(i => i.role === 'user')) break
-          items = await deps.chat?.(of, Math.max(0, Date.now() - back))
-        }
-        return items
-      })(),
+  // Why it is not at rest, from its conversation and what it waits for outside it. `given`: its last message.
+  const talks = async (of: Pane, since: number, given?: Said) => {
+    const [aside, jobs, rest] = await Promise.all([
+      p.coordinator ? deps.coordinator(terminal) : { open: false, elsewhere: [] }, deps.openJobs?.(of, since, true), deps.rest(of),
     ]).catch(() => [])
-    if (!aside || jobs === undefined || jobs === null || !found?.length) return REST.session
+    if (!aside || jobs === undefined || jobs === null) return REST.session
     if (jobs) return 'It has a background job.'
-    return aside.open ? 'It waits for your answer, or a message is on its way to it.' : notOver(found, aside.elsewhere) ?? (over ? undefined : REST.ended)
+    if (aside.open) return 'It waits for your answer, or a message is on its way to it.'
+    if (!rest) return REST.ended
+    if (given && !confirms(rest.last, given)) return REST.unsure
+    if (asks(rest.said, aside.elsewhere)) return REST.asks
   }
   let args: string[] | undefined
   const script = async (what: string, input?: string) => {
@@ -164,23 +163,20 @@ async function putToSleep(deps: SleepDeps, id: string, terminal: string): Promis
     return said === 'ok' || what === 'go' ? [said, ...more] : refuse(REST[said as keyof typeof REST] ?? REST.moved)
   }
   try {
-    const { t } = await look(), since = t.created_ms ?? 0
+    const t = await look(), since = t.created_ms ?? refuse(REST.session)
     const [open, others] = await Promise.all([talks(p, since), deps.call<{ terminals: CoreTerminal[] }>('terminal.list', {}, 4000)])
     if (open) refuse(open)
     if (others.terminals.some(x => machineOfAddress(x.address) === machine && programRuns(x) && x.parent && x.parent.split('/').pop() === terminal.split('/').pop())) refuse('An agent it started is still running.')
     args = [String(t.pid), t.labels![KEEPER_LABEL]!, program, t.labels![SESSION_LABEL] ?? '', t.cwd]
-    const [, agent, token] = await script('gate')
+    const [, agent, token, when, session, hex = ''] = await script('hold')
     args.push(agent!, token!)
-    // What it read before is on its screen now, and nothing more reaches it.
-    const [before, field] = await Promise.all([look(), deps.paint(terminal).then(s => ownInput(s, program))])
-    if (field === null) refuse('Its input field could not be read: is something open on its screen?')
-    if (field) refuse(FIELD)
-    const [, session] = await script('hold')
-    const argv = wakeArgv(t.argv?.at(-1) ?? '', program, session!) ?? refuse(REST.session)
+    const line = t.argv?.at(-1) ?? '', argv = wakeArgv(line, program, session!) ?? refuse(REST.session)
+    // The last message it was given: sent into it, or the one it was started with.
+    const at = Math.floor(Number(when) * 1000), text = at ? Buffer.from(hex, 'hex').toString('utf8') : launchMessage(line, program) ?? refuse(REST.unsure)
     // The conversation it is in, which may not be the one shown until now.
-    const its = await talks({ ...p, agentSession: session!, asleep: 'asleep' }, since)
+    const its = await talks({ ...p, agentSession: session!, asleep: 'asleep' }, since, text ? { text, at: at || since } : undefined)
     if (its) refuse(its)
-    if ((await look()).seen !== before.seen) refuse(REST.moved)
+    await look()
     pane()
     // What its history is read from while it sleeps.
     await deps.call('terminal.label', { terminal, labels: { [SESSION_LABEL]: session! } }, 4000)

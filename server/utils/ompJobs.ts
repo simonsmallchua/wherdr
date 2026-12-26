@@ -17,7 +17,8 @@ interface Entry { type?: string, timestamp?: string, customType?: string, conten
 
 // How much of the file's end is read at a time for them.
 export const OMP_JOBS_BYTES = 8 * 1024 * 1024
-const OPEN = new Set(['running', 'queued', 'pending'])
+// How a job ends. Any other state leaves it open.
+const ENDED = new Set(['completed', 'failed', 'cancelled'])
 
 // The tools whose own output can be the plugin's. Any other only shows text, such as a file that
 // quotes these sentences.
@@ -203,7 +204,7 @@ function starts(watched: Set<string>, p: Part) {
 
 // How many are open, among those started since `since` (older ones ended with
 // the program that ran them). null: not known, the text (cut: not the file's
-// start) begins after `since`, or one of its lines since then cannot be read.
+// start) begins after `since`, or one of its lines since then, or its date, cannot be read.
 export function openOmpJobs(text: string, since: number, cut: boolean): number | null {
   const open = new Set<string>()
   const watched = new Set<string>()
@@ -217,7 +218,11 @@ export function openOmpJobs(text: string, since: number, cut: boolean): number |
     let e: Entry
     try { e = JSON.parse(line) as Entry } catch { torn = true; continue }
     const at = Date.parse(e?.timestamp ?? '')
-    if (Number.isNaN(at)) continue
+    // When it was said is not known: before `since`, or since.
+    if (Number.isNaN(at)) {
+      if (e?.message || e?.type === 'custom_message') torn = true
+      continue
+    }
     first ??= at
     if (at < since) { torn = false; continue }
     const m = e.message
@@ -251,14 +256,14 @@ export function openOmpJobs(text: string, since: number, cut: boolean): number |
     if (!details) continue
     const async = details.async as { state?: string, jobId?: string, jobIds?: string[] } | undefined
     if (async) for (const id of async.jobIds ?? (async.jobId ? [async.jobId] : [])) {
-      if (!OPEN.has(async.state ?? '')) open.delete(id)
+      if (ENDED.has(async.state ?? '')) open.delete(id)
       else {
         open.add(id)
         monitor === undefined ? jobs.delete(id) : jobs.set(id, monitor)
       }
     }
     if (Array.isArray(details.jobs)) {
-      for (const j of details.jobs as Job[]) if (!OPEN.has(j?.status ?? '')) open.delete(j?.jobId ?? j?.id ?? '')
+      for (const j of details.jobs as Job[]) if (ENDED.has(j?.status ?? '')) open.delete(j?.jobId ?? j?.id ?? '')
     }
   }
   return torn || first === undefined || (cut && first > since) ? null : open.size + watched.size

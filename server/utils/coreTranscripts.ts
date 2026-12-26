@@ -268,7 +268,7 @@ export function createCoreTranscripts(deps: CoreTranscriptDeps) {
     throw e
   })
   type Fn<K extends keyof Transcripts> = Transcripts[K] extends (p: TranscriptPane, ...a: infer A) => infer R ? (p: TranscriptPane, ...a: A) => R : never
-  const viaPane = <K extends 'chat' | 'preview' | 'latestReply' | 'locate' | 'ompSession' | 'model' | 'sessionModel' | 'jobs' | 'openJobs' | 'over' | 'pendingTool' | 'pendingAsk' | 'pendingClaudeQuestions' | 'search'>(k: K) =>
+  const viaPane = <K extends 'chat' | 'preview' | 'latestReply' | 'locate' | 'ompSession' | 'model' | 'sessionModel' | 'jobs' | 'openJobs' | 'rest' | 'pendingTool' | 'pendingAsk' | 'pendingClaudeQuestions' | 'search'>(k: K) =>
     (async (p: TranscriptPane, ...a: unknown[]) => {
       const t = await machineOf(p)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -293,7 +293,7 @@ export function createCoreTranscripts(deps: CoreTranscriptDeps) {
     sessionModel: viaPane('sessionModel'),
     jobs: viaPane('jobs'),
     openJobs: viaPane('openJobs'),
-    over: viaPane('over'),
+    rest: viaPane('rest'),
     pendingTool: viaPane('pendingTool'),
     pendingAsk: viaPane('pendingAsk'),
     pendingClaudeQuestions: viaPane('pendingClaudeQuestions'),
