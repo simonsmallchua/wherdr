@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { EnvCheck } from '../shared/pm/environment'
 import { ENV_DIR } from '../shared/pm/envRecipe'
 import { checkRecipe, envChecks, envTick } from '../server/utils/pmEnvironment'
 import { approveEnvRecipe, envRecipesView } from '../server/utils/pmEnvTrust'
@@ -30,12 +31,13 @@ const approve = async (...a: Parameters<typeof push>) => {
 }
 // machine.exec run here, in a home of its own, ended with all it started past its time as herdr-core does.
 let era = 0 // counts the restarts: a wherdr that stopped never hears an answer again
+let homes: Record<string, string> = {} // a computer with a home of its own; the others share dir
 let maxMs = 20_000, onExec: (script: string, id?: string) => void
 const deps = (born = era) => ({
   store, machines: () => [{ key: '', label: 'host', local: true, status }, { key: 'aa', label: 'laptop', local: false, status }],
   call: (_m: string, p: { argv: string[], input?: string, on?: string }) => new Promise((resolve, reject) => {
     try { onExec(p.argv[6]!, p.argv[4]) } catch (e) { return reject(e) }
-    const c = execFile('setsid', ['-w', ...p.argv], { maxBuffer: 8e6, env: { PATH: process.env.PATH, HOME: dir, CI_JOB_JWT: 'leak', KUBE_CONFIG_DATA: 'leak', GITHUB_TOKEN: 'leak', HC_SOCKET: 'leak' } }, (e, stdout, stderr) => {
+    const c = execFile('setsid', ['-w', ...p.argv], { maxBuffer: 8e6, env: { PATH: process.env.PATH, HOME: homes[p.on ?? ''] ?? dir, CI_JOB_JWT: 'leak', KUBE_CONFIG_DATA: 'leak', GITHUB_TOKEN: 'leak', HC_SOCKET: 'leak' } }, (e, stdout, stderr) => {
       clearTimeout(t); if (era === born) resolve({ code: e ? Number(e.code) : 0, timed_out: late, stdout: Buffer.from(stdout).toString('base64'), stderr: Buffer.from(stderr).toString('base64') })
     })
     let late = false
@@ -56,7 +58,7 @@ const cut = async (change: object) => { const [r] = await store.envs(); await st
 
 beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-run-')); fs.mkdirSync(path.join(dir, 'envs'))
-  store = createPmStore(path.join(dir, 'projects')); status = 'online'; maxMs = 20_000; onExec = () => {}; era++
+  store = createPmStore(path.join(dir, 'projects')); status = 'online'; maxMs = 20_000; onExec = () => {}; homes = {}; era++
   execFileSync('git', ['init', '-q', '-b', 'main', path.join(dir, 'repo')]); git('remote', 'add', 'origin', path.join(dir, 'repo'))
   await store.setEnabled(true)
   fs.writeFileSync(store.files.projects, JSON.stringify({ v: 1, projects: [{ key: 'WEB', name: 'Web', machine: '', path: path.join(dir, 'repo'), addedAt: 1 }] }))
@@ -298,6 +300,25 @@ it('counts what any check found, over projects and computers, until the same lis
   expect((await of('box')).error).toBeUndefined()
   expect((await second()).error ?? '').not.toContain('unknown')
 }, 15_000)
+
+it('an id is known only on the computer and for the install of its record', async () => {
+  const laptop = path.join(dir, 'laptop'), two = await approve({}, undefined, 'two')
+  fs.mkdirSync(path.join(laptop, 'envs'), { recursive: true })
+  await check(await approve({ destroy: 'exit 1' }))
+  const { id } = await settled()
+  const second = async (on: string) => { await check(two, { name: 'two', on }); return vi.waitFor(async () => { const c = (await envChecks(store, 'WEB')).find(c => c.recipe === 'two')!; expect(c.state).toBe('gone'); return c }, 5000) }
+  const brief = (c: EnvCheck) => [c.strays, c.error]
+  homes = { laptop }
+  fs.writeFileSync(path.join(laptop, 'envs', id), '')
+  expect(await second('m:aa')).toMatchObject({ strays: [id], error: expect.stringContaining(`unknown to this wherdr: ${id} on laptop`) })
+  expect(fs.existsSync(path.join(laptop, 'env.create'))).toBe(false)
+  fs.rmSync(path.join(laptop, 'envs', id))
+  expect(brief(await second('m:aa'))).toEqual([[], undefined])
+  expect(brief(await second('m:'))).toEqual([[], undefined]) // its own computer
+  const box = (await store.envs()).find(r => r.id === id)!
+  await store.saveEnv({ ...box, install: 'other' })
+  expect(await second('m:')).toMatchObject({ strays: [id], error: expect.stringContaining(`${id} on host`) })
+}, 20_000)
 
 it('says what else a check left while its own removal fails', async () => {
   await check(await approve({ create: `touch "$HOME/envs/extra"; ${SCRIPTS.create}`, destroy: 'exit 1' }))

@@ -17,9 +17,9 @@ import { exec } from './pmLaunch'
 import type { PmStore } from './pmStore'
 import { loadSettings } from './settings'
 
-// install: as it was then. files: the approved copy, dropped once it is gone.
-export interface EnvRecord extends EnvCheck { v: 1, project: string, addedAt: number, install: string, files?: EnvFile[], tries?: number }
-export interface EnvStrays { computer: string, machine: string, ids: string[] }
+// install: as it was then. computer: its own id, from the first list. files: the approved copy, dropped once it is gone.
+export interface EnvRecord extends EnvCheck { v: 1, project: string, addedAt: number, install: string, computer?: string, files?: EnvFile[], tries?: number }
+export interface EnvStrays { computer: string, install: string, machine: string, ids: string[] }
 type Deps = Pick<CoreAdminDeps, 'call' | 'machines'> & { store: PmStore }
 type Script = 'create' | 'destroy' | 'list'
 
@@ -95,17 +95,17 @@ async function runScript(deps: Deps, r: EnvRecord, s: Script, first = false): Pr
   return { text, computer }
 }
 const recipeOf = (name: string, files: EnvFile[]) => checkEnvRecipe(name, files.map(f => ({ ...f, sha: f.path })), new Map(files.map(f => [f.path, f.text!])))
-const openIds = async (deps: Deps) => (await deps.store.envs()).filter(x => x.state !== 'gone').map(x => x.id)
-// there: its id is listed. strays: the ids no open record names, before or after list ran; on the first list its own
-// id is one too. They are kept, over all projects, until a list of the same files, install and computer lacks them.
+const openEnvs = async (deps: Deps) => (await deps.store.envs()).filter(x => x.state !== 'gone')
+// there: its id is listed. strays: the ids no open record of that computer and install names, before or after
+// list ran. Its own is one too on the first list: its record has no computer yet. They are kept, over all projects, until a list of the same files, install and computer lacks them.
 async function look(deps: Deps, r: EnvRecord, first = false) {
-  const before = await openIds(deps)
+  const before = await openEnvs(deps)
   const { text, computer } = await runScript(deps, r, 'list', first)
   const ids = [...new Set(text.split('\n').map(l => l.trim()).filter(Boolean))]
   if (!ids.every(id => /^[\w.-]{1,80}$/.test(id))) throw new Error('list printed something else than ids, one per line')
-  const open = [...before, ...await openIds(deps)].filter(id => !first || id !== r.id), strays = ids.filter(id => !open.includes(id))
-  await deps.store.saveEnvStrays(`${computer} ${r.install} ${r.hash}`, { computer, machine: r.machine, ids: strays })
-  return { there: ids.includes(r.id), strays }
+  const own = [...before, ...await openEnvs(deps)].filter(x => x.computer === computer && x.install === r.install).map(x => x.id), strays = ids.filter(id => !own.includes(id))
+  await deps.store.saveEnvStrays(`${computer} ${r.install} ${r.hash}`, { computer, install: r.install, machine: r.machine, ids: strays })
+  return { there: ids.includes(r.id), strays, computer }
 }
 
 // What create printed: the limits it does not apply.
@@ -123,8 +123,8 @@ async function work(deps: Deps, r: EnvRecord) {
   const save = async (change: Partial<EnvRecord>) => { r = { ...r, ...change }; await deps.store.saveEnv(r) }
   // What list shows is on the record at once, whatever comes next; an id that was not there before fails the check.
   const find = async (first = false) => {
-    const { there, strays } = await look(deps, r, first), more = first ? [] : strays.filter(id => !r.strays?.includes(id))
-    await save({ strays, error: r.error ?? (more.length ? `list shows others that were not there before: ${more.slice(0, 20).join(', ')}` : undefined) })
+    const { there, strays, computer } = await look(deps, r, first), more = first ? [] : strays.filter(id => !r.strays?.includes(id))
+    await save({ computer, strays, error: r.error ?? (more.length ? `list shows others that were not there before: ${more.slice(0, 20).join(', ')}` : undefined) })
     return there
   }
   const close = async (change: Partial<EnvRecord> = {}) => {
@@ -135,8 +135,8 @@ async function work(deps: Deps, r: EnvRecord) {
     if (r.error) return close()
     try {
       if (await find(true)) throw new Error(`list shows ${r.id} before create: nothing was made or removed`)
-      const known = new Map((await deps.store.envStrays()).flatMap(s => s.ids.map(id => [`${s.computer} ${id}`, `${id} on ${deps.machines().find(m => m.key === s.machine)?.label ?? 'a removed computer'}`])))
-      if (known.size + (await openIds(deps)).length > MAX_ENVS) throw new Error(`${MAX_ENVS} environments may exist at once, and these are unknown to this wherdr: ${[...known.values()].slice(0, 20).join(', ')}. Remove them by hand, then check their recipe again`)
+      const known = new Map((await deps.store.envStrays()).flatMap(s => s.ids.map(id => [`${s.computer} ${s.install} ${id}`, `${id} on ${deps.machines().find(m => m.key === s.machine)?.label ?? 'a removed computer'}`])))
+      if (known.size + (await openEnvs(deps)).length > MAX_ENVS) throw new Error(`${MAX_ENVS} environments may exist at once, and these are unknown to this wherdr: ${[...known.values()].slice(0, 20).join(', ')}. Remove them by hand, then check their recipe again`)
     } catch (e) { return close({ error: said(e) }) } // nothing was made
     await save({ state: 'creating' })
     try {
@@ -166,7 +166,7 @@ async function run(deps: Deps, id: string, now?: number) {
 }
 
 // The open environments no action is on: cut by a restart, or not removed yet.
-export const envTick = async (deps: Deps, now = Date.now()) => { await Promise.all((await openIds(deps)).filter(id => !active.has(id) && active.add(id)).map(id => run(deps, id, now))) }
+export const envTick = async (deps: Deps, now = Date.now()) => { await Promise.all((await openEnvs(deps)).map(x => x.id).filter(id => !active.has(id) && active.add(id)).map(id => run(deps, id, now))) }
 
 // The last check of each recipe of a project.
 export async function envChecks(store: PmStore, key: unknown): Promise<EnvCheck[]> {
@@ -174,7 +174,7 @@ export async function envChecks(store: PmStore, key: unknown): Promise<EnvCheck[
   if (!p) throw new HerdrError('not_found', 'Unknown project')
   return (await store.envs()).filter(r => r.project === p.key && r.addedAt === p.addedAt)
     .map((r) => {
-      const { files: _f, addedAt: _a, project: _p, v: _v, tries: _t, install, ...check } = r
+      const { files: _f, addedAt: _a, project: _p, v: _v, tries: _t, computer: _c, install, ...check } = r
       return { ...check, ...(r.stuck ? { byHand: `sh ~/${HOME_DIR}/${r.id}/run ${r.id} ${markOf(r)} destroy hand WHERDR_INSTALL_ID=${install} WHERDR_ENV_ID=${r.id}` } : {}) }
     })
 }
