@@ -15,7 +15,7 @@ const PYTHON = execFileSync('/bin/sh', ['-c', 'command -v python3'], { encoding:
 
 // Logs its arguments, its window and each message; what is typed before it is ready is lost, as
 // with the real ones. `exit7` and `boom` (SIGKILL) end it; `paint` sets a title and a colour, `cooked`
-// lets Ctrl-C interrupt it as in a shell.
+// lets Ctrl-C interrupt it as in a shell. With ASKS, a resumed one first shows a dialog, until Enter.
 const AGENT = String.raw`#!${PYTHON}
 import json, os, signal, sys, termios, time, tty
 def log(*a):
@@ -28,6 +28,9 @@ log('start', sys.argv[1:], sorted(k for k in os.environ if k.startswith('WHERDR'
 signal.signal(signal.SIGWINCH, size); size()
 if os.tcgetpgrp(0) != os.getpgrp(): log('background')
 time.sleep(float(os.environ.get('BOOT', '0')))
+if len(sys.argv) > 1 and os.environ.get('ASKS'):
+    tty.setraw(0); os.write(1, b'\x1b]7501;kind=permission:state=blocked:app=x\x1b\\'); a = b''
+    while not a.endswith(b'\r'): a += os.read(0, 65536); log('dialog', a.decode())
 tty.setraw(0, termios.TCSAFLUSH)
 os.write(1, b'\x1b[?2004h\x1b]7501;state=idle:app=x\x1b\\'); log('ready')
 buf = b''
@@ -48,7 +51,7 @@ while True:
 
 // Runs argv[1] in a terminal through argv[2]'s steps: [until, text, times] in the output or the
 // log, [send, text], [size, rows, columns], [wait, seconds], [kill] (SIGKILL to the terminal's own
-// process). Prints the output and how it ended.
+// process), [link, to, from]. Prints the output and how it ended.
 const DRIVER = String.raw`
 import fcntl, json, os, pty, select, struct, sys, termios, time
 pid, fd = pty.fork()
@@ -81,6 +84,7 @@ for s in json.loads(sys.stdin.read()):
             pump(0)
     elif s[0] == 'size': size(s[1], s[2])
     elif s[0] == 'kill': os.kill(pid, 9)
+    elif s[0] == 'link': os.symlink(s[1], s[2])
     else:
         end = time.time() + s[1]
         while time.time() < end: pump(0.02)
@@ -93,7 +97,7 @@ while True:
 print(json.dumps({'out': out.decode(errors='replace'), 'code': os.WEXITSTATUS(st) if os.WIFEXITED(st) else None, 'signal': os.WTERMSIG(st) if os.WIFSIGNALED(st) else None}))
 `
 
-type Step = ['until', string, number?] | ['send', string] | ['size', number, number] | ['wait', number] | ['kill']
+type Step = ['until', string, number?] | ['send', string] | ['size', number, number] | ['wait', number] | ['kill'] | ['link', string, string]
 const record = () => path.join(dir, SLEEP_DIR, ID)
 const words = (argv: string[]) => argv.map(quote).join(' ')
 const keptLine = (...argv: string[]) => `${keeperSetup(ID)}; exec ${KEEP} ${words(argv)}`
@@ -105,7 +109,7 @@ async function run(line: string, steps: Step[], env: Record<string, string> = {}
   const end = JSON.parse((await child).stdout) as { out: string, code: number | null, signal: number | null }
   const log = fs.readFileSync(path.join(dir, 'log'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as [string, ...unknown[]])
   const of = (what: string) => log.filter(l => l[0] === what).map(l => l.slice(1))
-  return { ...end, starts: of('start').map(l => l[0]), env: of('start').map(l => l[1]), sizes: of('size'), got: of('got').map(l => l[0]), background: of('background').length }
+  return { ...end, starts: of('start').map(l => l[0]), env: of('start').map(l => l[1]), sizes: of('size'), got: of('got').map(l => l[0]), dialog: of('dialog').map(l => l[0]), background: of('background').length }
 }
 // Asleep: the agent's session is recorded, then it is ended.
 const sleep = (argv: string[]) => { fs.mkdirSync(path.dirname(record()), { recursive: true }); fs.writeFileSync(record(), sleepRecord(argv)) }
@@ -212,9 +216,38 @@ describe('an agent asleep', { timeout: 40_000 }, () => {
     await expect.poll(() => fs.readFileSync(path.join(dir, 'log'), 'utf8')).toContain('"hup"')
   })
 
-  it('is woken in the terminal itself on a machine that gives no other', async () => {
-    otherPerl('s:/dev/ptmx:/dev/none:')
-    expect(await asleep('claude', [...paste('hi'), ...bye])).toMatchObject({ code: 7, starts: [[], ['--resume', 'id 1', '--', 'hi']], background: 0 })
+  it('stays asleep while the machine has no terminal to give, and loses none of its messages', async () => {
+    const ptmx = path.join(dir, 'ptmx')
+    otherPerl(`s:/dev/ptmx:${ptmx}:`)
+    const r = await asleep('claude', [...paste('one'), ['until', 'the message waits'], ...paste('two'), ['wait', 0.3], ['link', '/dev/ptmx', ptmx],
+      ['until', '"start"', 2], ...paste('three'), ['until', 'three'], ['wait', 0.3], ...paste('exit7')], { BOOT: '0.7' })
+    expect(r).toMatchObject({ code: 7, starts: [[], ['--resume', 'id 1', '--', 'one']], background: 0 })
+    expect(r.got.slice(1).join('')).toBe('\x1b[200~two\x1b[201~\r\x1b[200~three\x1b[201~\r\x1b[200~exit7\x1b[201~\r')
+  })
+
+  it('is started with the first message only, the next one sent right behind it', async () => {
+    const r = await asleep('omp', [['send', '\x1b[200~one\x1b[201~\r\x1b[200~two\x1b[201~\r'], ['until', 'two'], ['wait', 0.5], ...paste('exit7')])
+    expect(r.starts[1]).toEqual(['--resume', 'id 1', 'one'])
+    expect(r.got.slice(1)).toEqual(['\x1b[200~two\x1b[201~\r', '\x1b[200~exit7\x1b[201~\r'])
+  })
+
+  it('is given a draft begun right after the message as a draft: only its own Enter sends it', async () => {
+    const r = await asleep('claude', [...paste('one'), ['wait', 0.03], ['send', 'dra'], ['wait', 0.1], ['send', 'f'], ['until', '"ready"', 2], ['wait', 2.5], ['send', 't'], ['wait', 0.1], ['send', '\r'], ['until', 'draft'], ...paste('exit7')])
+    expect(r.starts[1]).toEqual(['--resume', 'id 1', '--', 'one'])
+    expect(r.got.slice(1)).toEqual(['draft\r', '\x1b[200~exit7\x1b[201~\r'])
+  })
+
+  it('keeps messages out of a dialog it shows as it starts, and lets keys answer it', async () => {
+    const r = await asleep('claude', [...paste('one'), ['until', 'state=blocked'], ...paste('two'), ['send', 'three'], ['wait', 0.05], ['send', '\r'], ['wait', 1],
+      ['send', '\x1b[B'], ['wait', 0.1], ['send', 'y'], ['wait', 0.1], ['send', '\r'], ['until', 'three'], ['wait', 0.5], ...paste('exit7')], { ASKS: '1' })
+    expect(r.dialog.at(-1)).toBe('\x1b[By\r')
+    expect(r.got.slice(1).join('')).toBe('\x1b[200~two\x1b[201~\rthree\r\x1b[200~exit7\x1b[201~\r')
+  })
+
+  it('keeps messages for an agent that says nothing for long, asking for a look, until it is ready', async () => {
+    otherPerl('s/^  my $max = $cut + 15;/  my $max = $cut + 1;/')
+    const r = await asleep('omp', [...paste('one'), ['until', '"start"', 2], ...paste('two'), ['until', 'state=blocked:app=omp'], ['until', 'two'], ['wait', 0.3], ...paste('exit7')], { BOOT: '2.5' })
+    expect(r.got.slice(1)).toEqual(['\x1b[200~two\x1b[201~\r', '\x1b[200~exit7\x1b[201~\r'])
   })
 
   it.each([

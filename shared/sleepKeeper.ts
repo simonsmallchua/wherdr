@@ -3,8 +3,9 @@
 // the keeper stays instead: the terminal keeps its address, shows as idle, and the next
 // message starts the recorded command again with that message as its prompt.
 // A starting agent drops what is typed before it reads its input (Claude for about 0.6 s, omp for
-// 0.9 s), so a woken one runs in a terminal of its own inside this one: the keeper passes
-// everything on both ways, and holds further messages until the agent is ready.
+// 0.9 s) and a dialog takes it as its answer, so a woken one runs in a terminal of its own inside
+// this one: the keeper passes everything on both ways, and holds further messages until the agent
+// says it is ready.
 // Nothing in wherdr writes a record yet, so no agent sleeps: an exit is an exit.
 import { quote } from './codexLaunch'
 
@@ -24,7 +25,8 @@ const MAX_ARG = 100_000
 
 // How a child ended or stopped, as wait(2) gives it ($? leaves a stop out).
 const NATIVE = '${^CHILD_ERROR_NATIVE}'
-// Seconds from a woken agent's first status to the held messages, and the longest without a status.
+// Seconds from a woken agent being ready to the held messages, and without any status until its keys
+// go through: messages still wait.
 const READY = 0.5, READY_MAX = 15
 const KEEPER = String.raw`
 use strict; use POSIX (); use Time::HiRes ();
@@ -44,6 +46,7 @@ sub raw {
   $t->setcc(POSIX::VMIN(), 1); $t->setcc(POSIX::VTIME(), 0); $t->setattr(0, POSIX::TCSANOW());
 }
 # One escape sequence that is no paste: a key, or what a terminal sends by itself.
+my $char = qr/[^\x00-\x1f\x7f-\xbf][\x80-\xbf]*/;
 my $seq = qr/\e(?:\[(?!20[01]~)[0-?]*[ -\/]*[@-~]|[\]P_^X][^\a\e]*(?:\a|\e\\)|O[^\e]|[^\[\]OP_^X\e])/;
 sub status { print "\e]7501;state=$_[0]:app=$app\e\\" }
 # A signal for the terminal goes to the agent; with no agent, it ends the keeper.
@@ -51,20 +54,19 @@ for my $s (@sig) { $SIG{$s} = sub { if ($pid) { kill $s, $pid } else { $SIG{$s} 
 $SIG{TTOU} = "IGNORE";
 
 # Waits for a message: a paste or typed text, then Enter. Enter alone wakes with none. What a
-# viewer's terminal sends by itself (focus, mouse, answers to queries) never counts.
+# viewer's terminal sends by itself (focus, mouse, answers to queries) never counts. Gives the
+# message and what came after its Enter.
 sub message {
   raw(0);
   # Off: other screen, mouse, focus reports, key protocols. On: cursor, bracketed paste.
   print "\e[?1049l\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[?1004l\e[<u\e[>4m\e[0m\e[?25h\e[?2004h\e[999;1H\r\nAsleep. A message wakes it.\r\n";
   status("idle");
-  my ($b, $t, $paste, $sent, @got) = ("", "", 0, 0);
+  my ($b, $t, $paste) = ("", "", 0);
   while (1) {
-    # Enter came: only what is already on its way still belongs here.
-    my $wait = $paste ? undef : $sent ? ($t eq "" ? 0.1 : 2) : $b ne "" ? 0.5 : undef;
     my $in = ""; vec($in, 0, 1) = 1;
-    my $n = select($in, undef, undef, $wait);
+    my $n = select($in, undef, undef, $b ne "" && !$paste ? 0.5 : undef);
     next if $n < 0;
-    if (!$n) { $b = ""; next unless $sent; push @got, $t if $t ne ""; last }
+    if (!$n) { $b = ""; next }
     my $r = sysread(STDIN, $b, 65536, length $b);
     next if !defined $r && $! == POSIX::EINTR();
     exit 0 unless $r;
@@ -76,7 +78,7 @@ sub message {
         $t =~ s/\r\n?/\n/g;
       }
       elsif ($b =~ s/^\e\[200~//) { $paste = 1 }
-      elsif ($b =~ s/^[\r\n]//) { push @got, $t if $t =~ /\S/; $t = ""; $sent = 1 }
+      elsif ($b =~ s/^(?:\r\n?|\n)//) { return ($t =~ /\S/ ? $t : "", $b) }
       elsif ($b =~ s/^$seq//) {}
       # Cut short by the next one.
       elsif ($b =~ s/^\e[\]P_^X][^\a\e]*(?=\e[^\\])//) {}
@@ -88,13 +90,11 @@ sub message {
       else { substr($b, 0, 1, "") }
     }
   }
-  return join "\n\n", @got;
 }
 
-# A terminal of its own for a woken agent: its two ends, or nothing where there is none to have.
+# A terminal of its own for a woken agent: its two ends, or nothing while there is none to have.
 my ($get, $set, $own) = $^O eq "darwin" ? (0x40087468, 0x80087467, 0x20007461) : (0x5413, 0x5414, 0x540E);
 sub pty {
-  return if !$has || $^O !~ /^(?:darwin|linux)$/;
   open my $m, "+<", "/dev/ptmx" or return;
   my $name;
   if ($^O eq "darwin") {
@@ -110,20 +110,39 @@ sub pty {
 }
 sub size { my $w = "\0" x 8; ioctl(STDIN, $get, $w) && ioctl($_[0], $set, $w) }
 
-# Passes everything on between the terminal and the agent's own, until the agent ends.
+# Passes everything on between the terminal and the agent's own, until the agent ends. Until it
+# is ready ($open), messages wait in @h, in order; $part: input not sorted yet.
 sub relay {
-  my ($m) = @_; my ($end, $q, $held, $tail, $from, $at, @h) = (undef, "", "", "", 0, 0);
-  my ($max, $done) = (Time::HiRes::time() + ${READY_MAX}, 0);
+  my ($m, $part) = @_; my ($end, $q, $out, $state, @h) = (undef, "", "", "");
+  my ($from, $at, $enter, $open, $told, $done, $cut) = (0, 0, 0, 0, 0, 0, Time::HiRes::time());
+  my $max = $cut + ${READY_MAX};
   raw(1); $m->blocking(0); my $fd = fileno $m;
   local $SIG{WINCH} = sub { size($m) }; local $SIG{CHLD} = sub {}; size($m);
   while (1) {
     if (!defined $end && waitpid($pid, POSIX::WNOHANG()) == $pid) { $end = ${NATIVE}; $done = Time::HiRes::time() }
-    my $now = Time::HiRes::time(); my $ready = $from ? $now >= $from : $now >= $max;
-    # Whole messages only, and Enter a moment after its text, as herdr-core types them.
-    if ($ready && $held ne "") { push @h, $1 while $held =~ s/^(\e\[200~.*?\e\[201~|\r|[^\r\e]+|\e(?!\[))//s }
-    if (@h && $q eq "" && $now >= $at) { $q = shift @h; $at = $now + 0.2 }
+    my $now = Time::HiRes::time(); my $ready = $from && $now >= $from;
+    # It asks something, or says nothing: keys go through to answer it, never a message.
+    my $late = $state eq "" && $now >= $max; my $keys = $late || $state ne "" && !$from;
+    while (!$open && $part ne "") {
+      # Keys, and answers to the starting agent's own questions.
+      if ($part =~ s/^($seq)//) { $q .= $1 }
+      # A message: a paste, or text that came in one piece. The Enter right after it is its own.
+      elsif ($part =~ s/^(\e\[200~.*?\e\[201~|(?:$char){2,})//s) { push @h, $1; $enter = $now + 2 }
+      # The rest is on its way.
+      elsif ($part =~ /^\e\[200~/ || $part =~ /^\e/ && $now < $cut + 0.05) { last }
+      else {
+        my $c = $part =~ s/^($char)// ? $1 : substr($part, 0, 1, "");
+        if ($keys && !($c eq "\r" && $now < $enter)) { $q .= $c } else { push @h, $c }
+        $enter = 0;
+      }
+    }
+    # Waiting with no word from the agent: somebody should look.
+    if ($late && @h && !$told++) { status("blocked") }
+    # Enter a moment after its text, as herdr-core types them.
+    if ($ready && @h && $q eq "" && $now >= $at) { $q = shift @h; $at = $now + 0.2 }
+    $open ||= $ready && !@h && $part eq "";
     my ($r, $w) = ("", ""); vec($r, 0, 1) = 1 if length $q < 65536; vec($r, $fd, 1) = 1; vec($w, $fd, 1) = 1 if $q ne "";
-    my $n = select($r, $w, undef, defined $end ? 0 : @h || $held ne "" ? 0.05 : 5);
+    my $n = select($r, $w, undef, defined $end ? 0 : $open ? 5 : $from || $part ne "" ? 0.05 : 1);
     next if $n < 0;
     # Its last output first, but not what a program it left behind goes on printing.
     last if defined $end && (!$n || $now > $done + 1);
@@ -132,7 +151,14 @@ sub relay {
       my $k = sysread($m, my $o, 65536);
       if ($k) {
         print $o;
-        if (!$from) { $tail .= $o; $from = $now + ${READY} if $tail =~ /\e\]7501;state=/; $tail = substr($tail, -20) if length $tail > 20 }
+        if (!$open) {
+          $out .= $o;
+          while ($out =~ s/^.*?\e\]7501;([^\a\e]*)(?:\a|\e\\)//s) {
+            next if $1 !~ /(?:^|:)state=(\w+)/;
+            $state = $1; $from = $state =~ /^(?:idle|done|working)$/ ? $from || $now + ${READY} : 0;
+          }
+          my $i = index($out, "\e]7501;"); $out = substr($out, $i < 0 || length $out > 65536 ? -7 : $i) if $i >= 0 || length $out > 7;
+        }
       }
       # Closed at its end: the agent is ending, if it has not.
       elsif (defined $k || $! == POSIX::EIO()) { if (!defined $end) { waitpid($pid, 0); $end = ${NATIVE} } last }
@@ -143,20 +169,16 @@ sub relay {
       next if !defined $k && $! == POSIX::EINTR();
       # The terminal is gone, and so is the agent's.
       if (!$k) { close $m; waitpid($pid, 0) if !defined $end; exit 0 }
-      if ($ready && $held eq "" && !@h) { $q .= $i; next }
-      # Held in order, but answers to the starting agent's own questions go to it at once.
-      my $all = $held . $i; $held = "";
-      while ($all =~ /\G(?:($seq)|(\e\[200~.*?\e\[201~|\e\[200~.*|[^\e]+|\e))/gs) { if (defined $1) { $q .= $1 } else { $held .= $2 } }
+      if ($open) { $q .= $i } else { $part .= $i; $cut = Time::HiRes::time() }
     }
   }
   return $end;
 }
 
-my $woken = 0;
+my ($woken, $rest, $m, $s) = (0, "");
 while (1) {
-  my ($m, $s) = $woken ? pty() : ();
   mode() if !$s;
-  $pid = fork; defined $pid or die "fork: $!\n";
+  until (defined($pid = fork)) { die "fork: $!\n" if !$woken; sleep 1 }
   $SIG{__DIE__} = "DEFAULT";
   if (!$pid) {
     if ($s) { POSIX::setsid(); ioctl($s, $own, 0); POSIX::dup2(fileno $s, $_) for 0 .. 2 }
@@ -166,7 +188,7 @@ while (1) {
     my $e = $! + 0; print STDERR "$cmd[0]: $!\n"; POSIX::_exit($e == POSIX::ENOENT() ? 127 : 126);
   }
   my $st;
-  if ($s) { close $s; $st = relay($m) }
+  if ($s) { close $s; $st = relay($m, $rest); undef $m }
   else {
     while (1) {
       my $r = waitpid($pid, POSIX::WUNTRACED()); $st = ${NATIVE};
@@ -179,12 +201,22 @@ while (1) {
   }
   $pid = 0; POSIX::tcsetpgrp(0, POSIX::getpgrp()); mode();
   my @next;
-  if (open my $f, "<", $rec) { local $/; @next = split /\0/, <$f> // "" }
+  # Only where a woken agent can have a terminal of its own.
+  if ($has && $^O =~ /^(?:darwin|linux)$/ && open my $f, "<", $rec) { local $/; @next = split /\0/, <$f> // "" }
   if (!@next) {
     if (POSIX::WIFSIGNALED($st)) { my $s = POSIX::WTERMSIG($st); $SIG{$_} = "DEFAULT" for @sig; kill $s, $$; exit 128 + $s }
     exit POSIX::WEXITSTATUS($st);
   }
-  my $text = message(); $text =~ tr/\0//d;
+  (my $text, $rest) = message(); $text =~ tr/\0//d;
+  # None to have now: still asleep, the message and those after it wait for one.
+  my $told = 0;
+  until (($m, $s) = pty()) {
+    if (!$told++) { print "No terminal to start it in: the message waits.\r\n"; status("blocked") }
+    my $in = ""; vec($in, 0, 1) = 1;
+    next if select($in, undef, undef, 2) < 1;
+    my $r = sysread(STDIN, $rest, 65536, length $rest);
+    exit 0 if !$r && (defined $r || $! != POSIX::EINTR());
+  }
   status("working") if $text ne "";
   unlink $rec;
   if (length $text > ${MAX_ARG}) {

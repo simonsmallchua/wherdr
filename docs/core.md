@@ -499,8 +499,11 @@ the conversation up again, separated by NUL bytes), the keeper stays:
 - the terminal keeps its address, and core reports it idle;
 - the next message (a paste or typed text, then Enter) deletes the file and starts that command once,
   with the message as its prompt. Opening the terminal, focus, mouse and arrow keys do not wake it;
-- messages sent while the agent starts are held until it is ready, then typed in order. For this a
-  woken agent runs in a terminal of its own, which the keeper relays.
+- only the first message is the prompt. What comes after its Enter is held until the agent reports that
+  it is idle or working, then typed as it came. While it shows a dialog or reports nothing for 15 s,
+  keys go through to answer it, and messages still wait. For this a woken agent runs in a terminal of
+  its own, which the keeper relays;
+- when the machine has no terminal to give, the agent stays asleep and its messages wait for one.
 
 ## Agent actions
 
