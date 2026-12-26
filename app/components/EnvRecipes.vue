@@ -46,7 +46,7 @@ function checkText(c: EnvCheck) {
   if (c.state === 'destroying' && !c.stuck) return { dot: 'working', text: tl(`Removing the environment from ${on}`) }
   if (c.stuck) return { dot: 'blocked', text: tl(`Environment ${c.id} is not removed from ${on} yet. Next try at ${time(c.next ?? c.at)}.`) }
   const when = `${new Date(c.at).toLocaleDateString()} ${time(c.at)}`
-  return c.error ? { dot: 'blocked', text: c.strays?.length ? tl(`Check failed on ${on}, ${when}.`) : tl(`Check failed on ${on}, ${when}. Nothing is left there.`) } : { dot: 'done', text: tl(`Works on ${on}, ${when}: made, linked, ready for the project, removed, gone.`) }
+  return c.error ? { dot: 'blocked', text: c.strays?.length ? tl(`Check failed on ${on}, ${when}.`) : tl(`Check failed on ${on}, ${when}. Nothing is left there.`) } : { dot: 'done', text: c.sent ? tl(`Works on ${on}, ${when}: made, linked, ready for the project, removed, gone.`) : tl(`An earlier version of this check passed on ${on}, ${when}: made, listed, removed, gone.`) }
 }
 const read = () => run('read', () => api<View>(`/api/pm/env-recipes?key=${encodeURIComponent(props.project)}`))
 const approve = (r: EnvRecipeView) => run(r.name, () => api<View>('/api/pm/env-approve', { key: props.project, name: r.name, hash: r.hash }))

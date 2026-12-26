@@ -124,6 +124,13 @@ it('never shows the result of an earlier version of a recipe', async () => {
   expect([w.findAll('[data-testid="env-recipe"]').length, w.find('[data-testid="env-check-state"]').exists()]).toEqual([1, false])
 })
 
+it('does not say linked or ready of a check made before it did that', async () => {
+  const c = { id: 'ab', recipe: 'docker', machine: '', at: 1, state: 'gone', hash: 'h1' }
+  const { w } = await mount([[200, view({ approved: 1 })]], { auto: true }, [[200, [c]]])
+  await flushPromises()
+  expect(w.get('[data-testid="env-check-state"]').text()).not.toMatch(/linked|ready/)
+})
+
 it('says that the passkey lock is missing before anything else, and runs nothing', async () => {
   lock = false
   const { w } = await mount([[200, view({ approved: 1 })]], { auto: true })
