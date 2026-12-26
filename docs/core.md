@@ -481,73 +481,10 @@ Settings › Machines lists core's machines with their state, reconnects one
 SSH (`machine.add` with a target and an optional name, like `hc machine add`). The target must already accept this host's SSH login: wherdr never
 asks for a password, installs core on the machine, or accepts a `via` command from you (only the environment of a [recipe you approved](environments.md#check-recipe) is linked by one).
 
-### The keeper
-
-Claude and omp, started from New or as a coordinator (Alfred included), run through a small
-Perl program, the keeper (`shared/sleepKeeper.ts`): the terminal's own process, with the agent in a terminal
-of its own inside it. The keeper passes everything on both ways, and the window's size. It ends as the agent ends, with the same exit code or signal, so nothing
-changes in use. The line runs on the terminal's own machine, so an agent started on a core machine has its
-keeper there. Where Perl is missing or the keeper fails to start, the agent runs directly. The keeper is
-handed over in the line itself, so it needs neither wherdr nor a file: agents go on through a wherdr
-restart, update or rollback. Task workers and other programs never go through it.
-
-It is there so that an idle agent can give its memory back. **Put to sleep**, in the agent's **…** menu,
-ends the agent and keeps its terminal, address and draft; its conversation stays readable. The next message
-sent through wherdr wakes it in the same conversation, and so does **Wake**, in the conversation or the **…** menu, without
-one. Nothing else puts an agent to sleep: no timer, no rule, and an agent's or a coordinator's token is
-refused. Codex cannot be put to sleep. An agent started before this version must be restarted once first; the entry says so in both cases.
-
-An agent sleeps only on proof, taken while it is frozen (`server/utils/agentSleep.ts`). In every other case,
-anything that cannot be read included, wherdr refuses with the reason:
-
-- its conversation file ends with the program's own mark of a turn that ended with a reply, and nothing
-  after it but a few records known to mean nothing (`server/utils/turnEnd.ts`): not interrupted, replaced,
-  failed or followed by anything new. Every record since it started is of a known kind and state, and has
-  a whole, real and past date that does not contradict the others (`server/utils/lineDate.ts`);
-- no message is on its way. All its input goes through the keeper, which notes each message given to the
-  agent since it started or last woke: each needs a record of its own in that conversation, written since. Two equal messages
-  need two. So after an answer typed into a dialog, or `/clear`, it cannot sleep until it is restarted. After
-  keys pressed in the agent itself (an arrow, a click, text without its Enter) it cannot sleep until its next
-  message is answered; what a terminal sends by itself (focus, the wheel, answers to queries) does not count;
-- no permission, update, background job, or wake-up that Claude set itself; a job whose date, state or
-  answer is not known counts as open;
-- nothing it asked since your last message is open, and for a coordinator no proposal of it and no wake
-  on its way;
-- no agent and no other program it started still running, but for its own MCP servers: one process for each
-  that its program's settings turn on in this folder (Claude's own, its enabled plugins', those its
-  organisation turns on, the approved ones of `.mcp.json`; omp's `mcp.json`), the very file and arguments
-  of that entry, with nothing running under it. A server started through `npx`, or on a Mac by a name without its
-  path, does not match, and settings that cannot be read for certain refuse;
-- a conversation known for certain.
-
-wherdr leaves `<id>.hold` beside the sleep record. The keeper, which alone ever freezes, ends or starts the
-agent, its only child, freezes it, holds its input back and says what it was given (`<id>.fed`). wherdr checks all of the above
-and leaves the record in `<id>.end`; the keeper looks at its input once more, goes on if anything was typed,
-and else keeps the record and ends the agent. Without that record it lets the agent go on after 15 s, whatever happened to wherdr. Nothing
-else is ended: the agent's MCP servers end by themselves, their input closed.
-
-The record is `~/.local/state/wherdr/sleep/<id>` on the agent's machine (`<id>` is the terminal's
-`wherdr.keeper` label; the file holds the words of the command that takes the conversation up again,
-separated by NUL bytes). While it sleeps:
-
-- the terminal keeps its address, and core reports it idle. It takes no typing: keys and pastes are neither
-  kept nor passed on, and the terminal says so in one line. This includes `hc send` from another agent;
-- a message sent through wherdr, by you or by its engine (`server/utils/wake.ts`), is left in `<id>.wake`. The keeper renames it to `<id>.wait`
-  before it starts the command with it as its prompt, so it is given to one start only and never sent twice;
-- it is awake once the agent wrote the message down as yours in its conversation or, woken without one, once
-  it says that it is ready. Until then it shows as waking, and any other message is refused, with nothing typed. Keys
-  in its terminal reach it, to answer a dialog; after 15 s it shows as waiting for you;
-- when it ends before that, it shows that it could not be woken, and its message stays on disk and on the
-  terminal's screen. **Wake** puts the message back in your field and starts the agent without it. Other messages are refused until then;
-- when the machine has no terminal to give, the message waits for one.
-
-An agent that an earlier version put to sleep still has the keeper of that version: its next message is typed into its terminal
-and wakes it, Codex included.
-
 ## Agent actions
 
 The **…** menu of an agent holds Take control of this terminal, Reconnect, **Rename pane**,
-**Browse files**, **Put to sleep** or **Wake** ([the keeper](#the-keeper)), **Keep after restart** and Close. All but Put to sleep and Wake are shared with
+**Browse files**, **Keep after restart** and Close. These go through core and are shared with
 the other hc clients:
 
 - **Rename** writes the `herdr.title` label; an empty name brings the automatic one back.

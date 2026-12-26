@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { DONE_CMD, READ_SEP, appendLine, dueText, parseRead, reviewFile, runFiles, runsNow, signalEvent, signalKept, type SignalRead } from '../../shared/pm/advance'
 import { landed, onEvent, type PlannedStep } from '../../shared/pm/steps'
 import { followedBranch } from '../../shared/pm/branchName'
-import { attemptOfRun, racing, taskRun, taskWorker } from '../../shared/pm/attempts'
+import { taskRun, taskWorker } from '../../shared/pm/attempts'
 import { LABEL, agentEnv, agentLine, duplicateAgents, prefOf, programName, quotaOut, reviewerPlan, runLabels, startBase, taskPlan, tmpDirs, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { accountOut } from '../../shared/pm/pace'
 import { codexError } from '../../shared/codexError'
@@ -27,8 +27,8 @@ import { HerdrError } from './herdr'
 import { startAction } from './pmBoard'
 import { cleanTask } from './pmCleanup'
 import { tickPlanFile } from './pmPlan'
-import { branchLeaks } from './pmVisibility'
-import { isPublic, leakText } from '../../shared/pm/visibility'
+import { readLeakCheck } from './pmVisibility'
+import { isPublic, leakText, scanDiff } from '../../shared/pm/visibility'
 import type { Project } from '../../shared/pm/project'
 import { agentBack, retriesAction, wasReleased } from '../../shared/pm/release'
 import { reviveWorker } from './pmRelease'
@@ -44,12 +44,8 @@ import { isNoChange, noChangeCmd, noChangeText, parseNoChange, skippedByNoChange
 import { isNeedsHuman } from '../../shared/pm/needsHuman'
 import { needsHumanReport } from './pmNeedsHuman'
 import { blockedOn } from './pmPark'
-import { endAttempt, endLateAttempts } from './pmAttemptStart'
-import { attemptTerminal, ignoreAttemptEvent } from './pmAttemptWaits'
-import { inAttemptWorktree } from './pmAttempts'
-import { besideAttempt, holdStart, throttleFor } from './pmPlace'
-import { ATTEMPT_THERE } from '../../shared/pm/placement'
-import { forgetMemory, startingOn } from './pmMemory'
+import { holdStart, throttleFor } from './pmPlace'
+import { forgetMemory } from './pmMemory'
 import { throttleOf } from '../../shared/pm/throttle'
 
 // The task's commit, its diff size since the branch started, the worker's note, the verdict file,
@@ -143,36 +139,16 @@ const waitFor = async (deps: PmLaunchDeps, id: string, reason: string) =>
 
 export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
   const { store } = deps
-  const install = await store.install()
-  const list = await deps.call<CoreList>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000)
+  const list = await deps.call<CoreList>('terminal.list', { all: true, labels: { [LABEL.install]: await store.install() } }, 8000)
   const { terminals } = list
   const alive = (r?: Run) => (r?.terminal && r.state !== 'ended' ? terminals.find(x => x.address === r.terminal && x.state !== 'finished') : undefined)
-  await endLateAttempts(deps, terminals).catch(() => {})
   await endDuplicates(deps, terminals).catch(() => {})
   // An agent killed, crashed or gone with its machine while wherdr runs: an incident (an agent that exited with 0 ended on its own).
   const gone = (await store.runs()).filter(r => r.terminal && r.state !== 'ended' && !alive(r) && terminals.find(x => x.address === r.terminal)?.exit_code !== 0)
   const why = gone.length ? await recordGone(deps, gone, list, now).catch(() => new Map<string, Incident>()) : new Map<string, Incident>()
   await endGoneBeside(deps, alive).catch(() => {})
   for (const run of await store.runs()) {
-    const term = alive(run), said = term?.labels?.[LABEL.report]
-    // One of several attempts: it ends there, the task's step stays (a failure leaves the signal for the next tick).
-    if (said && (said === 'done' || isNoChange(said) || isBlockedOn(said) || isNeedsHuman(said))) {
-      const task = await store.task(run.task)
-      if (run.variant && (!task || !racing(task))) {
-        if (task) await ignoreAttemptEvent(store, task, run, said)
-        continue
-      }
-      if (task && racing(task)) {
-        if (task.stopped) continue
-        if (!attemptOfRun(task, run) || !attemptTerminal(install, run, term!) || !inAttemptWorktree(run, term!)) {
-          await ignoreAttemptEvent(store, task, run, said)
-          continue
-        }
-        const handled = isNeedsHuman(said) ? needsHumanReport(deps, run, said, now) : endAttempt(deps, run, said)
-        if (await handled.then(result => result !== false, () => false)) await clearSignal(deps, run.terminal!)
-        continue
-      }
-    }
+    const said = alive(run)?.labels?.[LABEL.report]
     // Blocked on another task or repository: parked (park.ts), its signal cleared once handled.
     if (isBlockedOn(said)) { if (await blockedOn(deps, run, said!, now).then(() => true, () => false)) await clearSignal(deps, run.terminal!); continue }
     if (isNeedsHuman(said)) { if (await needsHumanReport(deps, run, said!, now).then(() => true, () => false)) await clearSignal(deps, run.terminal!); continue }
@@ -216,7 +192,8 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number, noChange?: stri
   if ('fix' in ev) return void await tell(ev.fix)
   // A public repository with no leak check of its own: the engine scans the diff first.
   if (run.role === 'worker' && isPublic(c.p)) {
-    const leaks = await branchLeaks(deps, c.on, run)
+    const own = await readLeakCheck(deps, c.on, run, true)
+    const leaks = own.check === undefined ? scanDiff(own.diff) : []
     if (leaks.length) return void await Promise.all([tell(`${leakText(leaks)}\n\nWhen done: ${DONE_CMD}`), deps.store.logTask(c.task, 'engine', `${step!.id}: leak scan, ${leaks.length} finding(s)`)])
   }
   const res = onEvent(c.plan, c.task.step!, ev, now)
@@ -273,19 +250,7 @@ async function follow(deps: PmLaunchDeps, c: Ctx, run: Run, branch: string) {
 async function endDuplicates(deps: PmLaunchDeps, terminals: LabelledTerminal[]) {
   const { store } = deps
   const runs = await store.runs()
-  const tasks = await store.tasks(), install = await store.install()
-  // A restored address is not a duplicate until recovery has identified its owner.
-  const pending = new Set<string>()
-  for (const task of tasks) for (const a of task.attempts?.list ?? []) {
-    if (a.run && a.rest?.why === 'gone' && a.rest.cause !== 'login') pending.add(a.run)
-  }
-  // An incorrect label must not turn a sibling into a duplicate and kill it before its report is checked.
-  const owned = terminals.filter(term => {
-    if (pending.has(term.labels?.[LABEL.run] ?? '')) return false
-    const run = runs.find(r => r.terminal === term.address && r.state !== 'ended')
-    return !run || (!run.variant && !tasks.some(t => t.id === run.task && racing(t))) || attemptTerminal(install, run, term)
-  })
-  for (const d of duplicateAgents(owned, runs, tasks, install)) {
+  for (const d of duplicateAgents(terminals, runs, await store.tasks(), await store.install())) {
     for (const x of d.end) {
       await killTerminal(deps, x.address).catch(() => {})
       x.state = 'finished'
@@ -302,7 +267,7 @@ async function endGoneBeside({ store }: PmLaunchDeps, alive: (r?: Run) => Labell
   const live = (await store.runs()).filter(r => r.state !== 'ended')
   for (const r of live.filter(r => r.terminal && !alive(r))) {
     const task = await store.task(r.task)
-    if (task && !racing(task) && taskRun(live, task, r.role) !== r) await store.saveRun({ ...r, state: 'ended', endedBy: 'lost' })
+    if (task && taskRun(live, task, r.role) !== r) await store.saveRun({ ...r, state: 'ended', endedBy: 'lost' })
   }
 }
 
@@ -311,7 +276,6 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
   const c = await context(deps, id)
   if (!c) return
   const { task, plan } = c, s = task.step!
-  if (racing(task)) return
   const runs = await deps.store.runs()
   if (s.done) {
     for (const r of runs.filter(x => x.task === id && x.state !== 'ended')) {
@@ -378,11 +342,7 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
 // The reviewer's turn: its file written, then the running reviewer told, or a
 // new one started in the worker's worktree (another model, pinned).
 // out: the review agent is known to be out of quota (it hit its limit during the review).
-async function reviewer(deps: PmLaunchDeps, c: Ctx, text: string, live: Run | undefined | false, out?: string) {
-  let placed: (() => void) | undefined
-  try { await review(deps, c, text, live, out, (machine) => { placed = startingOn({ task: c.task.id, machine, agent: 'reviewer' }) }) } finally { placed?.() }
-}
-async function review(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: string, live: Run | undefined | false, out: string | undefined, goesOn: (machine: string) => void) {
+async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: string, live: Run | undefined | false, out?: string) {
   const { store } = deps
   const worker = taskWorker(await store.runs(), task)
   const named = await namedAgents()
@@ -398,13 +358,10 @@ async function review(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: string,
   const replaceMain = live && out && isMain(live)
   const replaceFallback = live && worker && 'program' in main && !isMain(live) && fallback && !busy()
   if (worker && (!live || replaceMain || replaceFallback)) {
-    goesOn(worker.machine)
-    // A new one waits beside an attempt that leaves it no room, as any start (pmLaunch.ts); a live one's place is its own.
-    const hold = (await throttleFor(deps, p, { ...task, machine: worker.machine }))?.hold
-      ?? (!live && await besideAttempt(deps, p, task, worker.machine) ? ATTEMPT_THERE : undefined)
-    if (hold) {
+    const throttle = await throttleFor(deps, p, { ...task, machine: worker.machine })
+    if (throttle) {
       // Only a hand-over's `out` is kept: a new review's account reading is taken again at its start, in its account's queue.
-      await holdStart(store, task, 'engine', hold, { fromWorking: true, startWait: { kind: 'reviewer', ...(handover && out ? { out } : {}) } })
+      await holdStart(store, task, 'engine', throttle.hold, { fromWorking: true, startWait: { kind: 'reviewer', ...(handover && out ? { out } : {}) } })
       return
     }
   }

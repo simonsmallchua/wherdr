@@ -468,6 +468,10 @@ describe('startTask', () => {
     await store.saveRun({ ...worker, state: 'ended', endedBy: 'lost' })
     await interruptTask(deps, (await store.task('WEB-1'))!, i!)
     const kept = { address: worker.terminal, labels: { 'wherdr.install': await store.install(), 'wherdr.run': worker.id } }
+    // A conflicting task label is not permission to kill a shell or adopt another task's agent.
+    list = [{ ...kept, labels: { ...kept.labels, 'wherdr.task': 'WEB-2' }, state: 'live', reason: null, foreground: { argv: ['bash'] } }]
+    expect((await resumeInterrupted(deps)).resumed).toEqual([])
+    expect(killed).toEqual([])
     // Still lost to the restart: herdr-core respawns it shortly; nothing starts meanwhile.
     list = [{ ...kept, state: 'live', reason: 'server_stop' }]
     expect((await resumeInterrupted(deps)).resumed).toEqual([])

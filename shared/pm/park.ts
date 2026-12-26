@@ -8,7 +8,6 @@
 // coordinator as a decision. Pure: server/utils/pmAdvance.ts carries it out.
 import { LABEL, prLink, type Task } from './run'
 import { afterIds } from './advance'
-import { racingRefusal } from './attempts'
 import { afterRefusal } from './feature'
 import { shownTaskId, storedTaskId } from './projectKey'
 import type { Project } from './project'
@@ -94,8 +93,6 @@ export const canTakeUp = (r: { program?: string, session?: string }) => (r.progr
 // running: any agent of it runs; worker: its worker, when that one does.
 export function roomPauseRefusal(task: Task, holder: string | undefined, running: boolean, worker: { program?: string, session?: string } | undefined): string | undefined {
   if (task.step?.done) return `${task.id} is done`
-  const race = racingRefusal(task)
-  if (race) return race
   if (task.stopped) return `${task.id} is stopped: it holds no room`
   if (task.parked) return task.parked.room ? `${task.id} is already paused for room` : `${task.id} is parked: it holds no room`
   if (task.state === 'todo' || !task.step?.started) return `${task.id} has not started`
@@ -111,8 +108,6 @@ export function roomPauseRefusal(task: Task, holder: string | undefined, running
 // permission stays the user's, and in a wake a stop by the user is theirs to undo.
 export function deferRefusal(task: Task, holder: string | undefined, wake: boolean): string | undefined {
   if (task.step?.done) return `${task.id} is done`
-  const race = racingRefusal(task)
-  if (race) return race
   if (!task.stopped) return `${task.id} has started: after orders only tasks not started yet, a parked one, or a stopped one`
   if (task.step?.yourTurn) return `${task.id} waits for the user: parking it would hide that from them`
   if (holder !== 'worker') return `${task.id} is stopped at a step its worker does not hold: only a worker's step is parked`

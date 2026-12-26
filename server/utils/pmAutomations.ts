@@ -11,7 +11,7 @@ import { MAIN } from '../../shared/pm/coordinator'
 import { paceWait } from '../../shared/pm/pace'
 import { forgetMemory } from './pmMemory'
 import { goesTo, holdStart, paceOf, placeFor } from './pmPlace'
-import { RoomTaken, startTask, type PmLaunchDeps } from './pmLaunch'
+import { startTask, type PmLaunchDeps } from './pmLaunch'
 
 // Adds the firing's task and starts it; a refusal stays on the firing.
 async function fire(deps: PmLaunchDeps, p: Project, a: Automation, f: Omit<Firing, 'task' | 'error' | 'held'>): Promise<Firing> {
@@ -31,17 +31,15 @@ async function fire(deps: PmLaunchDeps, p: Project, a: Automation, f: Omit<Firin
     if (pace?.verdict && !pace.verdict.go) return { ...f, error: `paced: ${paceWait(pace.verdict)}` }
     try {
       const task = await store.addTask(firingTask(a, p.key, Object.keys(t.taskTypes)[0]!, f.at, f.cause))
-      const wait = async (hold: string, retry?: string): Promise<Firing> => {
-        const held = await holdStart(store, task, f.by === 'user' ? 'user' : 'engine', hold, { retry })
-        return { ...f, task: held.id, error: hold, held: true }
-      }
       const placed = await placeFor(deps, task, { waits: pace?.waits })
       // "Run now" can force ordinary room, not an offline or throttle hold.
-      if ('hold' in placed && (placed.waitFor !== undefined || f.by !== 'user')) return await wait(placed.hold, f.by === 'user' ? placed.waitFor : undefined)
+      if ('hold' in placed && (placed.waitFor !== undefined || f.by !== 'user')) {
+        const held = await holdStart(store, task, f.by === 'user' ? 'user' : 'engine', placed.hold, { retry: f.by === 'user' ? placed.waitFor : undefined })
+        return { ...f, task: held.id, error: placed.hold, held: true }
+      }
       const { on } = goesTo(placed)
       if (on !== undefined) forgetMemory(on)
-      const started = await startTask(deps, task.id, { force: f.by === 'user', ...(on !== undefined ? { on } : {}) }).catch((e: Error) => (e instanceof RoomTaken ? e : { ...task, state: 'waiting' as const, waiting: e.message }))
-      if (started instanceof RoomTaken) return await wait(started.message)
+      const started = await startTask(deps, task.id, on !== undefined ? { on } : {}).catch((e: Error) => ({ ...task, state: 'waiting' as const, waiting: e.message }))
       return { ...f, task: task.id, ...(started.state === 'waiting' ? { error: started.waiting ?? 'Not started' } : {}) }
     } catch (e) { return { ...f, error: (e as Error).message } }
   })

@@ -117,21 +117,6 @@ it('the Merged button runs the step\'s check, and a failed check stays in Your t
   expect((await board(store, known)).cards[0]!.machine).toBe('machine-b')
 })
 
-it('links only to the asking attempt, even when a sibling started later or the asker ended', () => {
-  const task = {
-    id: 'CO-1', project: 'CO', title: 'T', description: '', type: 'feature', state: 'waiting' as const, createdAt: 1,
-    waitKind: 'question' as const, waiting: 'Attempt A asks', attempts: { from: 'abc', at: 1, by: 'user', list: [
-      { key: 'a' as const, state: 'asks' as const, run: 'first', asks: { kind: 'question' as const, at: 3, text: 'Which port?' } },
-      { key: 'b' as const, state: 'working' as const, run: 'second' },
-    ] },
-  }
-  const first = { id: 'first', task: task.id, role: 'worker', program: 'claude', model: 'm', machine: '', worktree: '/w', branch: 'b', instructions: '/i', terminal: 'host-a/t1', attempt: 1, variant: 'a', state: 'running', startedAt: 1 } as const
-  const second = { ...first, id: 'second', variant: 'b', terminal: 'host-a/t2', startedAt: 2 } as const
-  expect(cardOf(task, [], [first, second])).toMatchObject({ terminal: first.terminal, agents: { worker: first.terminal } })
-  const ended = cardOf(task, [], [{ ...first, state: 'ended' }, second])
-  expect([ended.terminal, ended.agents]).toEqual([undefined, undefined])
-})
-
 it('a working task with no recorded step shows in its worker\'s step with its agent, and a proof link is the card\'s link', () => {
   const plan = planSteps(company, { type: 'feature' })
   const run = { id: 'r', task: 'CO-1', role: 'worker', program: 'claude', model: 'm', machine: '', worktree: '/w', branch: 'b', instructions: '/i', terminal: 'host-a/t1', attempt: 1, state: 'running', startedAt: 1 } as const

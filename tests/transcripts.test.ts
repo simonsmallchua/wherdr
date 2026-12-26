@@ -783,12 +783,6 @@ describe('Codex with a shared daemon (session hook reported to the wrong pane)',
     expect((await t.locate(c))?.session).toBe('rc')
   })
 
-  it('reads the session noted when it was put to sleep, whichever other pane has it, or none', async () => {
-    expect((await t.locate({ ...a, asleep: 'asleep' }))?.session).toBe('rc')
-    expect(await t.locate({ ...a, agentSession: 'nowhere', asleep: 'failed' })).toBeNull()
-    expect((await t.locate(a))?.session).toBe('ra')
-  })
-
   it('follows a reported session that belongs to no other pane (/new, resume)', async () => {
     roll('rnew', born.c + 600000)
     t.forget(a.id)

@@ -90,6 +90,67 @@ const hot = meminfo.replace('25165824', '2097152')
 const throttleHold = 'Waits for room (throttle): host: memory 93 % used (30.0 of 32.0 GB), cap 90 %'
 const throttle = async (t: Task) => { await store().updateProject(t.project, { throttlePercent: 90 }); readCapacity(hot) }
 
+it('preserves unrecognised stored task and run data through a start and stop', async () => {
+  const task = await setup(), d = deps(), s = d.store
+  const saved = { ...task, extra: { reports: ['kept'] } }
+  await s.saveTask(saved)
+  const started = await startTask(d, task.id, { by: 'user' })
+  const run = (await s.runs()).find(r => r.id === started.run)!
+  const recorded = { ...run, extra: { branch: 'old' } }
+  await s.saveRun(recorded)
+  await stopTask(d, task.id, { who: 'user' }, 'enough', 'user')
+  expect(await s.task(task.id)).toMatchObject({ extra: saved.extra, stopped: { why: 'enough' } })
+  expect(await s.runs()).toContainEqual(expect.objectContaining({ id: run.id, state: 'ended', extra: recorded.extra }))
+})
+
+it('a template copied over the workflow keeps a started task on its step', async () => {
+  const { id } = await setup(), d = deps(), s = d.store
+  const started = await startTask(d, id, { by: 'user' })
+  const t = (await s.savedWorkflow('CO'))!, simple = t.taskTypes.simple!
+  await s.saveTemplate({ ...t, id: 'moved', version: undefined, taskTypes: { ...t.taskTypes, simple: { ...simple, steps: simple.steps.toSpliced(1, 0, { id: 'look', column: 'Working', ends: 'user', userLabel: 'Go' }) } } })
+  await s.setTemplate('CO', 'moved')
+  expect((await s.task(id))!.step!.at).toBe(started.step!.at + 1)
+})
+
+it('a workflow saved while a start reads the tasks: the files of one at work still hold it', async () => {
+  const task = await setup(), d = deps(), s = d.store
+  const t = (await s.savedWorkflow('CO'))!, simple = t.taskTypes.simple!
+  simple.steps = simple.steps.filter((step, i) => i < 2 || (typeof step === 'string' ? step : step.id) === 'done')
+  await s.saveWorkflow('CO', t)
+  await s.saveTask({ ...task, files: ['a.ts'] })
+  const other = await s.addTask({ project: 'CO', type: 'simple', title: 'Other', files: ['a.ts'] })
+  await startTask(d, task.id, { by: 'user' })
+  let edit: Promise<unknown> | undefined
+  const save = () => edit ??= s.saveWorkflow('CO', { ...t, taskTypes: { ...t.taskTypes, simple: { ...simple, steps: simple.steps.slice(1) } } })
+  const concurrent: typeof s = {
+    ...s,
+    settled: fn => s.settled(async read => { void save(); return fn(read) }),
+    readWorkflowSnapshot: async fn => { await save(); return s.readWorkflowSnapshot(fn) },
+  }
+  expect((await startTask({ ...d, store: concurrent }, other.id, { by: 'user' })).sameFiles).toBe(task.id)
+  await edit
+  expect((await s.task(task.id))!.step!.at).toBe(0)
+})
+
+it('refuses stale start and answer targets instead of acting on the current worker', async () => {
+  const { id } = await setup()
+  vi.stubGlobal('defineApi', (handler: unknown) => handler)
+  vi.stubGlobal('getRequestURL', () => new URL('http://localhost'))
+  try {
+    // Nitro's defineApi must be installed before evaluating the route modules.
+    type Post = (event: object, body: object) => Promise<unknown>
+    const start = (await import('../server/api/pm/task-start.post')).default as unknown as Post
+    const answer = (await import('../server/api/pm/answer.post')).default as unknown as Post
+    const permission = (await import('../server/api/pm/permission.post')).default as unknown as Post
+    await expect(start({}, { id, attempts: 2 })).rejects.toMatchObject({ code: 'bad_input' })
+    await expect(start({}, { id, attempt: 'b' })).rejects.toMatchObject({ code: 'bad_input' })
+    await expect(answer({}, { id, attempt: 'b', text: 'Yes' })).rejects.toMatchObject({ code: 'bad_input' })
+    await expect(permission({}, { id, attempt: 'b', allow: true })).rejects.toMatchObject({ code: 'bad_input' })
+    expect((await store().task(id))?.state).toBe('todo')
+    expect(launches()).toHaveLength(0)
+  } finally { vi.unstubAllGlobals() }
+})
+
 it('queues the user API even with Start anyway, then starts without a second request', async () => {
   const t = await setup()
   await store().saveTask({ ...t, files: ['src'] })

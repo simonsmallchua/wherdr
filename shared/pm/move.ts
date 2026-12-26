@@ -10,7 +10,6 @@ import type { PlannedStep } from './steps'
 import type { Stopped } from './stop'
 import { canTakeUp } from './park'
 import { recovering } from './incident'
-import { racingRefusal } from './attempts'
 
 // A move under way, or (failed) the last one that did not go through.
 export interface Move {
@@ -54,7 +53,7 @@ export function moveRefusal(task: Task, step: PlannedStep | undefined, worker: W
   if (task.kind === 'feature') return `${task.id} is a feature: it runs no agent`
   if (task.step?.done) return `${task.id} is done`
   if (!task.step?.started || !worker) return `${task.id} has not started: use Start on…`
-  const moving = racingRefusal(task) ?? movingRefusal(task)
+  const moving = movingRefusal(task)
   if (moving) return moving
   if (step?.holder !== 'worker') return `${task.id} is at the step ${step?.id ?? '?'}, which its worker does not hold: a task moves only at its worker's step`
   if (task.parked) return task.parked.room ? `${task.id} is paused for room: resume it first` : `${task.id} waits for ${task.parked.on}: it moves once that is over`

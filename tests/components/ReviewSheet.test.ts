@@ -164,53 +164,6 @@ it('shows what to review on an agent\'s question too: its report\'s address and 
   w.unmount()
 })
 
-const question = (attempt: 'a' | 'b', at: number) => card('HO-1', 'home', {
-  yourTurn: 'Which port?', asks: { kind: 'question', text: `Port for ${attempt} at ${at}?`, attempt, at },
-})
-const draft = () => q('review-other')!.querySelector('textarea')!
-function typeReply(text: string) {
-  draft().value = text
-  draft().dispatchEvent(new Event('input', { bubbles: true }))
-}
-
-it('resets the draft when the asking attempt or its question changes on refresh', async () => {
-  cards = [question('a', 1)]
-  const w = await mountSuspended(ReviewSheet)
-  try {
-    await expect.poll(shown).toBe('HO-1')
-    for (const next of [question('b', 1), question('b', 2)]) {
-      typeReply('8080')
-      await nextTick()
-      cards = [next]
-      taskSheetTick.value++
-      await expect.poll(() => q('review-question-full')?.textContent).toContain(next.asks!.text)
-      expect(draft().value).toBe('')
-    }
-  }
-  finally { w.unmount() }
-})
-
-it('offers the next question on the same task after sending an attempt answer', async () => {
-  cards = [question('a', 1)]
-  const answers: unknown[] = []
-  registerEndpoint('/api/pm/answer', { method: 'POST', handler: async (e) => {
-    answers.push(await readBody(e))
-    cards = [question('b', 2)]
-    return { ok: true }
-  } })
-  const w = await mountSuspended(ReviewSheet)
-  try {
-    await expect.poll(shown).toBe('HO-1')
-    typeReply('8080')
-    await nextTick()
-    q('review-other-send')!.click()
-    await expect.poll(() => answers).toEqual([{ id: 'HO-1', attempt: 'a', at: 1, text: '8080' }])
-    await expect.poll(() => q('review-question-full')?.textContent).toContain('Port for b at 2?')
-    expect(draft().value).toBe('')
-  }
-  finally { w.unmount() }
-})
-
 const chips = () => [...document.querySelectorAll('[data-testid="review-chip"]')].map(c => [c.querySelector('[data-testid="project-badge"]')?.textContent ?? '', c.querySelector('[data-testid="review-chip-n"]')?.textContent, c.getAttribute('aria-checked')])
 
 it('opens on All with a chip per project that has items, counts on each, and a tap filters', async () => {

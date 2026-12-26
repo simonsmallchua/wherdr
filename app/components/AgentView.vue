@@ -413,15 +413,10 @@ async function toggleKeep(p: Pane) {
   const keep = !kept.value
   try { kept.value = (await api<{ keep: boolean }>('/api/keep', { pane_id: p.id, keep })).keep } catch (err) { toast((err as Error).message, true) }
 }
-async function putToSleep(p: Pane) {
-  try { await api('/api/sleep', { pane_id: p.id }) } catch (err) { toast((err as Error).message, true) }
-}
 function coreMenuItems(p: Pane | undefined): MenuItem[] {
   return coreAgentMenu({
     pane: p,
     keep: p && kept.value !== null ? { on: kept.value, toggle: () => toggleKeep(p) } : undefined,
-    sleep: p && (() => { void putToSleep(p) }),
-    wake: p && canWake(p) ? () => { void wakePane(p) } : undefined,
     takeControl: () => { banner.value = null; viewMode.value = 'term'; nextTick(() => ctl.connect(true)) },
     rename: (id) => { renameTarget.value = id },
     reconnect: () => { banner.value = null; viewMode.value = 'term'; nextTick(() => { ctl.reset(); ctl.connect(false) }) },

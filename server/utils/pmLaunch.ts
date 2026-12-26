@@ -24,20 +24,14 @@ import { ensureVisibility, readLeakCheck } from './pmVisibility'
 import { prepareWorktree } from './pmDeps'
 import { storeDir } from './pmInstalls'
 import { ensureReady } from './pmReady'
-import { startingOn } from './pmMemory'
-import { besideAttempt } from './pmPlace'
-import { ATTEMPT_THERE } from '../../shared/pm/placement'
-import type { Weight } from '../../shared/pm/weight'
 import { refreshGit } from './pmFolder'
 import { fileConflict, filesSection, pastAgents } from '../../shared/pm/files'
 import { branchFor } from '../../shared/pm/branchName'
 import { showIds, shownKey, shownTaskId } from '../../shared/pm/projectKey'
 import { namedAgents } from './settings'
 import { agentsMissing } from '../../shared/pm/namedAgents'
-import { LABEL, TMP_DIR, WS_FILES_SCRIPT, parseWsFiles, wsFilesSection, agentEnv, agentLine, isAuthFailure, instructionsText, shotStep, startBase, taskPlan, workflowBaseNote, missingBaseNote, startMissing, reconcile, runLabels, sameAgent, taskPaths, tmpDirs, tmpRefusal, taskAgents, workerPlan, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
-import { attemptOfRun, ownLast, racingRefusal, taskWorker, withAttempt, type AttemptKey } from '../../shared/pm/attempts'
-import { checkAttemptBranch, inAttemptWorktree } from './pmAttempts'
-import { attemptTerminal, ignoreAttemptEvent } from './pmAttemptWaits'
+import { LABEL, TMP_DIR, WS_FILES_SCRIPT, parseWsFiles, wsFilesSection, agentEnv, agentLine, isAuthFailure, instructionsText, shotStep, startBase, taskPlan, workflowBaseNote, missingBaseNote, startMissing, reconcile, runLabels, sameAgent, taskPaths, tmpDirs, tmpRefusal, taskAgents, workerPlan, type Run, type Task } from '../../shared/pm/run'
+import { ownLast, taskWorker } from '../../shared/pm/attempts'
 import { isOpen, type Incident, type Recovery } from '../../shared/pm/incident'
 import { recordGone, type CoreList } from './pmIncidents'
 import { interruptTask } from './pmRecovery'
@@ -268,12 +262,6 @@ export async function exec(deps: Pick<CoreAdminDeps, 'call'>, on: string | undef
   return { code: r.timed_out ? null : r.code, out: text(r.stdout), err: text(r.stderr), ...(r.timed_out ? { timedOut: true } : {}) }
 }
 
-// The same, each command run there with this env too.
-export const withEnv = <D extends Pick<CoreAdminDeps, 'call'>>(deps: D, env: Record<string, string>): D => ({
-  ...deps,
-  call: (method: string, params: Record<string, unknown>, timeout: number) => deps.call(method, method === 'machine.exec' ? { ...params, argv: ['env', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...params.argv as string[]] } : params, timeout),
-})
-
 // A member task's workspace instructions files, read again at each use (a
 // worker's start or step, each review round), so an edit reaches the next one.
 // What they gave is kept on the task (Task.wsFiles), a change logged once with
@@ -363,8 +351,8 @@ export async function oneStart<T>(task: string, role: Run['role'], fn: () => Pro
 }
 
 // A worker run of the task whose terminal still runs: a new one would share its worktree.
-async function liveWorker(deps: PmLaunchDeps, id: string, variant?: AttemptKey) {
-  for (const r of (await deps.store.runs()).filter(x => x.task === id && x.role === 'worker' && x.variant === variant && x.state !== 'ended' && x.terminal)) {
+async function liveWorker(deps: PmLaunchDeps, id: string) {
+  for (const r of (await deps.store.runs()).filter(x => x.task === id && x.role === 'worker' && x.state !== 'ended' && x.terminal)) {
     const st = await deps.call<{ state?: string }>('terminal.get', { terminal: r.terminal }, 3000).catch(() => null)
     if (st && st.state !== 'finished') return r
   }
@@ -437,15 +425,8 @@ async function machineHold(deps: PmLaunchDeps, task: Task, machine: string, now 
 // another of those either); failing at once, a new conversation reads the instructions.
 // only: that conversation or nothing: when it cannot be taken up, the task waits, no new one starts.
 // moving: the move's own start (pmMove.ts); any other is refused while a task moves.
-// force: the user's own start, past ordinary room; any other is refused beside an attempt that leaves it no room
-// (RoomTaken, nothing changed): its caller keeps it waiting. weight: its work when not the task's usual weight.
-// attempt: one of the task's attempts (pmAttemptStart.ts), whose `deps` show it as the task's only
-// worker: its letter, whether it still has to work, what makes its worktree and gives its env, and its part of the instructions.
-export type StartOpts = { attempt?: { key: AttemptKey, tried?: true, atWork: (run: Run) => Promise<boolean>, offline: (run: Run, predecessor?: string) => Promise<void>, place: (on: string | undefined, repo: string, paths: Pick<Run, 'worktree' | 'branch' | 'instructions'>) => Promise<{ env: Record<string, string> } | { why: string }>, text: (instructions: string) => string[] }, handover?: string, revive?: true, moving?: true, on?: string, startOn?: string, force?: boolean, weight?: Weight, by?: string, anyway?: true, resume?: { session: string, text?: string, program?: string, agent?: string, model?: string, only?: true } }
+type StartOpts = { handover?: string, revive?: true, moving?: true, on?: string, startOn?: string, by?: string, anyway?: true, resume?: { session: string, text?: string, program?: string, agent?: string, model?: string, only?: true } }
 export const AGENT_CHANGED = 'the task\'s agent or model was changed'
-export class RoomTaken extends HerdrError {
-  constructor() { super('busy', ATTEMPT_THERE) }
-}
 export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts = {}): Promise<Task> {
   return oneStart(String(id), 'worker', async () => {
     const { store } = deps
@@ -454,24 +435,21 @@ export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts
     return store.withWorkflowPlan(task.project, async () => {
       const before = await store.task(task.id)
       if (!before) throw new HerdrError('not_found', 'Unknown task')
-      let started: (() => void) | undefined
-      try { return await startOnce(deps, before, opts, (machine) => { started = startingOn({ task: before.id, machine, agent: before.prefs?.agent ?? 'worker' }) }) } catch (e) {
+      try { return await startOnce(deps, before, opts) } catch (e) {
         // The engine's first start, its machine out of reach: the task as it was before, held for it.
-        if (!outOfReach(e) || opts.attempt || (opts.by ?? 'engine') !== 'engine' || opts.revive || before.step?.started || before.state === 'working') throw e
+        if (!outOfReach(e) || (opts.by ?? 'engine') !== 'engine' || opts.revive || before.step?.started || before.state === 'working') throw e
         const p = (await store.projects()).find(x => x.key === before.project)
         const placed = p ? taskMachine(before, p, opts.on) : undefined
         if (!placed || 'refused' in placed) throw e
         const now = (await store.task(before.id)) ?? before
         return machineHold(deps, { ...now, step: before.step, run: before.run, state: before.state, startOn: now.machine === undefined ? opts.startOn ?? now.startOn : undefined }, placed.machine)
-      } finally { started?.() }
+      }
     })
   })
 }
 
-async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, moving, on: asked, startOn, force, weight, by = 'engine', anyway, resume, attempt }: StartOpts, goesOn: (machine: string) => void): Promise<Task> {
+async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, moving, on: asked, startOn, by = 'engine', anyway, resume }: StartOpts): Promise<Task> {
   const { store } = deps
-  const race = racingRefusal(asRead)
-  if (race) throw new HerdrError('refused', race)
   const busy = moving ? undefined : movingRefusal(asRead)
   if (busy) throw new HerdrError('busy', busy)
   if (asRead.kind === 'feature') throw new HerdrError('refused', `${asRead.id} is a feature: it runs no agent, start its sub-tasks`)
@@ -481,8 +459,6 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   if (!found) throw new HerdrError('not_found', 'Unknown project')
   const placed = taskMachine(task, found, asked)
   if ('refused' in placed) throw new HerdrError('refused', placed.refused)
-  // Its place and its files are taken here, before anything is made for it; an attempt's place was, where it was placed.
-  if (!attempt) goesOn(placed.machine)
   const now = task.step?.started || revive || anyway ? undefined : await filesNow(store)
   const same = now && fileConflict(task, now.tasks, now.merging)
   if (same) {
@@ -517,7 +493,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
     return noteBack(store, saved, taskPlan(t, saved, p), by, `started again by the ${by}`)
   }
   // Only where a worker is launched: a running one would share its worktree.
-  const live = await liveWorker(deps, task.id, attempt?.key)
+  const live = await liveWorker(deps, task.id)
   if (live) throw new HerdrError('busy', `This task's worker is still running (${live.program} ${live.model}): stop the task first`)
   const { machine } = placed
   let on: string | undefined, label = ''
@@ -528,8 +504,6 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   if (!(await kindsOf(deps, on)).includes(plan.program)) return wait(store, task, `${plan.program} is not installed on ${label}`)
   const lacking = agentsMissing(taskAgents(t, task, named), named, machine)
   if (lacking) return wait(store, task, `${label}: ${lacking}`)
-  // The one check every start passes, whoever placed it and when: its own place is taken above, so an attempt sees it or is seen here.
-  if (!attempt && !force && await besideAttempt(deps, p, task, machine, weight)) throw new RoomTaken()
   const home = await homeOf(deps, on)
   if (!home) return wait(store, task, `${label}: home folder not found`)
   const repo = cloneOn(p, machine, home)
@@ -545,22 +519,18 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   if (contLine) task = await store.logTask(task, 'engine', contLine)
   // A promotion's type starts from its own branch, pinned at the first start (the task's branch keeps that commit); never the working branch instead.
   const start = cont ? undefined : t.taskTypes[task.type]?.start
-  const at = start && !attempt && !task.branch && !task.run ? await exec(deps, on, START_BRANCH_SCRIPT, [repo, start]) : undefined
+  const at = start && !task.branch && !task.run ? await exec(deps, on, START_BRANCH_SCRIPT, [repo, start]) : undefined
   if (at && at.code !== 0) return wait(store, task, startMissing(start!, at.code === 2 ? '' : at.out.split('\n').slice(-2).join(' ') || 'timeout'))
   const startRef = at ? at.out.trim().split('\n').pop() || start : start
   // Named at the first start (a task started before has task/<id>): a later title, tag or template change leaves it alone.
-  // An attempt started again: its branch is recorded with its letter, which taskPaths adds.
-  const ownBranch = attempt && attempt.key !== 'a' && task.branch?.endsWith(`.${attempt.key}`) ? task.branch.slice(0, -2) : task.branch
-  const paths = taskPaths(home, task.id, ownBranch || (cont ? task.fromBranch : task.run ? undefined : branchFor(p.branchName, { ...task, id: shownTaskId([p], task.id) })), pmDir(), attempt?.key)
+  const paths = taskPaths(home, task.id, task.branch || (cont ? task.fromBranch : task.run ? undefined : branchFor(p.branchName, { ...task, id: shownTaskId([p], task.id) })), pmDir())
   // Recorded at the first start: changing the project's branch later leaves this task alone.
   const started = startBase(t, task, p)
   if (started.fromWorkflow) await noteWorkflowBase(store, p.key, started.base!)
   let base = started.base ?? ''
   // The workspace's working branch (not the member's own, nor the task's): a repository without it starts from its current branch.
   const shared = !start && !!base && !started.fromWorkflow && task.base === undefined && !!p.workspace && !(p.overrides ?? []).includes('base')
-  const own = await attempt?.place(on, repo, paths)
-  if (own && 'why' in own) return wait(store, task, own.why)
-  const wt = own ? { code: 0, out: '' } : await exec(deps, on, WORKTREE_SCRIPT, [repo, paths.worktree, paths.branch, startRef ?? base, cont ? `origin/${task.fromBranch}` : '', ...(shared ? ['1'] : [])])
+  const wt = await exec(deps, on, WORKTREE_SCRIPT, [repo, paths.worktree, paths.branch, startRef ?? base, cont ? `origin/${task.fromBranch}` : '', ...(shared ? ['1'] : [])])
   if (wt.code !== 0) return wait(store, task, `git worktree failed: ${wt.out.split('\n').slice(-3).join(' ') || 'timeout'}`)
   const missing = /^wherdr-base-missing ?(.*)$/m.exec(wt.out)
   if (missing) {
@@ -575,7 +545,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   const skills = await linkSkills(deps, store, on, p, machine, paths.worktree, home)
   if (skills) task = await store.logTask(task, 'engine', skills)
   // The project's worktree setup (files copied, folders shared, its command); a failed command: the user's turn.
-  const setup = await prepareWorktree(own ? withEnv(deps, own.env) : deps, on, repo, paths.worktree, t, {
+  const setup = await prepareWorktree(deps, on, repo, paths.worktree, t, {
     dir: storeDir(home, p), base: startBase(t, { type: task.type }, p).base ?? '', fresh: !task.run, projects: () => store.projects() })
   if (setup.log) task = await store.logTask(task, 'engine', setup.log)
   if (setup.failed) return wait(store, task, setup.failed)
@@ -591,7 +561,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   task = ctx.task
   const planned = taskPlan(t, task, p), noChange = !!planned[task.step?.started ? task.step.at : planned.findIndex(s => s.ends)]?.allowNoChange
   const text = showIds([p], instructionsText(p, t, task, paths, shotToken ? { base: wherdrBase(machine, deps.origin), token: shotToken } : undefined, leakCheck, [...ws.lines, ...ctx.lines], planFile)
-    + ['', ...filesSection(runFiles(paths.instructions).files, task.files), ...(depsLine ? [depsLine, ''] : []), ...(contLine ? [contLine, ''] : []), ...(handover ? [handover] : []), ...(attempt?.text(paths.instructions) ?? []), ...doneSection(runFiles(paths.instructions).note, noChange)].join('\n'))
+    + ['', ...filesSection(runFiles(paths.instructions).files, task.files), ...(depsLine ? [depsLine, ''] : []), ...(contLine ? [contLine, ''] : []), ...(handover ? [handover] : []), ...doneSection(runFiles(paths.instructions).note, noChange)].join('\n'))
   if ((await exec(deps, on, WRITE_SCRIPT, [paths.instructions], text)).code !== 0) return wait(store, task, 'Could not write the instructions file')
 
   // The engine's start: the task enters its first step (the worker's); the
@@ -608,7 +578,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   const taken = !changed && (resume?.program ?? 'claude') === plan.program && ['claude', 'codex', 'omp'].includes(plan.program) ? resume : undefined
   const session = () => (plan.program === 'claude' ? { session: randomUUID() } : {})
   const { command: _command, ...who } = plan
-  let run: Run = { id: randomUUID().replace(/-/g, '').slice(0, 12), task: task.id, role: 'worker', ...who, machine, ...paths, attempt: 1, state: 'starting', startedAt: Date.now(), ...(attempt ? { variant: attempt.key } : {}), ...(taken ? { session: taken.session } : session()), ...(ctx.folders.length ? { context: ctx.folders } : {}) }
+  let run: Run = { id: randomUUID().replace(/-/g, '').slice(0, 12), task: task.id, role: 'worker', ...who, machine, ...paths, attempt: 1, state: 'starting', startedAt: Date.now(), ...(taken ? { session: taken.session } : session()), ...(ctx.folders.length ? { context: ctx.folders } : {}) }
   // herdr-core resumes the worker's conversation itself after a reboot or a crash (OSC 7577, programResume.ts):
   // only a core that says so; older ones get the line as before, and the engine resumes the task.
   const program = plan.program
@@ -616,7 +586,6 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   const dirs = [...ctx.folders.map(f => f.dir), ...tmpDirs(program, shortTmp(paths.worktree))]
   // Claude's SessionStart hook writes down the conversation it is in (/clear, /resume): the reporter reports it.
   const extra = coreResumes && program === 'claude' ? ['--settings', CLAUDE_HOOK] : []
-  let predecessor: string | undefined
   for (;;) {
     await store.saveRun(run) // the receipt, before the terminal exists
     await store.saveTask({ ...task, state: 'working', waiting: undefined, waitKind: undefined, stopped: undefined, held: undefined, sameFiles: undefined, machineWait: undefined, startWait: undefined, run: run.id, step, base, branch: paths.branch, branchStart: task.branchStart ?? paths.branch, ...(shotToken ? { shotToken } : {}) })
@@ -630,37 +599,27 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
     try {
       address = (await deps.call<{ address: string }>('terminal.run', {
         cwd: paths.worktree, ...(on ? { on } : {}), no_parent: true, wait: false,
-        env: { ...agentEnv(paths.worktree, shortTmp(paths.worktree)), ...kept?.env, ...own?.env }, labels: runLabels(install, run),
+        env: { ...agentEnv(paths.worktree, shortTmp(paths.worktree)), ...kept?.env }, labels: runLabels(install, run),
         line: kept?.line ?? taskAgentLine(plan, start),
       }, 30000)).address
     } catch (e) {
       // Unconfirmed: it may run anyway. The watchdog finds it by its labels, or ends the run (staleStarts).
       if (unconfirmed(e)) return (await store.task(task.id))!
       await store.saveRun({ ...run, state: 'ended', endedBy: 'exit', gone: true })
-      if (attempt && outOfReach(e)) {
-        await attempt.offline(run, predecessor)
-        return (await store.task(task.id))!
-      }
       if (by === 'engine' && !revive && !asRead.step?.started && outOfReach(e)) throw e // startTask holds it
-      return wait(store, attempt ? { ...task, run: run.id, branch: run.branch } : task, `herdr-core refused to start ${plan.program}: ${(e as Error).message}`)
+      return wait(store, task, `herdr-core refused to start ${plan.program}: ${(e as Error).message}`)
     }
     run = { ...run, terminal: address, state: 'running', startedAt: Date.now() }
     await store.saveRun(run)
-    const failed = await launchFailure(deps, address, deps.launchWatchMs ?? 5000, run.program === 'agy', attempt ? async term => {
-      if (attemptTerminal(install, run, { ...term, address: term.address ?? address })) return attempt.atWork(run)
-      await ignoreAttemptEvent(store, task, run, 'a terminal exit')
-      return false
-    } : undefined)
+    const failed = await launchFailure(deps, address, deps.launchWatchMs ?? 5000, run.program === 'agy')
     if (!failed) {
       const now = (await store.task(task.id))!
       return task.step?.started ? noteBack(store, now, taskPlan(t, now, p), by, `started again by the ${by}`) : now
     }
-    // It reported, or its task was stopped, while it was watched: ended on purpose.
-    if (attempt && !await attempt.atWork(run)) return (await store.task(task.id))!
     await store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
     // An agent that exits at once gets one more attempt, never a loop.
-    if (attempt?.tried || run.attempt > 1 || failed.code === NOT_FOUND || (resume?.only && !(plan.program === 'omp' && failed.killed)))
-      return wait(store, attempt ? { ...task, run: run.id, branch: run.branch } : task, `${plan.program} stopped right after starting (exit code ${failed.code}). Last output:\n${failed.lines || '(none)'}`, isAuthFailure(failed.lines) ? 'auth' : undefined)
+    if (run.attempt > 1 || failed.code === NOT_FOUND || (resume?.only && !(plan.program === 'omp' && failed.killed)))
+      return wait(store, task, `${plan.program} stopped right after starting (exit code ${failed.code}). Last output:\n${failed.lines || '(none)'}`, isAuthFailure(failed.lines) ? 'auth' : undefined)
     // Killed (a signal), it refused nothing: the one more attempt takes the same conversation up again.
     const again = taken && plan.program === 'omp' && failed.killed ? { session: taken.session } : undefined
     if (taken && plan.program === 'omp') {
@@ -669,20 +628,8 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
         : `omp could not take its conversation up again (exit code ${failed.code}): a new agent reads a handover note`)
       task = { ...task, log: said.log }
     }
-    predecessor = run.id
     run = { ...run, id: randomUUID().replace(/-/g, '').slice(0, 12), terminal: undefined, attempt: 2, state: 'starting', startedAt: Date.now(), session: undefined, ...(again ?? session()) }
   }
-}
-
-// A known address can prove that an outage ended, never move because a label changed.
-export async function adoptAttemptStart(deps: PmLaunchDeps, install: string, run: Run, term: LabelledTerminal | undefined) {
-  if (!term || !attemptTerminal(install, run, term) || !inAttemptWorktree(run, term)) return
-  const { store } = deps, task = await store.task(run.task), a = attemptOfRun(task, run)
-  if (!task || !a || (run.terminal && !a.away) || a.branch !== run.branch || await checkAttemptBranch(deps, runOn(deps, run), run, task)) return
-  const incident = a.away && (await store.incidents()).findLast(i => i.runs.includes(run.id))
-  await store.updateRun(run.id, x => x.state !== 'ended' && x.terminal === run.terminal
-    ? { ...x, terminal: term.address, state: 'running', ...(incident?.cause === 'offline' ? { recoveredIncident: incident.id } : {}) } : null)
-  if (a.away) await store.updateTask(run.task, t => attemptOfRun(t, run)?.away ? withAttempt(t, a.key, { away: undefined, why: undefined }) : null)
 }
 
 // After a restart: unfinished runs find their terminal by wherdr.run. Found =
@@ -700,16 +647,11 @@ export async function reconcileRuns(deps: PmLaunchDeps) {
   for (const f of found) {
     const task = await store.task(f.run.task)
     if (f.state === 'running') {
-      if (f.run.variant) {
-        await adoptAttemptStart(deps, install, f.run, list.terminals.find(t => t.address === f.terminal))
-        continue
-      }
       await store.saveRun({ ...f.run, terminal: f.terminal, state: 'running' })
       if (task && task.run === f.run.id && task.state !== 'working' && !(task.state === 'todo' && task.held))
         await store.saveTask({ ...task, state: 'working', waiting: undefined })
       continue
     }
-    if (f.run.variant && task?.attempts) continue // its machine may only be late: the attempts' own pass tells (pmAttemptStart.ts)
     await store.saveRun({ ...f.run, state: 'ended', endedBy: f.state })
     if (task?.run !== f.run.id || task.state !== 'working') continue
     // An incident: the engine resumes it once its cause is gone (pmRecovery.ts).

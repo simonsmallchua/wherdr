@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { HerdrError } from './herdr'
 import { TEMPORARY } from './coreCreate'
 import { PAUSED, allowedMachines, isPaused, preferredMachineOf, taskMachine, type Project } from '../../shared/pm/project'
-import { machineLine, machineNow, placeTask, waitsForRoom, type Candidate, type Estimate, type MachineView, type Placement } from '../../shared/pm/placement'
+import { machineLine, machineNow, placeTask, type Candidate, type Estimate, type MachineView, type Placement } from '../../shared/pm/placement'
 import { isThrottleHold, throttleHit, throttleHold, throttleOf } from '../../shared/pm/throttle'
 import { DEFAULT_MEMORY } from '../../shared/pm/memory'
 import { weightOf, type Weight } from '../../shared/pm/weight'
@@ -16,12 +16,11 @@ import { agentsMissing } from '../../shared/pm/namedAgents'
 import { namedAgents } from './settings'
 import { busyNext, busyQueue, coordinatorStartRefusal, holdsSlot, type SlotOf } from '../../shared/pm/autopilot'
 import { byBoardOrder } from '../../shared/pm/boardOrder'
-import { racingRefusal } from '../../shared/pm/attempts'
 import { sameFilesText } from '../../shared/pm/files'
 import { showIds, shownTaskId } from '../../shared/pm/projectKey'
 import type { PmStore } from './pmStore'
 import { coordinatorKey, handledBy, isWorkspace } from '../../shared/pm/workspace'
-import { atWork, attemptsOn, machineCapacity, readMemorySettings } from './pmMemory'
+import { atWork, machineCapacity, readMemorySettings } from './pmMemory'
 import { cachedReadiness, lastReadiness, readiness } from './pmReady'
 import { projectPace } from './pmPace'
 import { projectEstimates } from './pmPeaks'
@@ -46,8 +45,7 @@ const anywayLogged = new Set<string>()
 // Machines where a task paused for room waits to go on (pmPark.ts resumeParked): a new task starts elsewhere or waits.
 export interface RoomWait { task: string, text: string }
 export const roomWaits = new Map<string, RoomWait[]>()
-// starting: tasks' workers being started count as at work (an attempt's placement).
-type PlaceOptions = { asked?: string, waits?: Record<string, string>, weight?: Weight, starting?: boolean }
+type PlaceOptions = { asked?: string, waits?: Record<string, string>, weight?: Weight }
 
 // The live inventory can be newer than the UI's (e.g. a machine just disconnected).
 async function inventory(deps: PmLaunchDeps): Promise<Inventory> {
@@ -64,7 +62,7 @@ function machineState({ known, listed }: Inventory, key: string) {
 
 // The same selection policy for a launch and Next; the read-only preview
 // won't promise offline fallback to a clone without an exact, fresh check.
-async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, waits = {}, weight, starting }: PlaceOptions,
+async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, waits = {}, weight }: PlaceOptions,
   read?: { machines: Inventory, template: Template | null, estimates: Record<Weight, Estimate>, now: Date }): Promise<Placement> {
   const fresh = task.machine === undefined && !task.run
   const prefer = fresh ? asked ?? task.startOn : undefined
@@ -95,7 +93,7 @@ async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, 
         notReady = await readiness(deps, p, t, task, key).catch(e => e instanceof Error && e.message ? e.message : 'the check could not run')
       }
     }
-    const [capacity, running] = online ? await Promise.all([machineCapacity(deps, key), atWork(deps.store, key, starting).catch(() => null)]) : [null, undefined] as const
+    const [capacity, running] = online ? await Promise.all([machineCapacity(deps, key), atWork(deps.store, key).catch(() => null)]) : [null, undefined] as const
     return {
       key, label, online, wait: wait ?? (notReady ? `not ready (${notReady})` : running === null ? 'could not read agents at work' : undefined),
       settings: settings[key] ?? DEFAULT_MEMORY, capacity, running: running ?? [], unchecked,
@@ -123,8 +121,6 @@ async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, 
 // machines that take nothing now (paceOf). weight: work this start does when
 // not the task's usual weight (reviveWeight).
 export async function placeFor(deps: PmLaunchDeps, task: Task, opts: PlaceOptions = {}): Promise<Placement> {
-  const race = racingRefusal(task)
-  if (race) throw new HerdrError('refused', race)
   const p = (await deps.store.projects()).find(x => x.key === task.project)
   if (!p) throw new HerdrError('not_found', 'Unknown project')
   const placed = await placementOf(deps, p, task, opts)
@@ -133,14 +129,6 @@ export async function placeFor(deps: PmLaunchDeps, task: Task, opts: PlaceOption
     await deps.store.logTask((await deps.store.task(task.id)) ?? task, 'engine', placed.anyway)
   }
   return placed
-}
-
-// No room for this start on that machine because an attempt is there: asked at the launch itself, whatever
-// placed it (pmLaunch.ts for every worker, pmAdvance.ts for a reviewer). With no attempt there, never in the way.
-export async function besideAttempt(deps: PmLaunchDeps, p: Project, task: Task, machine: string, weight?: Weight): Promise<boolean> {
-  if (!await attemptsOn(deps.store, machine)) return false
-  const placed = await placementOf(deps, p, { ...task, machine }, { weight })
-  return 'hold' in placed ? waitsForRoom(placed.hold) : !!placed.anyway
 }
 
 // A path that could already force ordinary room (Continue, reviewer, login retry)

@@ -13,7 +13,6 @@
 //   stay, and no save of the record from an older copy drops one.
 // Nothing here moves a task's step, guards or state, or its agent's labels.
 import { randomUUID } from 'node:crypto'
-import { attemptOfRun, racing, withAttempt, type Attempt } from '../../shared/pm/attempts'
 import { MAIN } from '../../shared/pm/coordinator'
 import { noticeText, recordElsewhere, type Answered, type Elsewhere, type ElsewhereWhat } from '../../shared/pm/elsewhere'
 import { showIds } from '../../shared/pm/projectKey'
@@ -43,12 +42,7 @@ export async function sendThenLog<R>(send: (beforeSend: () => Promise<void>) => 
 
 // What the engine accepted last from a task's agent: a report, a verdict (its step) or a question.
 // A change while the user's message is being sent means the agent answered meanwhile.
-// Of one of its attempts: that one's own state.
-const responseOf = (t: Task, run: Run) => {
-  if (!racing(t)) return JSON.stringify([t.workReports?.length, t.workReports?.at(-1), t.work, t.step, t.question])
-  const a = attemptOfRun(t, run)
-  return JSON.stringify([a?.state, a?.asks?.at])
-}
+const responseOf = (t: Task) => JSON.stringify([t.workReports?.length, t.workReports?.at(-1), t.work, t.step, t.question])
 
 // The run the user's message to the agent in `terminal` answers: the newest run of a task there (worker or
 // reviewer, not ended) only; a slash command answers none. With its task's response state, noted before the send.
@@ -59,13 +53,13 @@ export async function replyTarget(store: PmStore, terminal: string | undefined, 
     .filter(r => r.terminal === terminal && r.state !== 'ended' && (r.role === 'worker' || r.role === 'reviewer'))
     .reduce<Run | undefined>((a, r) => (!a || r.startedAt > a.startedAt || (r.startedAt === a.startedAt && r.id > a.id) ? r : a), undefined)
   const task = run && await store.task(run.task)
-  return run && task ? { run, response: responseOf(task, run) } : undefined
+  return run && task ? { run, response: responseOf(task) } : undefined
 }
 
 // The entry on every coordinator that should learn of it: the task's own and Alfred. `woken`: the task's own
 // coordinator is woken by it (a reply), so its next ordinary wake need not say it again, only drop it.
 // A step or a done stays too in the record of each (when it has one), for its cards.
-async function tell(store: PmStore, task: Pick<Task, 'id' | 'project'>, e: Pick<Elsewhere, 'what' | 'at' | 'role' | 'said' | 'attempt'>, now: number, woken = false) {
+async function tell(store: PmStore, task: Pick<Task, 'id' | 'project'>, e: Pick<Elsewhere, 'what' | 'at' | 'role' | 'said'>, now: number, woken = false) {
   const projects = await store.projects(), own = coordinatorKey(task.project, projects)
   const entry: Elsewhere = { id: randomUUID(), task: task.id, shown: showIds(projects, task.id), ...e }
   for (const key of new Set([own, MAIN])) {
@@ -111,26 +105,16 @@ export async function answerWake(store: PmStore, t: Task, now: number) {
   if (saved && now - r.at <= ANSWER_MAX_AGE) await wakeReply(store, t, `${t.id}'s ${r.role} answered: ${answerOf(t, r.answered)}`, now)
 }
 
-// The same for one attempt (a: as it was before it asked or reported): its mark is its own, gone with what answers it.
-export async function attemptAnswered(store: PmStore, task: Task, a: Attempt, text: string, now: number) {
-  if (a.replied && now - a.replied.at <= ANSWER_MAX_AGE) await wakeReply(store, task, `${task.id}'s attempt ${a.key.toUpperCase()} answered: ${oneLine(text, ANSWER_CHARS)}`, now)
-}
-
 // Logs the user's message once sent (`target`: noted before the send, else now). Returns whether it was
 // logged. The sheet's mark is set only when the agent's response did not change during the send.
 export async function userRepliedTo(store: PmStore, terminal: string | undefined, text: string, now = Date.now(), target?: ReplyTarget | null): Promise<boolean> {
   const t = target === undefined ? await replyTarget(store, terminal, text) : target
   if (!t) return false
   const said = saidOf(text), role = t.run.role as 'worker' | 'reviewer'
-  const attempt = t.run.variant, who = attempt ? `attempt ${attempt.toUpperCase()}` : role
-  const task = await store.updateTask(t.run.task, (x) => {
-    if (responseOf(x, t.run) !== t.response) return x
-    if (racing(x)) return attemptOfRun(x, t.run) ? withAttempt(x, attempt!, { replied: { at: now } }) : x
-    return { ...x, replied: { at: now, role, said } }
-  }, { by: 'user', text: `you replied to ${attempt ? who : `the ${role}`}: ${said}` })
+  const task = await store.updateTask(t.run.task, x => ({ ...x, ...(responseOf(x) === t.response ? { replied: { at: now, role, said } } : {}) }), { by: 'user', text: `you replied to the ${role}: ${said}` })
   if (!task) return false
-  const woken = await wakeReply(store, task, `You replied to ${task.id}'s ${who} at ${hhmm(now)} UTC: ${oneLine(text, WAKE_CHARS)}`, now)
-  await tell(store, task, { at: now, what: 'reply', role, said, ...(attempt ? { attempt } : {}) }, now, woken)
+  const woken = await wakeReply(store, task, `You replied to ${task.id}'s ${role} at ${hhmm(now)} UTC: ${oneLine(text, WAKE_CHARS)}`, now)
+  await tell(store, task, { at: now, what: 'reply', role, said }, now, woken)
   return true
 }
 

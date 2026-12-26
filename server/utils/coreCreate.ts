@@ -17,7 +17,6 @@ import { cleanLabel } from '../../shared/spaceActions'
 import { fmt } from '../../shared/message'
 import { placementLabels, splitLabels } from '../../shared/coreLayout'
 import { codexInstalling, codexLine } from '../../shared/codexLaunch'
-import { KEEP, KEEPER_ID, KEEPER_LABEL, keeperSetup, kept } from '../../shared/sleepKeeper'
 import { coreCapabilities, hasPort, type CoreCapabilities } from '../../shared/coreCapabilities'
 import type { ChatItem, DirEntry, DirListing, MachineConfig, MachineInfo, Pane, QueuedMessage, Workspace } from '../../shared/types'
 
@@ -30,7 +29,7 @@ export interface CoreAdminDeps {
   recent: (m: MachineInfo) => Promise<string[]>
   remember: (dir: string, m: MachineInfo) => Promise<unknown>
   chat?: (pane: Pane, since?: number) => Promise<ChatItem[] | null> // the end of an agent's conversation, on any machine (pmRead.ts), read back to `since` when given; null: not known
-  openJobs?: (pane: Pane, since: number, scheduled?: boolean) => Promise<number | null> // its background jobs started since then and still open, with `scheduled` also the wake-ups it set itself; null: not known (pmCoordinatorRest.ts)
+  openJobs?: (pane: Pane, since: number) => Promise<number | null> // its background jobs started since then and still open; null: not known (pmCoordinatorRest.ts)
   ompSession?: (pane: Pane) => Promise<{ file: string | null } | null> // the session its omp is in now, on any machine (file null: not on disk); null: not known (pmSession.ts)
   launchWatchMs?: number // how long a new agent is watched for an immediate failure (default 2 s)
   queueWatchMs?: number // how long a first message waits for a dialog to be answered (default 10 min)
@@ -133,17 +132,17 @@ export async function coreMachineConfigs(deps: CoreAdminDeps): Promise<MachineCo
   }))
 }
 
-interface CoreFacts { address?: string, labels?: Record<string, string>, state?: string, exit_code?: number | null, signal?: string | null, reason?: string, title?: string }
+interface CoreFacts { state?: string, exit_code?: number | null, signal?: string | null, reason?: string, title?: string }
 
 // An agent that ends with a failure within a couple of seconds did not start: say so with
 // the exit code and the last lines it printed, rather than leaving a dead entry to find.
 // killed: a signal ended it (or its shell says so, 128 + the signal), it did not exit by itself.
-export async function launchFailure(deps: CoreAdminDeps, address: string, ms: number, agy = false, owns?: (term: CoreFacts) => Promise<boolean>): Promise<{ code: string, lines: string, killed: boolean } | null> {
+export async function launchFailure(deps: CoreAdminDeps, address: string, ms: number, agy = false): Promise<{ code: string, lines: string, killed: boolean } | null> {
   const end = Date.now() + ms
   do {
     const t = await deps.call<CoreFacts>('terminal.get', { terminal: address }, 3000).catch(() => null)
     if (t?.state === 'finished') {
-      if (t.exit_code === 0 || (owns && !await owns(t))) return null
+      if (t.exit_code === 0) return null
       // agy can put a long model list or usage text after its startup error.
       const out = await deps.call<{ text?: string }>('terminal.read', { terminal: address, lines: agy ? 200 : 20 }, 3000).catch(() => null)
       const rows = String(out?.text || '').split('\n').map(l => l.trimEnd()).filter(Boolean)
@@ -218,12 +217,8 @@ export async function sendAfterDialog(deps: CoreAdminDeps, address: string, text
   return 'skipped'
 }
 
-// Codex runs in a line that keeps its terminal when an update ends it (shared/codexLaunch.ts);
-// Claude and omp run through a keeper (shared/sleepKeeper.ts).
-function launchLine(kind: string, args: string[], keeper?: string) {
-  if (kind === 'codex') return codexLine(args)
-  return `${keeper ? `${keeperSetup(keeper)}; exec ${KEEP}` : 'exec'} ${[kind, ...args].join(' ')}`
-}
+// Codex runs in a line that keeps its terminal when an update ends it (shared/codexLaunch.ts).
+const launchLine = (kind: string, args: string[]) => (kind === 'codex' ? codexLine(args) : `exec ${[kind, ...args].join(' ')}`)
 
 export interface CreateBody { kind?: unknown, machine?: unknown, cwd?: unknown, name?: unknown, workspace?: unknown, prompt?: unknown, resume?: unknown, beside?: unknown, run?: unknown }
 
@@ -272,10 +267,9 @@ export async function coreCreate(deps: CoreAdminDeps, body: CreateBody) {
   if (run.length > 4096 || /[\0\n\r]/.test(run)) throw new HerdrError('bad_command', 'Invalid command')
   const request = crypto.randomBytes(8).toString('hex')
   const placement = body.beside ? await besideLabels(deps, m, String(body.beside)) : creationLabels(deps, m, cwd, body.workspace)
-  const keeper = kept(kind) ? newId(KEEPER_ID) : undefined
   const params = {
     cwd, ...(on ? { on } : {}), ...(name ? { name } : {}), no_parent: true, wait: false,
-    labels: { [REQUEST_LABEL]: request, ...placement, ...(keeper ? { [KEEPER_LABEL]: keeper } : {}) }, ...(kind === 'shell' ? (run ? { line: `${PATH_SETUP}; "\${SHELL:-/bin/sh}" -lc ${shq(run)}; exec "\${SHELL:-/bin/sh}" -l` } : {}) : { line: `${PATH_SETUP}; ${launchLine(kind, body.resume === true ? RESUME_ARGS[kind] || [] : [], keeper)}` }),
+    labels: { [REQUEST_LABEL]: request, ...placement }, ...(kind === 'shell' ? (run ? { line: `${PATH_SETUP}; "\${SHELL:-/bin/sh}" -lc ${shq(run)}; exec "\${SHELL:-/bin/sh}" -l` } : {}) : { line: `${PATH_SETUP}; ${launchLine(kind, body.resume === true ? RESUME_ARGS[kind] || [] : [])}` }),
   }
   let address: string
   try {

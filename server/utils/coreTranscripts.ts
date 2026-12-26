@@ -159,7 +159,7 @@ export function createCoreTranscripts(deps: CoreTranscriptDeps) {
     const procs = info.process_info.foreground_processes
     const psTable = () => cachedPs(machineOfAddress(address))
     if (!procs.some(p => AGENT_PROGRAMS.has(baseName(p.argv?.[0] || p.name))) && typeof d.pid === 'number') {
-      // An agent that just started, or was just woken by its keeper, is another process: it says its state.
+      // A new agent can report its state before the cached process table expires.
       procs.unshift(...agentDescendants(await cachedPs(machineOfAddress(address), Math.max(d.created_ms ?? 0, d.status_ms ?? 0)), d.pid))
     }
     const names = (p: CoreProcess) => [baseName(p.name), ...(p.argv?.slice(0, 2).map(baseName) || [])]
@@ -268,7 +268,7 @@ export function createCoreTranscripts(deps: CoreTranscriptDeps) {
     throw e
   })
   type Fn<K extends keyof Transcripts> = Transcripts[K] extends (p: TranscriptPane, ...a: infer A) => infer R ? (p: TranscriptPane, ...a: A) => R : never
-  const viaPane = <K extends 'chat' | 'preview' | 'latestReply' | 'locate' | 'ompSession' | 'model' | 'sessionModel' | 'jobs' | 'openJobs' | 'rest' | 'pendingTool' | 'pendingAsk' | 'pendingClaudeQuestions' | 'search'>(k: K) =>
+  const viaPane = <K extends 'chat' | 'preview' | 'latestReply' | 'locate' | 'ompSession' | 'model' | 'sessionModel' | 'jobs' | 'openJobs' | 'pendingTool' | 'pendingAsk' | 'pendingClaudeQuestions' | 'search'>(k: K) =>
     (async (p: TranscriptPane, ...a: unknown[]) => {
       const t = await machineOf(p)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -293,7 +293,6 @@ export function createCoreTranscripts(deps: CoreTranscriptDeps) {
     sessionModel: viaPane('sessionModel'),
     jobs: viaPane('jobs'),
     openJobs: viaPane('openJobs'),
-    rest: viaPane('rest'),
     pendingTool: viaPane('pendingTool'),
     pendingAsk: viaPane('pendingAsk'),
     pendingClaudeQuestions: viaPane('pendingClaudeQuestions'),

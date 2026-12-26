@@ -1,12 +1,10 @@
 // An agent's question answered (Tasks to review's buttons and field, the
-// agent's conversation, a coordinator's tell): a single worker's report label
-// goes; an attempt keeps its own acknowledgement. The task works again at
+// agent's conversation, a coordinator's tell): its wherdr.report label goes
+// (the agent sets it again for its next question) and its task works again at
 // once, off Your turn and Tasks to handle, without waiting for the engine's pass.
-import { racing } from '../../shared/pm/attempts'
 import { LABEL, waitOf, type Task } from '../../shared/pm/run'
 import type { CoreAdminDeps } from './coreCreate'
 import { HerdrError } from './herdr'
-import { answerAttempt } from './pmAttemptWaits'
 import type { PmStore } from './pmStore'
 
 export const clearQuestion = (deps: Pick<CoreAdminDeps, 'call'>, terminal: string) =>
@@ -19,15 +17,13 @@ export const answeredTask = (t: Task): Task => (t.state === 'waiting' && t.waitK
 
 // text: sent to the asking agent first, as the user's message; none: the
 // user answered in the agent's conversation (terminal: that agent's).
-// attempt, at: of a task with several, the one that asked and when; without its letter the answer is refused.
-export async function answerQuestion(deps: Pick<CoreAdminDeps, 'call' | 'panes' | 'chat'> & { store: PmStore }, id: unknown, text: unknown, terminal?: unknown, attempt?: { key?: unknown, at?: unknown }) {
+export async function answerQuestion(deps: Pick<CoreAdminDeps, 'call'> & { store: PmStore }, id: unknown, text: unknown, terminal?: unknown) {
   const { store } = deps
   const task = await store.task(id)
   if (!task) throw new HerdrError('not_found', 'Unknown task')
-  const said = typeof text === 'string' ? text.trim() : ''
-  if (racing(task)) return answerAttempt(deps, task, said, { ...attempt, terminal })
   const run = (await store.runs()).find(r => r.id === task.run)
   const asks = task.state === 'waiting' && task.waitKind === 'question' && run?.terminal && run.state !== 'ended'
+  const said = typeof text === 'string' ? text.trim() : ''
   if (!said) {
     // Its question maybe not read by the engine yet: its label says so.
     if (!run?.terminal || run.state === 'ended' || terminal !== run.terminal) return task

@@ -3747,8 +3747,6 @@ a.board-chip { color: var(--accent); text-decoration: none; }
 .chat-status:has(> .chat-status-open) { padding-bottom: 28px; }
 .chat-status-open { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; margin: -12px 0 0; padding: 0; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; text-decoration: underline dotted var(--dim); text-underline-offset: 3px; }
 .chat-status-open:hover { color: var(--text); }
-/* The Wake button of a sleeping agent: 44 px to touch, the line as high as without it. */
-.chat-status-wake { min-height: 44px; margin: -12px 0; flex: none; }
 /* One job named (ChatStatusLine): its name shortened with an ellipsis, "running in the background" kept. */
 .chat-status-open { max-width: 100%; min-width: 0; }
 .chat-status-job { display: flex; min-width: 0; white-space: pre; }

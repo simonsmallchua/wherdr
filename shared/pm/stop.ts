@@ -5,7 +5,6 @@
 import type { Task } from './run'
 import { afterIds, dueText, mergeAfterIds } from './advance'
 import { movingRefusal } from './move'
-import { racingRefusal } from './attempts'
 import type { PlannedStep, StepState } from './steps'
 
 export interface Stopped { by: string, why: string, at: number }
@@ -60,7 +59,7 @@ export const stepShapeRepair = (task: Task): Task | undefined =>
 // Why the task may not be taken up that way, or undefined. The coordinator
 // only continues (its `task start`), and in a wake only its autopilot's tasks.
 export function resumeRefusal(task: Task, how: Resume, by: Stopper, step: PlannedStep | undefined): string | undefined {
-  const moving = movingRefusal(task) ?? (how === 'archive' ? undefined : racingRefusal(task))
+  const moving = movingRefusal(task)
   if (moving) return moving
   // Paused for room (park.ts): continued now, past its machine's cap.
   if (!task.stopped) return task.parked?.room && how === 'continue' ? undefined : `${task.id} is not stopped`

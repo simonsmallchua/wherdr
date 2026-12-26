@@ -5,7 +5,7 @@
 import { actionField, type Holder } from './workflow'
 import { caughtUpSettled, stepLabels, waitsToMerge, type PlannedStep, type StepState } from './steps'
 import { followsPr, type Run, type SpecNote, type Task, type WaitKind } from './run'
-import { askingAttempts, taskRun, taskWorker, type AttemptKey } from './attempts'
+import { taskRun, taskWorker } from './attempts'
 import { notStarted, type Stopped } from './stop'
 import { movingNow, movingText, type CardMove } from './move'
 import { HANDLE_AFTER_MS, stallOf, stallTurn, type Stall } from './blocked'
@@ -72,7 +72,7 @@ export interface Card {
   queue?: number // its place in its project's merge queue (mergeQueue.ts)
   queueOut?: string // why it stepped out of the queue's line
   // its agent waits on a question, a permission or a login; a question's whole message and its summary (summary.ts)
-  asks?: { kind: WaitKind, text: string, full?: string, tldr?: string, attempt?: AttemptKey, at?: number } // attempt, at: which of its attempts asks, since when; the answer names them
+  asks?: { kind: WaitKind, text: string, full?: string, tldr?: string }
   report?: Report // a problem the user reported, open (report.ts)
   workReports?: WorkReport[] // the worker's reports as they arrived (Comments, history.ts)
   tldr?: string // what the user needs to decide, in a few lines (summary.ts)
@@ -128,12 +128,9 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
   // Each role's run that has not ended; the holder's is the card's terminal.
   const alive = runs.filter(r => r.task === task.id && r.state !== 'ended')
   const live = (role: 'worker' | 'reviewer') => taskRun(alive, task, role)
-  // Several attempts: the one whose question the card shows.
-  const asking = task.state === 'waiting' && task.waitKind ? askingAttempts(task)[0] : undefined
-  const run = asking ? alive.find(r => r.id === asking.run) : holder === 'worker' || holder === 'reviewer' ? live(holder) : undefined
-  // Open the agent must target the same attempt as the question, or stay disabled.
-  const worker = asking ? run?.terminal : live('worker')?.terminal
-  const reviewer = asking ? undefined : live('reviewer')?.terminal
+  const run = holder === 'worker' || holder === 'reviewer' ? live(holder) : undefined
+  const worker = live('worker')?.terminal
+  const reviewer = live('reviewer')?.terminal
   const stall = queued ? undefined : stallOf(task, plan, now)
   const replied = repliedOpen(task)
   const lastWorker = taskWorker(runs, task)
@@ -165,7 +162,7 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
     holder,
     ...(run?.terminal ? { terminal: run.terminal } : {}),
     ...(worker || reviewer ? { agents: { ...(worker ? { worker } : {}), ...(reviewer ? { reviewer } : {}) } } : {}),
-    ...(!s?.done && !task.attempts && wasReleased(lastWorker) ? { released: lastWorker!.endedAt ?? 0 } : {}),
+    ...(!s?.done && wasReleased(lastWorker) ? { released: lastWorker!.endedAt ?? 0 } : {}),
     ...(branch ? { branch } : {}),
     ...(task.prBase ? { pr: task.prBase } : {}),
     ...(yourTurn ? { yourTurn } : {}),
@@ -186,7 +183,7 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
     ...(task.workReports?.length ? { workReports: task.workReports } : {}),
     ...(replied ? { replied } : {}),
     ...(task.stopped && !queued && !move ? { stopped: task.stopped } : {}),
-    ...(task.state === 'waiting' && task.waitKind ? { asks: { kind: task.waitKind, text: task.waiting?.split('\n')[0] ?? '', ...askedOf(task), ...(asking ? { attempt: asking.key, at: asking.asks!.at } : {}) } } : {}),
+    ...(task.state === 'waiting' && task.waitKind ? { asks: { kind: task.waitKind, text: task.waiting?.split('\n')[0] ?? '', ...askedOf(task) } } : {}),
     // Waiting for the engine to resume it after an incident, or for its agent to start again (watchdog.ts): shown as a wait, not the user's turn.
     ...(move ? { held: movingText(move) } : task.held && (task.state === 'todo' || task.state === 'working') ? { held: task.held } : recovering(task) ? { held: task.held || task.waiting || 'Waiting' } : s?.mergeWait && s.acting && !s.done ? { held: s.mergeWait } : {}),
     ...(task.sameFiles && task.state === 'todo' ? { sameFiles: task.sameFiles } : {}),

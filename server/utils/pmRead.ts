@@ -40,5 +40,5 @@ export const wholeQuestion = (text: string) =>
 export async function askedQuestion(deps: Deps, terminal: string) {
   const said = await fromConversation(deps, terminal, Infinity)
   const line = said?.text.replace(/\s+/g, ' ').trim()
-  return line ? { line: line.length > 500 ? `…${line.slice(-499)}` : line, full: wholeQuestion(said!.text), at: said!.at } : undefined
+  return line ? { line: line.length > 500 ? `…${line.slice(-499)}` : line, full: wholeQuestion(said!.text) } : undefined
 }

@@ -1,4 +1,3 @@
-import { restOf, type Rest } from './turnEnd'
 import { createHash, type Hash } from 'node:crypto'
 import { imageTagCount, uploadNames, withoutUploads } from '../../shared/queuedMatch'
 import type { ChatItem, ChatResponse, ClaudeQueueEntry, ModelInfo, ToolUpdate } from '../../shared/types'
@@ -40,8 +39,6 @@ export interface TranscriptPane {
   bornAt?: number
   status?: string | null
   title?: string | null
-  // Its agent is asleep (shared/sleepKeeper.ts): `agentSession` is the one it wakes in, noted then.
-  asleep?: string
 }
 
 export interface Loc { file: string, session: string, guessed?: boolean, python?: string }
@@ -2077,11 +2074,6 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
       if (selSeq.get(pane.id) === ticket) selections.set(pane.id, { ticket, file: l?.file ?? null })
       return l
     }
-    // Asleep: that very conversation, never another in its place.
-    if (pane.asleep) {
-      const file = pane.agentSession ? await findSessionFile(pane.agent, pane.agentSession) : null
-      return file ? { file, session: pane.agentSession! } : null
-    }
     const hit = locCache.get(pane.id)
     if (!exact && hit && (hit.loc || !fresh) && Date.now() - hit.at < (hit.loc || pane.agent !== 'omp' ? 8000 : OMP_MISS_MS) && hit.session === pane.agentSession) return hit.loc
     let loc: Loc | null = null
@@ -2525,14 +2517,13 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     return loc && transcriptKind(loc.file) !== 'cmd' ? readParsedJobs(fs, loc.file) : []
   }
 
-  // Background jobs and PR watches started since `since` and still open, with `scheduled` also the
-  // wake-ups Claude set itself since; null: not known. Claude
+  // Background jobs and PR watches started since `since` and still open; null: not known. Claude
   // Code and omp write theirs in the conversation; the other programs have none that outlive a turn.
-  async function openJobs(pane: TranscriptPane, since: number, scheduled = false): Promise<number | null> {
+  async function openJobs(pane: TranscriptPane, since: number): Promise<number | null> {
     if (pane.agent !== 'claude' && pane.agent !== 'omp') return 0
     const loc = await locate(pane)
     if (!loc) return null
-    return pane.agent === 'claude' ? openClaudeJobs(fs, loc.file, since, scheduled) : readOmpJobs(fs, loc.file, since)
+    return (pane.agent === 'claude' ? openClaudeJobs : readOmpJobs)(fs, loc.file, since)
   }
 
   // opts.since : token of the last state seen ("unchanged" reply if it has not moved)
@@ -2548,7 +2539,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     if (!hasTranscript(pane.agent)) return { available: false, reason: 'unsupported' }
     // Neither a daemon pin nor `codex resume` says which thread is open now.
     if (opts.exact && pane.agent === 'codex' && !pane.agentSession) return { available: false, reason: 'not_found' }
-    if (pane.agent === 'codex' && codexHistory && !pane.asleep) {
+    if (pane.agent === 'codex' && codexHistory) {
       const history = await codexHistory.chat(pane, opts)
       if (history) return history
     }
@@ -2921,21 +2912,6 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     return calls
   }
 
-  // Its last turn, once its conversation proves that it is over; null: it does not (turnEnd.ts).
-  async function rest(pane: TranscriptPane, since: number): Promise<Rest | null> {
-    const loc = await locate(pane)
-    if (!loc) return null
-    try {
-      const { size } = await fs.stat(loc.file)
-      for (let bytes = PENDING_WINDOW; ; bytes *= 8) {
-        const from = Math.max(0, size - bytes), buf = await fs.read(loc.file, from, size - from)
-        if (buf.length < size - from) return null
-        const r = restOf(buf.toString('utf8', from ? buf.indexOf(10) + 1 : 0), transcriptKind(loc.file) || pane.agent!, !from, since)
-        if (r !== 'more') return r
-      }
-    } catch { return null }
-  }
-
   // omp: the "ask" call still unanswered (see pendingOmpAsk).
   const askCache = new Map<string, { file: string, size: number, asked: OmpAsked[] }>()
   async function pendingAsk(pane: TranscriptPane): Promise<OmpAsked[]> {
@@ -2989,7 +2965,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   const sessionModel = (pane: TranscriptPane) => model(pane, true)
 
 
-  return { chat, preview, latestReply, image, forget, locate, ompSession, model, sessionModel, jobs, openJobs, rest, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions, current, live }
+  return { chat, preview, latestReply, image, forget, locate, ompSession, model, sessionModel, jobs, openJobs, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions, current, live }
 }
 
 export type Transcripts = ReturnType<typeof createTranscripts>

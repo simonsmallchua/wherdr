@@ -4,7 +4,7 @@
 // its worker starts again in the same worktree when the task needs it: a
 // send-back, a conflict, red CI, or the user opening its conversation
 // (wakeReleased). The rules are in shared/pm/release.ts.
-import { racing, taskWorker } from '../../shared/pm/attempts'
+import { taskWorker } from '../../shared/pm/attempts'
 import { LABEL, mergeStartWait, type LabelledTerminal, type Run, type StartWait, type Task } from '../../shared/pm/run'
 import { CODEX_SESSION_SCRIPT, PUSH_LEFT_SCRIPT, idleSince, releaseDue, roomWanted, waitsForUser, waitsInQueue, wasReleased } from '../../shared/pm/release'
 import { DEFAULT_RELEASE_IDLE_MIN, releaseIdleMs, releaseIdleText, releasedWhy } from '../../shared/pm/releaseIdle'
@@ -16,7 +16,7 @@ import { talkOf } from './pmTalk'
 import { errorText } from '../../shared/pm/actions'
 import { handoverText, revivedText } from '../../shared/pm/stop'
 import { movingNow, movingText } from '../../shared/pm/move'
-import { RoomTaken, runOn, startTask, type PmLaunchDeps } from './pmLaunch'
+import { runOn, startTask, type PmLaunchDeps } from './pmLaunch'
 import { actionShell } from './pmActions'
 import { endAgents, load } from './pmStop'
 import { forgetMemory } from './pmMemory'
@@ -53,8 +53,6 @@ export async function releaseIdle(deps: PmLaunchDeps, now = Date.now()) {
   // Read each pass: a changed setting takes effect at once.
   const limits = new Map((await store.projects()).map(p => [p.key, p.releaseIdleMinutes]))
   for (let task of tasks) {
-    // Its attempts end by themselves, each with its report, and none of their branches is pushed.
-    if (racing(task)) continue
     const limit = limits.get(task.project)
     const mine = runs.filter(r => r.task === task.id)
     // A run still starting has no terminal yet: busy.
@@ -130,7 +128,7 @@ export function reviveParkedWorker(deps: PmLaunchDeps, task: Task, why: string, 
   return revive(deps, task.id, { why, stopped, resume, parked: task.parked })
 }
 
-async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHold?: (hold: string) => void, forceRoom = false, force = false): Promise<Task | undefined> {
+async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHold?: (hold: string) => void, forceRoom = false): Promise<Task | undefined> {
   const { store } = deps
   const { task, plan, workflow } = await load(deps, id)
   const queued = queuedRevive(task)
@@ -153,15 +151,16 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
     return holdStart(store, task, 'engine', hold, { fromWorking: true, startWait: request })
   }
   const weight = reviveWeight(weightOf(workflow, task).weight, task.step && plan[task.step.at], task.step?.shots)
-  const wait = async (hold: string) => {
-    onHold?.(hold)
-    // holdStart merges the raw request into the current task in its write.
-    if (isThrottleHold(hold) || queued) return holdStart(store, task, 'engine', hold, { fromWorking: true, startWait: request })
-    if (!heldLogged.has(id)) await store.logTask(task, 'engine', `the worker starts again once there is room (${ask!.why}): ${hold}`)
+  const placed = await placeFor(deps, task, { weight })
+  if ('hold' in placed && !(forceRoom && parked?.room && isRoomHold(placed.hold))) {
+    onHold?.(placed.hold)
+    if (isThrottleHold(placed.hold) || queued) {
+      // holdStart merges the raw request into the current task in its write.
+      return holdStart(store, task, 'engine', placed.hold, { fromWorking: true, startWait: request })
+    }
+    if (!heldLogged.has(id)) await store.logTask(task, 'engine', `the worker starts again once there is room (${ask!.why}): ${placed.hold}`)
     return void heldLogged.add(id)
   }
-  const placed = await placeFor(deps, task, { weight })
-  if ('hold' in placed && !(forceRoom && parked?.room && isRoomHold(placed.hold))) return wait(placed.hold)
   const current = await store.task(id)
   if (!current || current.run !== task.run || current.stopped?.at !== task.stopped?.at || current.parked?.at !== parked?.at || current.parked?.on !== parked?.on) return
   const saved = queuedRevive(current)
@@ -169,6 +168,7 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
   if (next?.kind !== 'revive') return
   const { why, message, stopped } = next
   const resume = parked?.room ? roomResumeText(parked) : next.resume
+  heldLogged.delete(id)
   forgetMemory(worker.machine)
   const work = message ? `\n\nWhat to do now:\n\n${message}` : ''
   const parkNote = parked && resume && message !== resume ? `\n\n${resume}` : ''
@@ -176,10 +176,7 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
   // A resumed conversation takes only this first message, not the handover file: the work goes with it ('': only that).
   const prompt = resume === undefined ? undefined : (resume + work).trimStart()
   const { session = undefined, lost = undefined } = prompt === undefined ? {} : worker.program === 'codex' ? { session: worker.session ?? await codexSession(deps, worker) } : await keptSession(deps, worker)
-  const started = await startTask(deps, id, { handover, revive: true, force, weight, ...(session ? { resume: { session, ...(prompt ? { text: prompt } : {}), program: worker.program, agent: worker.agent, model: worker.model } } : {}) })
-    .catch((e) => { if (e instanceof RoomTaken) return e; throw e })
-  if (started instanceof RoomTaken) return wait(started.message)
-  heldLogged.delete(id)
+  const started = await startTask(deps, id, { handover, revive: true, ...(session ? { resume: { session, ...(prompt ? { text: prompt } : {}), program: worker.program, agent: worker.agent, model: worker.model } } : {}) })
   if (started.state !== 'working') return store.logTask(started, 'engine', `could not start the worker again (${why}): ${started.waiting ?? ''}`)
   // The handover gives the step's text: not sent again.
   const step = started.step && { ...started.step, told: started.step.since }
@@ -206,8 +203,8 @@ export async function wakeReleased(deps: PmLaunchDeps, id: string): Promise<Task
 }
 
 // A retry consumes the saved request; it adds nothing to the queue. Resume now
-// can override ordinary room for a room-parked task, but not the throttle. force: the user's own (startTask).
-export async function startQueuedRevive(deps: PmLaunchDeps, task: Task, forceRoom = false, force = false): Promise<Task | undefined> {
+// can override ordinary room for a room-parked task, but not the throttle.
+export async function startQueuedRevive(deps: PmLaunchDeps, task: Task, forceRoom = false): Promise<Task | undefined> {
   if (!queuedRevive(task)) return
-  return await revive(deps, task.id, undefined, undefined, forceRoom, force) ?? await deps.store.task(task.id) ?? task
+  return await revive(deps, task.id, undefined, undefined, forceRoom) ?? await deps.store.task(task.id) ?? task
 }

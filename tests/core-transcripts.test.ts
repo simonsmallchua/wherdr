@@ -562,8 +562,8 @@ describe('remote process table', () => {
       vi.setSystemTime(2000)
       let agent = 201, tables = 0, status_ms = 1000
       const call = async (method: string, params: any): Promise<any> => {
-        if (method === 'terminal.get') return { pid: 101, argv: ['sh'], created_ms: 1000, status_ms, foreground: { pid: 101, name: 'wherdr-keeper z', argv: ['wherdr-keeper z1 agy'], cwd: '/w' } }
-        if (params.argv?.[0] === 'ps') { tables++; return { code: 0, stdout: Buffer.from(`101 1 wherdr-keeper z1 agy\n${agent} 101 agy --conversation ${SESSION}\n`).toString('base64') } }
+        if (method === 'terminal.get') return { pid: 101, argv: ['sh'], created_ms: 1000, status_ms, foreground: { pid: 101, name: 'sh', argv: ['sh'], cwd: '/w' } }
+        if (params.argv?.[0] === 'ps') { tables++; return { code: 0, stdout: Buffer.from(`101 1 sh\n${agent} 101 agy --conversation ${SESSION}\n`).toString('base64') } }
         if (params.argv?.[2] === 'printf %s "$HOME"') return { code: 0, stdout: Buffer.from('/home/user').toString('base64') }
         if (params.argv?.includes(String(agent))) seen.push(agent)
         return { code: 1, stdout: '', stderr: '' }
@@ -572,7 +572,7 @@ describe('remote process table', () => {
       const t = createCoreTranscripts({ call, pane: () => p, localHome: '/unrelated' })
       await t.locate(p)
       expect([tables, seen.at(-1)]).toEqual([1, 201])
-      // Woken 1 s later: another process.
+      // Restarted 1 s later: another process.
       agent = 202; status_ms = 3000
       vi.setSystemTime(11_500)
       await t.locate(p)

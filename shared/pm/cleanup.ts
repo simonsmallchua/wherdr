@@ -33,6 +33,7 @@ export function cleanupRefusal(task: Task, runs: Run[], dir: string, root: strin
   if (!cleanupOf(task)) return `${task.id} is not done or archived`
   if (runs.some(r => r.task === task.id && r.state !== 'ended')) return 'an agent still runs on it'
   if (!underRoot(dir, root)) return 'its worktree is not under the pm worktrees folder'
+  if (dir !== `${root.replace(/\/+$/, '')}/${task.id}`) return 'the folder is not named for this task'
 }
 
 // What the probe found in the worktree. listed: git knows it as a worktree of

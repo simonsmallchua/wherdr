@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { CoreError } from './core'
 import { HerdrError } from './herdr'
 import { PATH_SETUP, homeOf, kindsOf, launchFailure, machineOn, noTemporary } from './coreCreate'
-import { RoomTaken, WRITE_SCRIPT, exec, outOfReach, runOn, startTask, unconfirmed, type PmLaunchDeps } from './pmLaunch'
+import { WRITE_SCRIPT, exec, outOfReach, runOn, startTask, unconfirmed, type PmLaunchDeps } from './pmLaunch'
 import type { CoreList } from './pmIncidents'
 import { codexSession } from './pmRelease'
 import { carryConversation, conversationOf, readWhole } from './pmCarry'
@@ -233,7 +233,7 @@ async function carry(deps: PmLaunchDeps, task: Task, move: Move, worker: Run, cl
     const { plan } = await load(deps, task.id)
     const handover = `${handoverText({ ...task, stopped: { by: move.by === 'user' ? 'the user' : move.by, why: `it moves from ${move.fromLabel} to ${move.toLabel}${move.why ? ` (${move.why})` : ''}`, at: move.at } }, plan, worker.branch, move.talk ? undefined : worker)}\n${movedNote(move, worker.worktree, paths.worktree)}`
     await store.updateTask(task.id, t => ({ ...t, machine: move.to, branch: worker.branch }))
-    started = await startTask(deps, task.id, { handover, revive: true, moving: true, by: move.by, force: move.by === 'user', ...(move.talk ? { resume: { session: move.talk.session, text: movedText(move, worker.worktree, paths.worktree), program: worker.program, agent: worker.agent, model: worker.model, only: true } } : {}) }).catch((e: Error) => e)
+    started = await startTask(deps, task.id, { handover, revive: true, moving: true, by: move.by, ...(move.talk ? { resume: { session: move.talk.session, text: movedText(move, worker.worktree, paths.worktree), program: worker.program, agent: worker.agent, model: worker.model, only: true } } : {}) }).catch((e: Error) => e)
   } catch (e) { return back(deps, task.id, move, `${step}: ${(e as Error).message}`) }
   await settle(deps, task.id, move, `${step}: ${started instanceof Error ? started.message : started.waiting ?? 'its agent did not start'}`, !(started instanceof Error))
 }
@@ -388,7 +388,7 @@ async function back(deps: PmLaunchDeps, id: string, m: Move, why: string) {
   const tried = ended ? (await store.runs()).filter(r => r.task === id && r.role === 'worker' && r.machine === m.from && r.startedAt >= m.at && !r.gone).length : 0
   const waits = begun
     ? now.waits ?? (ended && tried < BACK_STARTS && `its agent on ${m.fromLabel} stopped right after starting, it is started again`)
-    : started instanceof RoomTaken ? started.message : (unconfirmed(started) || outOfReach(started) || (await off(() => exec(deps, runOn(deps, source), 'exit 0', [])))?.code !== 0) && `${m.fromLabel} does not answer`
+    : (unconfirmed(started) || outOfReach(started) || (await off(() => exec(deps, runOn(deps, source), 'exit 0', [])))?.code !== 0) && `${m.fromLabel} does not answer`
   if (waits) {
     await store.updateTask(id, t => ({ ...home(t), state: 'working', stopped: undefined }))
     return waitFor(deps, id, m, waits)

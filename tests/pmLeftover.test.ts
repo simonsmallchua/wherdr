@@ -67,14 +67,14 @@ describe('the rules', () => {
     expect(['.env.example', 'environment.ts', 'src/keys.ts', 'valid_id.ts', 'pem.md', 'a/id_start.js'].filter(is)).toEqual([])
   })
 
-  it('what keeps a folder before any git: a task not done, one whose attempt still runs, a branch another open task uses, an open or unread pull request', () => {
+  it('what keeps a folder before any git: a task not done, one whose agent still runs, a branch another open task uses, an open or unread pull request', () => {
     const task = (id: string, more: Partial<Task> = {}) => ({ id, project: 'WH', step: { at: 1, since: 0, started: true }, ...more }) as Task
     const worker = (id: string, more: Partial<Run> = {}) => ({ task: id, role: 'worker', state: 'ended', branch: `task/${id}`, worktree: `/w/${id}`, ...more }) as Run
     const done = task('WH-1', { step: { at: 1, since: 0, started: true, done: true } as Task['step'] }), mine = worker('WH-1')
     const why = (t = done, others: Task[] = [], runs: Run[] = []) => leftoverRefusal(t, [t, ...others], [mine, ...runs], mine, '/w', 'ended')
     expect(why()).toBeUndefined()
     for (const state of ['working', 'waiting', 'todo'] as const) expect(why(task('WH-1', { state }))).toMatch(/not done/)
-    expect(why(done, [], [worker('WH-1', { state: 'running', worktree: '/w/WH-1.b' })])).toMatch(/agent still runs/)
+    expect(why(done, [], [worker('WH-1', { state: 'running', worktree: '/other/WH-1' })])).toMatch(/agent still runs/)
     expect(why(done, [task('WH-2', { fromBranch: 'task/WH-1' })])).toBe('WH-2 works on its branch')
     expect(why(done, [task('WH-2')], [worker('WH-2', { branch: 'task/WH-1' })])).toBe('WH-2 works on its branch')
     expect(why(done, [{ ...done, id: 'WH-2', fromBranch: 'task/WH-1' }], [worker('WH-2', { worktree: '/w/WH-1' })])).toBeUndefined()
@@ -209,7 +209,7 @@ describe('saving what is left, then moving the folder aside', () => {
   }, 30_000)
 
   it('saves each work under a name of its own, never over another one, never through a name that leads to a branch', () => {
-    expect(['/w/WH-1', '/w/WH-1.b'].map(archiveRef)).toEqual([REF, `${REF}.b`])
+    expect(['/w/WH-1', '/w/WH-2'].map(archiveRef)).toEqual([REF, `${ARCHIVE}WH-2`])
     git(repo, 'symbolic-ref', `${ARCHIVE_COPY}WH-1`, 'refs/heads/export')
     expect(save().out).toContain(`saved ${REF}-2\n`)
     expect([git(repo, 'branch', '--list', 'export'), git(repo, 'rev-parse', `${ARCHIVE_COPY}WH-1-2`)]).toEqual(['', git(repo, 'rev-parse', `${REF}-2`)])

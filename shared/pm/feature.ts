@@ -95,7 +95,7 @@ export function parsePlan(raw: unknown): Plan | { error: string } {
 // Why `after` (or `mergeAfter`) may not link this task (self: its id, once it
 // exists) to these: a task outside its project's workspace (or project), a
 // feature, or a cycle through after and mergeAfter together (each blocks it).
-export function afterRefusal(project: string, ids: string[], tasks: Pick<Task, 'id' | 'project' | 'after' | 'mergeAfter' | 'kind' | 'attempts'>[], projects: Project[], self?: string, field: 'after' | 'mergeAfter' = 'after'): string | undefined {
+export function afterRefusal(project: string, ids: string[], tasks: Pick<Task, 'id' | 'project' | 'after' | 'mergeAfter' | 'kind'>[], projects: Project[], self?: string, field: 'after' | 'mergeAfter' = 'after'): string | undefined {
   const group = coordinatorKey(project, projects)
   const out = ids.find(id => !tasks.some(t => t.id === id && t.kind !== 'feature' && coordinatorKey(t.project, projects) === group))
   if (out) return `tasks of the same project or workspace, comma-separated (not ${out})`
@@ -105,9 +105,8 @@ export function afterRefusal(project: string, ids: string[], tasks: Pick<Task, '
     if (id === self) return `${self} would wait for itself: a cycle in ${field}`
     if (seen.has(id)) continue
     seen.add(id)
-    const t: Partial<Task> = tasks.find(x => x.id === id) ?? {}
-    // An attempt that waits for a task holds its own task from being done too.
-    todo.push(...afterIds(t), ...mergeAfterIds(t), ...(t.attempts?.list ?? []).flatMap(a => (a.rest?.why === 'blocked' ? [a.rest.on] : [])))
+    const t = tasks.find(x => x.id === id) ?? {}
+    todo.push(...afterIds(t), ...mergeAfterIds(t))
   }
   return undefined
 }

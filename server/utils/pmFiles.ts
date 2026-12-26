@@ -15,10 +15,10 @@
 import { beyond, fileConflict, parseFiles } from '../../shared/pm/files'
 import { runFiles } from '../../shared/pm/advance'
 import { startBase, type Task } from '../../shared/pm/run'
-import { attemptRuns, taskWorker } from '../../shared/pm/attempts'
+import { taskWorker } from '../../shared/pm/attempts'
 import type { Template } from '../../shared/pm/workflow'
 import { HerdrError } from './herdr'
-import { RoomTaken, exec, filesNow, noteWorkflowBase, runOn, startTask, type PmLaunchDeps } from './pmLaunch'
+import { exec, filesNow, noteWorkflowBase, runOn, startTask, type PmLaunchDeps } from './pmLaunch'
 import { goesTo, holdStart, placeFor } from './pmPlace'
 import { forgetMemory } from './pmMemory'
 
@@ -65,9 +65,11 @@ export async function syncFiles(deps: PmLaunchDeps, now = Date.now()) {
   const workflow = (key: string) => workflows.get(key) ?? workflows.set(key, store.workflow(key).catch(() => null)).get(key)!
   for (const task of await store.tasks()) {
     if (!task.step?.started || task.step.done || now - (readAt.get(task.id) ?? 0) < READ_EVERY_MS) continue
-    const worker = taskWorker(runs, task), mine = task.attempts ? attemptRuns(runs, task) : worker ? [worker] : []
-    if (!mine.length) continue
+    const run = taskWorker(runs, task)
+    if (!run) continue
     readAt.set(task.id, now)
+    let on: string | undefined
+    try { on = runOn(deps, run) } catch { continue }
     // A task started with no base (none set then): its workflow's PR base, as a new start would take.
     let base = task.base
     if (!base) {
@@ -75,16 +77,10 @@ export async function syncFiles(deps: PmLaunchDeps, now = Date.now()) {
       if (b.fromWorkflow) await noteWorkflowBase(store, task.project, b.base!).catch(() => {})
       base = b.base
     }
-    const reads = await Promise.all(mine.map(async (run) => {
-      const r = await exec(deps, runOn(deps, run), FILES_SCRIPT, [run.worktree, run.branch, runFiles(run.instructions).files, base ?? '']).catch(() => null)
-      return r?.code === 0 ? parseFilesRead(r.out) : undefined
-    }).map(r => r.catch(() => undefined)))
-    const read = reads.filter(r => !!r)
-    if (!read.length) continue
-    // Its attempts' files together; one not read, or that declared none, keeps those the task had.
-    const all = (lists: string[][], kept: boolean, had: string[] = []) => [...new Set([...(kept ? had : []), ...lists.flat()])]
-    const declared = read.map(r => r.files), files = declared.some(f => f.length) ? all(declared, mine.length > 1 && (read.length < mine.length || declared.some(f => !f.length)), task.files) : task.files
-    const changed = all(read.map(r => r.changed), read.length < mine.length, task.changed)
+    const r = await exec(deps, on, FILES_SCRIPT, [run.worktree, run.branch, runFiles(run.instructions).files, base ?? '']).catch(() => null)
+    if (r?.code !== 0) continue
+    const read = parseFilesRead(r.out)
+    const files = read.files.length ? read.files : task.files, changed = read.changed
     if (same(files, task.files) && same(changed, task.changed)) continue
     const was = beyond(task), added = beyond({ files, changed }).filter(f => !was.includes(f))
     // On the task as it is now: a stop, or anything else written while git was read, stays.
@@ -122,11 +118,13 @@ export async function startFileWaits(deps: PmLaunchDeps) {
     // Any other failure is saved: no longer behind the files, it would stay to do with nothing to start it.
     const r = await (async () => {
       const placed = await placeFor(deps, free)
-      const wait = async (hold: string, retry: string) => { await holdStart(store, free, 'engine', hold, { retry }); return null }
-      if ('hold' in placed && placed.waitFor !== undefined) return wait(placed.hold, placed.waitFor)
+      if ('hold' in placed && placed.waitFor !== undefined) {
+        await holdStart(store, free, 'engine', placed.hold, { retry: placed.waitFor })
+        return null
+      }
       const { on } = goesTo(placed)
       if (on !== undefined) forgetMemory(on)
-      return startTask(deps, free.id, { on }).catch((e) => { if (e instanceof RoomTaken) return wait(e.message, on ?? ''); throw e })
+      return startTask(deps, free.id, { on })
     })().catch((e: Error) => e instanceof HerdrError && e.code === 'busy' ? null : store.saveTask({ ...free, state: 'waiting', waiting: e.message }))
     if (!r) continue
     await store.logTask((await store.task(free.id))!, 'engine', r.state === 'working' ? 'started: its files are free' : `could not start: ${r.waiting ?? r.held ?? ''}`)

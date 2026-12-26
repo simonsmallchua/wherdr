@@ -65,8 +65,7 @@ export const transcripts = {
   locate: (p: TranscriptPane) => coreTranscriptsOf().locate(p),
   ompSession: (p: TranscriptPane) => coreTranscriptsOf().ompSession(p),
   jobs: (p: TranscriptPane) => coreTranscriptsOf().jobs(p),
-  openJobs: (p: TranscriptPane, since: number, scheduled?: boolean) => coreTranscriptsOf().openJobs(p, since, scheduled),
-  rest: (p: TranscriptPane, since: number) => coreTranscriptsOf().rest(p, since),
+  openJobs: (p: TranscriptPane, since: number) => coreTranscriptsOf().openJobs(p, since),
   pendingTool: (p: TranscriptPane) => coreTranscriptsOf().pendingTool(p),
   pendingAsk: (p: TranscriptPane) => coreTranscriptsOf().pendingAsk(p),
   pendingClaudeQuestions: (p: TranscriptPane) => coreTranscriptsOf().pendingClaudeQuestions(p),
@@ -208,7 +207,7 @@ export async function poll() {
   corePreviews().apply(state.panes)
   coreMetadata.apply(state.panes)
   // A task's question or permission gone from its agent leaves Tasks to review now (pmMechanic.ts).
-  if (state.ok !== false) { const panes = state.panes; void import('./pmMechanic').then(m => m.clearGoneWaits(pmStore(), panes, hcCall)).catch(() => {}) }
+  if (state.ok !== false) { const panes = state.panes; void import('./pmMechanic').then(m => m.clearGoneWaits(pmStore(), panes)).catch(() => {}) }
   const json = JSON.stringify(state)
   if (json !== stateJson) { stateJson = json; broadcastState() }
 }

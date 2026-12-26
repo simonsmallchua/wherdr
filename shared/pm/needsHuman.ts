@@ -6,12 +6,10 @@
 // as does the task being done or stopped, its worker's done being handled, or its step
 // changing (it never outlives the step it was said in). Pure: server/utils/pmNeedsHuman.ts
 // carries it out.
-import type { AttemptKey } from './attempts'
 import { LABEL } from './run'
 
 // kind: what is needed (login, passkey, 2fa, payment, approval…); url: where; at: since when; pushed: pushes due so far; told: one went; step: the step it was said in.
-// attempt: which of the task's attempts said it.
-export interface NeedsHuman { kind: string, url?: string, at: number, pushed: number, step: number, told?: true, attempt?: AttemptKey }
+export interface NeedsHuman { kind: string, url?: string, at: number, pushed: number, step: number, told?: true }
 
 // Still open: its step is the task's current one.
 export const needsHumanOpen = (task: { needsHuman?: NeedsHuman, step?: { at: number } }) => task.needsHuman && task.needsHuman.step === task.step?.at ? task.needsHuman : undefined
@@ -37,4 +35,4 @@ export const needsHumanDue = (n: NeedsHuman, now: number) =>
   n.pushed <= REPEAT_MIN.length && now - n.at >= (n.pushed ? REPEAT_MIN[n.pushed - 1]! * 60_000 : 0)
 
 // The badge of the task's Your turn.
-export const needsHumanTurn = (n: Pick<NeedsHuman, 'kind' | 'url' | 'attempt'>) => `Needs you now: ${n.attempt ? `attempt ${n.attempt.toUpperCase()}, ` : ''}${n.kind}${n.url ? ` ${n.url}` : ''}`
+export const needsHumanTurn = (n: Pick<NeedsHuman, 'kind' | 'url'>) => `Needs you now: ${n.kind}${n.url ? ` ${n.url}` : ''}`

@@ -41,6 +41,7 @@ describe('which worktree may go', () => {
     expect(cleanupRefusal(task(), [], `${root}/WH-1`, root)).toMatch(/not done/)
     expect(cleanupRefusal(done, [run('running')], `${root}/WH-1`, root)).toMatch(/agent still runs/)
     expect(cleanupRefusal(done, [], '/home/user/project', root)).toMatch(/not under/)
+    expect(cleanupRefusal(done, [], `${root}/WH-2`, root)).toMatch(/not named for this task/)
   })
 
   it('keeps a worktree with changes, unknown to git, or with commits found nowhere else', () => {

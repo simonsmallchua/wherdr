@@ -30,12 +30,3 @@ it('names the one described job, follows a new one under the same count, and kee
   await vi.waitFor(() => expect(w.text()).toBe('1 task running in the background'))
   expect(w.find('.chat-status-name').exists()).toBe(false)
 }, 60_000)
-
-it('has a Wake button for a sleeping agent only', async () => {
-  const wake = ref(true)
-  const w = await mountSuspended(ChatStatusLine, { props: { get: () => ({ typing: false, calm: true, wake: wake.value, text: 'Asleep.' }) } })
-  await w.find('button').trigger('click')
-  expect(w.emitted('wake')).toHaveLength(1)
-  wake.value = false
-  await vi.waitFor(() => expect(w.find('button').exists()).toBe(false))
-}, 60_000)

@@ -2,7 +2,6 @@
 // read (herdr-core's machines and terminals, the account's limit data), never
 // a guess, and records it as an incident per machine. No fact that decides:
 // 'unknown', said as such.
-import type { Attempt } from './attempts'
 import { programName, type Run, type Task } from './run'
 import type { Quota } from '../types'
 import { RESTART_REASONS } from '../coreInventory'
@@ -117,14 +116,9 @@ export function limitText(q: { at: number, limited?: { resetsAt: number | null }
 
 // Open: some task it hit is still on the board, not done, and still on a run the incident took
 // (once started again it has a new run: closed for good, whatever it waits for later).
-// Of a task with attempts: while one of them waits for its cause to be gone.
-type TaskState = Pick<Task, 'id' | 'state' | 'step' | 'run' | 'attempts' | 'stopped'>
-export const attemptWaits = (i: Pick<Incident, 'id' | 'runs'>, a: Attempt) => (a.rest?.why === 'gone' && a.rest.id === i.id) || (!!a.away && !!a.run && i.runs.includes(a.run))
+type TaskState = Pick<Task, 'id' | 'state' | 'step' | 'run'>
 export const isOpen = (i: Incident, tasks: TaskState[]) =>
-  i.tasks.some((id) => {
-    const t = tasks.find(x => x.id === id)
-    return !!t && !t.step?.done && (t.attempts ? !t.stopped && t.attempts.list.some(a => attemptWaits(i, a)) : !!t.run && i.runs.includes(t.run))
-  })
+  i.tasks.some((id) => { const t = tasks.find(x => x.id === id); return !!t && !t.step?.done && !!t.run && i.runs.includes(t.run) })
 
 // The line a task waits with.
 export const incidentLine = (i: Pick<Incident, 'cause' | 'label'> & { program?: string }) =>

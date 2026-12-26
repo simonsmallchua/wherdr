@@ -39,7 +39,7 @@ const TEAM_END = /"type":\s*"teammate_terminated"[\s\S]*?"message":\s*"([^"\s]+)
 const BASH_INPUT = /^<bash-input>([\s\S]*)<\/bash-input>$/
 const MARKS = ['tool_use', 'with ID:', 'agentId:', 'agent_id:', 'Monitor started', '<task-notification>', '<bash-input>', 'teammate_terminated', 'shutdown_approved']
 // The calls whose result may start or stop a job: the others are forgotten at once.
-const JOB_TOOLS = new Set(['Bash', 'Agent', 'Task', 'Monitor', 'TaskStop', 'KillShell', 'CronCreate', 'ScheduleWakeup'])
+const JOB_TOOLS: Record<string, true> = { Bash: true, Agent: true, Task: true, Monitor: true, TaskStop: true, KillShell: true }
 
 const textOf = (c: Json): string => typeof c === 'string' ? c : Array.isArray(c) ? c.map(p => typeof p === 'string' ? p : p?.text ?? textOf(p?.content)).join('\n') : ''
 // Only a file named after the job, in a tasks folder: never a path the transcript could point elsewhere.
@@ -53,9 +53,8 @@ export class JobScan {
   private bashInput = ''
   /** A line of it could not be read. */
   torn = false
-  /** When a call was last sent to the background with an answer not known here, and when a wake-up was last set (Infinity: at no known time). */
+  /** When a call was last sent to the background with an answer not known here (Infinity: at no known time). */
   unknownAt = 0
-  scheduledAt = 0
   private latest = 0
   constructor(private transcript = '') {}
 
@@ -90,7 +89,7 @@ export class JobScan {
       if (team) for (const [id, j] of this.jobs) if (j.kind === 'teammate' && j.names.includes(`@${team[1] || team[2]}`)) this.jobs.delete(id)
     }
     if (d.type === 'assistant' && Array.isArray(content)) {
-      for (const p of content) if (p?.type === 'tool_use' && p.id && JOB_TOOLS.has(p.name)) this.calls.set(p.id, { name: String(p.name), input: p.input || {} })
+      for (const p of content) if (p?.type === 'tool_use' && p.id && typeof p.name === 'string' && Object.hasOwn(JOB_TOOLS, p.name)) this.calls.set(p.id, { name: p.name, input: p.input || {} })
       return
     }
     if (d.type !== 'user') return
@@ -116,7 +115,6 @@ export class JobScan {
       else if ((m = MONITOR.exec(text))) this.add(m[1]!, 'monitor', String(input.description || input.command || ''), null, at)
       // Stopped by Claude itself (TaskStop, KillShell): gone once the call answered.
       else if (call.name === 'TaskStop' || call.name === 'KillShell') this.jobs.delete(String(input.task_id || input.shell_id || ''))
-      else if (call.name === 'CronCreate' || call.name === 'ScheduleWakeup') this.scheduledAt = at ?? Infinity
       else if (input.run_in_background) this.unknownAt = at ?? Infinity
     }
   }
@@ -339,14 +337,13 @@ export async function readParsedJobs(fs: MachineFs, transcript: string): Promise
  * the file or a line of it cannot be read, nor the answer to a call sent to the background, the
  * scan stopped short of its end (its last line is still being
  * written), or the history before the tail's window is still being read (a later call has it).
- * `scheduled`: a wake-up it set itself since then counts as one, done or not.
  */
-export async function openClaudeJobs(fs: MachineFs, transcript: string, since: number, scheduled = false): Promise<number | null> {
+export async function openClaudeJobs(fs: MachineFs, transcript: string, since: number): Promise<number | null> {
   const r = await scanOf(fs, transcript).catch(() => null)
   if (!r || r.entry.from > 0 || r.entry.s.size < r.size || r.entry.s.rest.length) return null
   const { scan } = r.entry.s
   if (scan.torn || scan.unknownAt >= since) return null
-  return scan.running().filter(j => !j.startedAt || j.startedAt >= since).length + (scheduled && scan.scheduledAt >= since ? 1 : 0)
+  return scan.running().filter(j => !j.startedAt || j.startedAt >= since).length
 }
 
 // ---------------------------------------------------------------- Stop

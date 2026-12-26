@@ -45,14 +45,8 @@ export async function decisionsTick(store: PmStore, notify: Notify = pushNotify,
   for (const d of ds) if (!ok.has(key(d))) ok.set(key(d), await allow(d.project, decisionEvent(d)).catch(() => false))
   const shown = ds.filter(d => ok.get(key(d)))
   // Told by a push of their own: a coordinator not answering (pmWakes.ts), a task that needs a person (pmNeedsHuman.ts).
-  // The task only mirrors the earliest need. Each attempt can have reached a device independently.
-  const person = new Set<string>()
-  for (const t of await store.tasks()) {
-    if (t.attempts) {
-      for (const a of t.attempts.list) if (a.needsHuman?.told) person.add(`${t.id}.${a.key}`)
-    } else if (t.needsHuman?.told) person.add(t.id)
-  }
-  const own = new Set(ds.filter(d => d.group === 'coordinator' || (d.group === 'agent' && person.has(d.attempt ? `${d.task}.${d.attempt}` : d.task!))).map(d => d.id))
+  const person = new Set((await store.tasks()).filter(t => t.needsHuman?.told).map(t => t.id))
+  const own = new Set(ds.filter(d => d.group === 'coordinator' || (d.group === 'agent' && person.has(d.task!))).map(d => d.id))
   const p = told && decisionsPush(shown, new Set([...told, ...own]))
   // The first look takes what waits as told before the restart.
   const fresh = shown.filter(d => !told?.has(d.id) && !own.has(d.id))

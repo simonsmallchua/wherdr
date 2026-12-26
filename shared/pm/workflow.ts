@@ -141,7 +141,6 @@ export interface TaskType {
   childType?: string // the type of the tasks this one proposes (a split)
   context?: ContextSpec // read-only context folders for its tasks (context.ts); a task's own setting wins
   allowNoChange?: boolean // its worker steps may end the task with nothing to change (noChange.ts); a step's own setting wins
-  attempts?: number // the most attempts one of its tasks may take, side by side (attempts.ts), 2 to 4; left out: none
   start?: string // the branch its tasks start from (origin's tip at their first start) instead of the working branch: a promotion
   steps: (Step | string)[] // a string reuses a shared step by its id
 }
@@ -369,8 +368,7 @@ export function validateTemplate(t: unknown, named?: readonly NamedAgent[]): Wor
   for (const [name, tt] of Object.entries(t.taskTypes)) {
     const path = `taskTypes.${name}`
     if (!isObj(tt)) { errs.push({ path, message: 'must be an object' }); continue }
-    checkKeys(tt, ['instructions', 'weight', 'guards', 'prefs', 'childType', 'context', 'start', 'allowNoChange', 'attempts', 'steps'], path, errs)
-    if (tt.attempts !== undefined && ![2, 3, 4].includes(tt.attempts as number)) errs.push({ path: `${path}.attempts`, message: 'must be 2, 3 or 4: the most attempts a task may take' })
+    checkKeys(tt, ['instructions', 'weight', 'guards', 'prefs', 'childType', 'context', 'start', 'allowNoChange', 'steps'], path, errs)
     if (tt.allowNoChange !== undefined && typeof tt.allowNoChange !== 'boolean') errs.push({ path: `${path}.allowNoChange`, message: 'must be true or false' })
     if (tt.start !== undefined && !(typeof tt.start === 'string' && isGitBranch(tt.start))) errs.push({ path: `${path}.start`, message: 'must be a branch name, such as develop' })
     if (tt.context !== undefined) { const c = readContext(tt.context); if (!c || isContextError(c)) errs.push({ path: `${path}.context`, message: c ? c.error : 'must be "all" or a list of member project keys' }) }

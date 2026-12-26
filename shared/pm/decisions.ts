@@ -2,7 +2,6 @@
 // it opens Tasks to review), the recommended answer first. Pure: the server
 // (server/utils/pmDecisions.ts) gathers the cards, tasks, coordinators and wakes.
 import type { NotificationEvent } from '../notificationRules'
-import { askingAttempts, openAttempts, racing, type AttemptKey } from './attempts'
 import type { Card } from './board'
 import type { Task, WaitKind } from './run'
 import type { Wake } from './wakes'
@@ -24,7 +23,6 @@ export interface Decision {
   group: DecisionGroup
   project: string
   task?: string
-  attempt?: AttemptKey
   title: string // the task's title, or the project's name
   text: string // what is asked
   kind?: WaitKind
@@ -41,7 +39,7 @@ export const decisionEvent = (d: Pick<Decision, 'group' | 'failed'>): Notificati
 
 export interface DecisionsInput {
   cards: Card[]
-  tasks: Pick<Task, 'id' | 'state' | 'waiting' | 'waitKind' | 'waitAt' | 'stopped' | 'attempts' | 'step'>[]
+  tasks: Pick<Task, 'id' | 'state' | 'waiting' | 'waitKind' | 'waitAt' | 'stopped'>[]
   coordinators: { project: string, name: string, coordinatorName?: string, proposal?: { at: number, said?: string } }[]
   wakes: Wake[]
   asks?: string[] // the projects whose coordinator is woken for an agent's question (its autopilot on, running, in its hours)
@@ -80,13 +78,6 @@ export function decisionsOf({ cards, tasks, coordinators, wakes, asks = [], now 
     const base = { project: c.project, task: c.id, title: c.title, at: c.state?.since ?? 0, ...(c.terminal ? { terminal: c.terminal } : {}) }
     // Stopped: how to go on is the only thing asked.
     if (t?.stopped) { out.push({ ...base, id: `stopped:${c.id}:${t.stopped.at}`, group: 'stopped', text: stoppedText(t.stopped), at: t.stopped.at }); continue }
-    // Each attempt that asks, by itself; and once, that all are over.
-    if (t && racing(t)) {
-      for (const { key, asks: a } of askingAttempts(t)) if (!heldBack({ waitKind: a!.kind, waitAt: a!.at }, asks.includes(c.project), now))
-        out.push({ ...base, id: `agent:${c.id}.${key}:${a!.kind}:${a!.at}`, group: 'agent', attempt: key, kind: a!.kind, text: `Attempt ${key.toUpperCase()} ${a!.text}` })
-      if (!openAttempts(t).length) out.push({ ...base, id: `attempts:${c.id}:${t.attempts!.list.map(a => a.run ?? '').join()}`, group: 'step', text: t.waiting?.split('\n')[0] ?? 'Its attempts are over', label: 'Open' })
-      continue
-    }
     if (t?.state === 'waiting' && t.waitKind && !heldBack(t, asks.includes(c.project), now))
       out.push({ ...base, id: `agent:${c.id}:${t.waitKind}`, group: 'agent', kind: t.waitKind, text: t.waiting?.split('\n')[0] || KIND_TEXT[t.waitKind] })
     const y = c.state?.yourTurn

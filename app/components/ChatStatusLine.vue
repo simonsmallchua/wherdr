@@ -5,11 +5,10 @@
 import type { BackgroundJob } from '#shared/types'
 
 // `background`: Claude's own count of its jobs ("1 shell"), when `jobs` is set.
-type ChatStatus = { typing: boolean, text: string, verb?: boolean, omp?: boolean, since?: number | null, error?: boolean, calm?: boolean, jobs?: boolean, background?: string, wake?: boolean }
+type ChatStatus = { typing: boolean, text: string, verb?: boolean, omp?: boolean, since?: number | null, error?: boolean, calm?: boolean, jobs?: boolean, background?: string }
 const props = defineProps<{ get: () => ChatStatus | null, paneId?: string }>()
 // `jobs`: the line opens the background jobs' sheet (BackgroundJobsSheet.vue).
-// `wake`: the Wake button of a sleeping agent.
-const emit = defineEmits<{ jobs: [], wake: [] }>()
+const emit = defineEmits<{ jobs: [] }>()
 const status = computed(() => props.get())
 
 // Exactly one job: the line names it (a shell by its description, an agent or a monitor by
@@ -53,7 +52,6 @@ onBeforeUnmount(stop)
       <i class="status-dot" />
       <UChatShimmer v-if="status.typing" :text="status.text" :duration="2.4" />
       <span v-else>{{ status.text }}</span>
-      <UButton v-if="status.wake" size="sm" color="neutral" variant="outline" class="mono-btn chat-status-wake" icon="i-lucide-sun" @click="emit('wake')">{{ t('Wake') }}</UButton>
     </template>
   </div>
 </template>

@@ -1,6 +1,40 @@
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { fixture, startCore } from './core'
+import { pdfSession } from './pdfAuth.mjs'
+
+test('stale sleep and parallel-attempt requests cannot act', async ({ request }) => {
+  const core = await startCore()
+  try {
+    const headers = { cookie: `hw_session=${pdfSession()}`, origin: core.url }
+    let paneId: string | undefined
+    await expect.poll(async () => {
+      const response = await request.get(core.url + '/api/state', { headers })
+      if (!response.ok()) return undefined
+      const { panes } = await response.json()
+      paneId = panes.find((pane: { coreAddress: string }) => pane.coreAddress === fixture.inventory.terminals[0]!.address)?.id
+      return paneId
+    }).toBeTruthy()
+    for (const route of ['sleep', 'wake']) {
+      const response = await request.post(`${core.url}/api/${route}`, { headers, data: { pane_id: paneId } })
+      expect(response.status()).toBe(503)
+      expect(await response.json()).toEqual({ error: 'Unavailable with herdr-core' })
+    }
+    const staleOptions = [
+      ['task-start', { attempts: [{}, {}] }],
+      ['answer', { attempt: 'b', at: 1, text: 'Proceed' }],
+      ['permission', { attempt: 'b', at: 1, allow: true }],
+    ] as const
+    for (const [route, options] of staleOptions) {
+      const response = await request.post(`${core.url}/api/pm/${route}`, { headers, data: { id: 'DEMO-1', ...options } })
+      expect(response.status()).toBe(400)
+      expect(await response.json()).toMatchObject({ code: 'bad_input' })
+    }
+    expect(core.calls.filter(call => call.method === 'terminal.run' || call.method === 'terminal.send')).toEqual([])
+  } finally {
+    await core.stop()
+  }
+})
 
 // v3 journey on core agents (CI on pull requests to v3): the home loads from the
 // fake core, the agent opens, a file attached from the conversation is put on its

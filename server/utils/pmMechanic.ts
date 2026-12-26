@@ -12,7 +12,7 @@ import { MAIN } from '../../shared/pm/coordinator'
 import { inMergeQueue, mergeAfterWake, mergeOrder, ordinal, queueOut } from '../../shared/pm/mergeQueue'
 import { awaitsHolder } from '../../shared/pm/blocked'
 import { caughtUpSettled, onEvent, reviewedCommit, waitsToMerge, type PlannedStep, type StepEvent } from '../../shared/pm/steps'
-import { attemptOfRun, racing, taskRun, taskWorker } from '../../shared/pm/attempts'
+import { taskRun, taskWorker } from '../../shared/pm/attempts'
 import { LABEL, followsPr, isLoginPrompt, refusedModelOf, linkedMerge, linkedPr, prLink, taskPlan, trustKeys, waitOf, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { agyTrustKeys } from './agyLaunch'
 import { PATH_SETUP } from './coreCreate'
@@ -23,7 +23,7 @@ import { actionRunning, prSeen, startAction } from './pmBoard'
 import type { PmStore } from './pmStore'
 import type { Pane } from '../../shared/types'
 import { prNow, requiredChecks } from '../../shared/pm/board'
-import { RoomTaken, exec, runOn, startTask, type PmLaunchDeps, launched } from './pmLaunch'
+import { exec, runOn, startTask, type PmLaunchDeps, launched } from './pmLaunch'
 import { busyNext, busyQueue, coordinatorStartRefusal, keepsBusy, AUTOPILOT_STARTED, UNCONFIRMED } from '../../shared/pm/autopilot'
 import { originOf, pacedStart, paceRefusal } from '../../shared/pm/pace'
 import { holdStart, paceOf, pilotOf, placeFor, throttleFor } from './pmPlace'
@@ -45,9 +45,6 @@ import { isRoomHold, waitsForRoom } from '../../shared/pm/placement'
 import { isThrottleHold, throttleOf } from '../../shared/pm/throttle'
 import { byBoardOrder } from '../../shared/pm/boardOrder'
 import { resumeTask } from './pmStop'
-import { attemptsTick } from './pmAttemptStart'
-import { attemptTerminal, clearAttempts, syncAttempts } from './pmAttemptWaits'
-import { attemptsUnseen } from '../../shared/pm/incidentWake'
 import { stoppedText } from '../../shared/pm/stop'
 import { isPaused, type Project } from '../../shared/pm/project'
 import { noteBack, noteStall } from './pmStall'
@@ -71,20 +68,17 @@ const TRUST_WAIT = 'The agent asks whether to trust a folder: answer it in its c
 export async function syncWaits(deps: PmLaunchDeps) {
   const { store } = deps
   const install = await store.install()
-  const before = (await store.tasks()).filter(racing)
   const { terminals } = await deps.call<{ terminals: (LabelledTerminal & { status?: { state?: string, msg?: string } })[] }>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000)
   const runs = await store.runs()
   const tasks = await store.tasks()
   // Runs at another trust box (a folder added with --add-dir, WHR-648): the user's to answer, their task waits.
   const trustAsked = new Set<string>()
   const trustedNow = new Set<string>()
-  const asking = (r: Run) => tasks.some(t => (t.run === r.id && t.waiting === TRUST_WAIT) || (racing(t) && t.attempts!.list.some(a => a.run === r.id && a.asks?.kind === 'permission')))
+  const asking = (r: Run) => tasks.some(t => t.run === r.id && t.waiting === TRUST_WAIT)
   // A new agent stopped on the folder trust dialog of its own worktree (no status yet; agy: blocked): "Yes".
   for (const run of runs.filter(r => r.terminal && r.state !== 'ended' && (Date.now() - r.startedAt < 10 * 60_000 || asking(r)))) {
     const term = terminals.find(x => x.address === run.terminal)
     if (!term || term.state === 'finished') continue
-    const race = before.find(t => t.id === run.task)
-    if ((race || run.variant) && (!attemptOfRun(race, run) || !attemptTerminal(install, run, term))) continue
     const agy = run.program === 'agy'
     if (agy ? (run.role !== 'worker' && run.role !== 'reviewer') || term.status?.state !== 'blocked' || trusted.has(run.id) : term.status?.state) continue
     const screen = String((await deps.call<{ text?: string }>('terminal.read', { terminal: run.terminal, lines: agy ? 0 : 40 }, 3000).catch(() => null))?.text || '')
@@ -97,9 +91,7 @@ export async function syncWaits(deps: PmLaunchDeps) {
     const task = await store.task(run.task)
     if (task) await store.logTask(task, 'engine', `trusted the task's worktree for the ${run.role} (${run.worktree})`)
   }
-  await syncAttempts(deps, before, runs, terminals, trustAsked, trustedNow, install)
   for (const task of tasks) {
-    if (racing(task)) continue
     const run = runs.find(r => r.id === task.run)
     // The blocked sample predates the keys we just sent for agy's trust menu.
     const term = run?.terminal && run.state !== 'ended' && !trustedNow.has(run.id) ? terminals.find(x => x.address === run.terminal) : undefined
@@ -140,7 +132,7 @@ const clearWait = async (store: PmStore, task: Task) => {
 // answer, a tell or a restart), without waiting for the engine's pass. Only
 // clears: a wait is set by syncWaits. One pass at a time.
 let clearing = false
-export async function clearGoneWaits(store: PmStore, panes: Pick<Pane, 'coreAddress' | 'wait'>[], call?: PmLaunchDeps['call']) {
+export async function clearGoneWaits(store: PmStore, panes: Pick<Pane, 'coreAddress' | 'wait'>[]) {
   if (clearing) return
   clearing = true
   try {
@@ -149,7 +141,6 @@ export async function clearGoneWaits(store: PmStore, panes: Pick<Pane, 'coreAddr
     if (!tasks.length) return
     const runs = await store.runs()
     for (const task of tasks) {
-      if (racing(task)) { await clearAttempts(store, task, runs, panes, call); continue }
       const run = runs.find(r => r.id === task.run)
       const pane = run?.terminal && run.state !== 'ended' ? panes.find(p => p.coreAddress === run.terminal) : undefined
       if (pane && !pane.wait) await clearWait(store, task)
@@ -183,11 +174,6 @@ async function refusedModel(deps: PmLaunchDeps, task: Task, run: Run, now = Date
 // order is the user's. One of them failed or stopped: it waits for the user, with why.
 // Started another way meanwhile (the user, the coordinator): the engine's own start is dropped, not logged as a failure.
 const startedElsewhere = (e: Error) => e instanceof HerdrError && e.code === 'busy'
-// The same, or an attempt leaves it no room (its card says so): tried again at a later tick.
-async function laterStart(store: PmLaunchDeps['store'], id: string, e: Error) {
-  if (e instanceof RoomTaken) await store.updateTask(id, t => (t.state === 'todo' && t.held !== e.message ? { ...t, held: e.message } : null))
-  return startedElsewhere(e)
-}
 
 // One project's starts failing (its workflow unreadable, ...): said once in its
 // log, and the other projects' starts go on.
@@ -245,7 +231,7 @@ export async function startChained(deps: PmLaunchDeps, now = Date.now()) {
     if (machines.has(placed.machine)) return
     machines.add(placed.machine)
     forgetMemory(placed.machine)
-    const r = await startTask(deps, next.id, { on: placed.machine }).catch(async (e: Error) => await laterStart(store, next.id, e) ? null : ({ ...next, state: 'waiting' as const, waiting: e.message }))
+    const r = await startTask(deps, next.id, { on: placed.machine }).catch((e: Error) => startedElsewhere(e) ? null : ({ ...next, state: 'waiting' as const, waiting: e.message }))
     if (!r) return
     if (!r.sameFiles) await store.logTask((await store.task(next.id))!, 'engine', r.state === 'working' ? `started: ${next.after} done` : `could not start after ${next.after}: ${r.waiting ?? r.held ?? ''}`)
     started.push(next.id)
@@ -304,7 +290,7 @@ export async function startHeld(deps: PmLaunchDeps, now = Date.now()) {
     const r = await (continueTask
       ? resumeTask(deps, t.id, 'continue', authorized ? { who: 'user' } : { who: 'coordinator', wake: true }, 'engine', true)
       : startTask(deps, t.id, { on, ...(manual?.anyway ? { anyway: true } : {}) }))
-      .catch(async (e: Error) => await laterStart(store, t.id, e) ? null : ({ ...t, state: 'waiting' as const, waiting: e.message }))
+      .catch((e: Error) => startedElsewhere(e) ? null : ({ ...t, state: 'waiting' as const, waiting: e.message }))
     if (!r) return
     if (!r.sameFiles) await store.logTask((await store.task(t.id))!, 'engine', r.state === 'working' ? (manual ? 'started: a machine is under the throttle' : authorized ? 'started: a machine is back' : t.autopilot && !(await launched(store, r)) ? UNCONFIRMED : AUTOPILOT_STARTED.room) : `could not start: ${r.waiting ?? r.held ?? ''}`)
     started.push(t.id)
@@ -530,14 +516,9 @@ export async function mechanicTick(deps: PmLaunchDeps, now = Date.now(), doing: 
   await stage('advanceTick', () => advanceTick(deps, now))
   // Before the chain: a resumed task's followers then see it working.
   const resumes = await stage('resumeInterrupted', () => resumeInterrupted(deps, now))
-  if (resumes) await stage('wakeIncidents', async () => {
-    const tasks = await store.tasks()
-    for (const i of await store.incidents()) if (!i.told && attemptsUnseen(i, tasks)) resumes.busy.add(i.id)
-    return wakeIncidents(deps, resumes.busy, now)
-  })
+  if (resumes) await stage('wakeIncidents', () => wakeIncidents(deps, resumes.busy, now))
   await stage('releaseIdle', () => releaseIdle(deps, now))
   await stage('resumeParked', () => resumeParked(deps, now))
-  await stage('attempts', () => attemptsTick(deps))
   await stage('startChained', () => startChained(deps, now))
   await stage('startHeld', () => startHeld(deps, now))
   await stage('syncFiles', () => syncFiles(deps, now))
@@ -570,7 +551,6 @@ async function followTask(deps: PmLaunchDeps, id: string, runs: Run[], now: numb
   const { task: current, p, t } = await store.taskWorkflow(id)
   if (!current) return
   let task = current
-  if (racing(task)) return
   if (task.state === 'todo' || task.step?.done) {
     prSeen.delete(task.id)
     if (task.queue) { const { queue: _, queueOut: __, ...t } = task; await store.saveTask(t) }
@@ -740,12 +720,11 @@ async function perform(deps: PmLaunchDeps, task: Task, run: Run, move: Move, f: 
       await deps.store.saveTask({ ...task, waitKind: undefined })
       const p = await deps.store.project(task.project)
       const throttle = p && await throttleFor(deps, p, task)
-      const queue = async (hold: string, retry: string) => {
-        await holdStart(deps.store, { ...task, waitKind: undefined }, 'engine', hold, { retry, startWait: { kind: 'manual' } })
-        return hold
+      if (throttle) {
+        await holdStart(deps.store, { ...task, waitKind: undefined }, 'engine', throttle.hold, { retry: throttle.waitFor, startWait: { kind: 'manual' } })
+        return throttle.hold
       }
-      if (throttle) return queue(throttle.hold, throttle.waitFor)
-      return startTask(deps, task.id).then(t => `the login is back; ${t.state}`, (e) => { if (e instanceof RoomTaken) return queue(e.message, run.machine); throw e })
+      return `the login is back; ${(await startTask(deps, task.id)).state}`
     case 'retry-action': case 'merge':
       return actionStarted(deps, task.id)
     case 'sync-push': {

@@ -1,8 +1,11 @@
-// { id, allow, attempt?, at? }: the user's answer to a task agent's permission request
-// (attempt, at: of a task with several attempts, the letter and time of the one that asked).
+// { id, allow }: the user's answer to a task agent's permission request.
 import { coreAdminDeps } from '../../utils/coreAdminDeps'
+import { HerdrError } from '../../utils/herdr'
 import { answerPermission } from '../../utils/pmPermission'
 import { pmStore } from '../../utils/pmStore'
 import { publicTask } from '../../../shared/pm/run'
 
-export default defineApi(async (_event, body) => ({ task: publicTask(await answerPermission({ ...coreAdminDeps(), store: pmStore() }, body.id, body.allow, { key: body.attempt, at: body.at })) }))
+export default defineApi(async (_event, body) => {
+  if (body.attempt !== undefined || body.at !== undefined) throw new HerdrError('bad_input', 'Unsupported permission target')
+  return { task: publicTask(await answerPermission({ ...coreAdminDeps(), store: pmStore() }, body.id, body.allow)) }
+})

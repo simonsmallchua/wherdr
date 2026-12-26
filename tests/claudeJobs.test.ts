@@ -140,7 +140,7 @@ describe('Jobs a woken coordinator still waits for', () => {
   })
 
   it('is not known with a line, or an answer to a call sent to the background, that it cannot read', async () => {
-    const files: Record<string, string> = {}, count = (name: string, lines: string[], ...more: [boolean?]) => { files[name] = `${lines.join('\n')}\n`; return openClaudeJobs(machine(files), name, since, ...more) }
+    const files: Record<string, string> = {}, count = (name: string, lines: string[]) => { files[name] = `${lines.join('\n')}\n`; return openClaudeJobs(machine(files), name, since) }
     const run = (text: string) => [use('t1', 'Bash', { command: 'x', run_in_background: true }), result('t1', text)]
     expect(await count('/a', run('Started in some new way'))).toBeNull()
     expect(await count('/b', [...shell('b1', 'x'), '{"type":"user"'])).toBeNull()
@@ -151,10 +151,6 @@ describe('Jobs a woken coordinator still waits for', () => {
       const [call, answer] = shell('b1', 'x')
       expect(await count(`/${timestamp}`, [call!, JSON.stringify({ ...JSON.parse(answer!), timestamp })]), timestamp).toBe(1)
     }
-    // A wake-up that Claude set itself.
-    const wake = [use('t2', 'ScheduleWakeup', { delaySeconds: 60 }), result('t2', 'Scheduled')]
-    expect(await count('/e', wake)).toBe(0)
-    expect(await count('/f', wake, true)).toBe(1)
   })
 
   it('is not known while the history before the tail is being read', async () => {

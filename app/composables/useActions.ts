@@ -78,7 +78,6 @@ export function statusKey(p: Pane) {
 }
 export function statusLabel(p: Pane) {
   if (!p.agent && !p.coreAddress) return 'Shell'
-  if (p.asleep === 'asleep') return t('Asleep')
   const s = statusKey(p)
   if (s === 'shell') return ''
   return t((STATUS[s] || STATUS.unknown!).label)

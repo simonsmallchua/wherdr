@@ -2,13 +2,12 @@
 // stay), takes a stopped one up again, and removes one never started. Never
 // merges, never deletes a branch; Archive removes the worktree (pmCleanup.ts).
 import { HerdrError } from './herdr'
-import { RoomTaken, startTask, type PmLaunchDeps } from './pmLaunch'
+import { startTask, type PmLaunchDeps } from './pmLaunch'
 import { cleanTask } from './pmCleanup'
 import { initialState, onEvent } from '../../shared/pm/steps'
 import { archivedStep, continueText, doneTurnRepair, stepShapeRepair, handoverText, removeRefusal, resumeRefusal, stopRefusal, stoppedTask, type Resume, type Stopper } from '../../shared/pm/stop'
 import { taskPlan, type Run, type Task } from '../../shared/pm/run'
-import { attemptNamed, ownLast, racing, taskWorker } from '../../shared/pm/attempts'
-import { pauseAttempt } from './pmAttemptStart'
+import { ownLast, taskWorker } from '../../shared/pm/attempts'
 import { killTerminal } from './pmProcs'
 import { keptSession, lostNote, noteSession } from './pmSession'
 import { roomParked, roomPauseRefusal, roomResumeText } from '../../shared/pm/park'
@@ -37,12 +36,9 @@ export async function stopTask(deps: PmLaunchDeps, id: unknown, by: Stopper, why
 
 // A coordinator pauses a started task to free its machine (task stop --for-room):
 // parked, its agents end, nothing asked of the user; resumeParked (pmPark.ts) takes it up again once there is room.
-// attempt: of a task with several, the one to pause (none: pauseAttempt picks it; the others go on).
-export async function pauseForRoom(deps: PmLaunchDeps, id: string, why: string, by: string, attempt?: string) {
+export async function pauseForRoom(deps: PmLaunchDeps, id: string, why: string, by: string) {
   const { store } = deps
   const { task, plan } = await load(deps, id)
-  if (racing(task)) return pauseAttempt(deps, task, attempt, why.trim().slice(0, 300) || 'no reason given', by)
-  if (attempt !== undefined) throw new HerdrError('refused', String(attemptNamed(task, attempt)))
   const holder = task.step ? currentStep(plan, task.step)?.holder : undefined
   const live = await Promise.all((await store.runs()).filter(r => r.task === task.id && r.state !== 'ended').map(r => noteSession(deps, r)))
   const worker = taskWorker(live, task)
@@ -92,8 +88,6 @@ export async function removeTask(deps: Pick<PmLaunchDeps, 'store'>, id: unknown,
 
 export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, by: Stopper, logBy: string, placed = false): Promise<Task> {
   const { store } = deps
-  // The user's own: the engine takes up again what they asked earlier under its own name (startHeld).
-  const force = logBy !== 'engine' && !(by.who === 'coordinator' && by.wake)
   const { task, plan, project } = await load(deps, id)
   const s = task.step!
   const refused = resumeRefusal(task, how, by, plan[s?.at ?? -1])
@@ -113,7 +107,7 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
     return store.logTask({ ...going, state: 'working', step: r.state }, logBy, `${plan[s.at]!.id}: taken as it is, ${next}`)
   }
   if (room) {
-    const queued = await startQueuedRevive(deps, task, true, force)
+    const queued = await startQueuedRevive(deps, task, true)
     if (queued) return queued
   }
   if (!placed && project) {
@@ -134,10 +128,7 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
   const resume = kept.session ? { resume: { session: kept.session, text: paused ? roomResumeText(room!) : continueText(task, worker!.instructions), program: worker!.program, agent: worker!.agent, model: worker!.model } } : {}
   // Paused, not stopped: still working, its worker started again (the same conversation when it can).
   if (paused) await store.saveTask(going)
-  let started = await startTask(deps, task.id, { handover, by: logBy, force, ...(paused ? { revive: true as const } : {}), ...resume }).catch(async (e) => {
-    if (paused && e instanceof RoomTaken) await store.saveTask(task) // paused still
-    throw e
-  })
+  let started = await startTask(deps, task.id, { handover, by: logBy, ...(paused ? { revive: true as const } : {}), ...resume })
   if (paused) {
     if (started.state !== 'working') started = await store.saveTask({ ...started, parked: room })
     else clearRoomWait(task.id, room!.on)

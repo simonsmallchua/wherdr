@@ -1,5 +1,5 @@
 // Removes the worktree of a done task (and its local branch once merged), on
-// each machine its worker ran on (it may have moved), one per attempt, with git worktree remove: forced only past its
+// each machine its worker ran on (it may have moved), with git worktree remove: forced only past its
 // own check that nothing changed or new is in it (WORKTREE_REMOVE_SCRIPT), never rm, once every process working in it is killed. Each removal, and each worktree kept with why, goes to the task's
 // log (shared/pm/cleanup.ts decides). Runs once a done task's agents have
 // ended (pmAdvance.ts), on Archive, and in
@@ -8,7 +8,7 @@ import { exec, runOn, type PmLaunchDeps } from './pmLaunch'
 import { contextBase, staleSnapshots } from '../../shared/pm/context'
 import { homeOf } from './coreCreate'
 import { taskPaths, taskPlan, type Run, type Task } from '../../shared/pm/run'
-import { folderTask, runFolder, taskWorker } from '../../shared/pm/attempts'
+import { taskWorker } from '../../shared/pm/attempts'
 import { cloneOn, type Project } from '../../shared/pm/project'
 import type { Template } from '../../shared/pm/workflow'
 import { cleanupOf, cleanupRefusal, factsRefusal, mergedCommit, parseFacts } from '../../shared/pm/cleanup'
@@ -157,10 +157,9 @@ async function clean(deps: Deps, id: string) {
   if (!task || !kind || task.cleanup?.done) return
   if (!p) return
   const runs = await store.runs()
-  // Its worker in each folder it had (one per machine, and per attempt), the one it is on last.
+  // Its worker on each machine it ran on, the one it is on last.
   const own = runs.filter(r => r.task === task.id && r.role === 'worker')
-  const place = (r: Run) => `${r.machine} ${runFolder(r)}`
-  const ran = [...new Set(own.map(place))].map(at => taskWorker(own.filter(r => place(r) === at), task)!)
+  const ran = [...new Set(own.map(r => r.machine))].map(m => taskWorker(own.filter(r => r.machine === m), task)!)
     .sort((a, b) => a.startedAt - b.startedAt)
   const finish = async (text?: string) => {
     const fresh = (await store.task(id)) ?? task
@@ -173,11 +172,10 @@ async function clean(deps: Deps, id: string) {
   }
   if (!ran.length) return finish() // never started: no worktree
   const said: string[] = []
-  const moved = ran.some(r => r.machine !== ran[0]!.machine), raced = ran.some(r => runFolder(r) !== task.id)
   for (const run of ran) {
     const r = await removeOf(deps, task, p, t, runs, run, kind === 'worktree+branch')
     if (!r) return
-    const at = [moved && (deps.machines().find(m => m.key === run.machine)?.label ?? run.machine), raced && `attempt ${folderTask(runFolder(run)).key.toUpperCase()}`].filter(Boolean).map(x => `${x}: `).join('')
+    const at = ran.length > 1 ? `${deps.machines().find(m => m.key === run.machine)?.label ?? run.machine}: ` : ''
     if ('kept' in r) return keep(at + r.kept)
     said.push(at + r.text)
   }

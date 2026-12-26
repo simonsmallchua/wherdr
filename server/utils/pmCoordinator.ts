@@ -30,7 +30,7 @@ import type { Template } from '../../shared/pm/workflow'
 import { allowedMachines, machineNamed, taskMachine, type Project } from '../../shared/pm/project'
 import { projectOf, showIds, shownKey, shownTaskId, storedTaskId } from '../../shared/pm/projectKey'
 import { modelRefusal, taskPlan, trustKeys, waitOf, type Task } from '../../shared/pm/run'
-import { attemptsText, taskRun } from '../../shared/pm/attempts'
+import { taskRun } from '../../shared/pm/attempts'
 import { isThrottleHold } from '../../shared/pm/throttle'
 import { HerdrError } from './herdr'
 import { cardNotesMessage, tellCardOutcome } from './cardOutcome'
@@ -39,11 +39,10 @@ import { answeredTask, clearQuestion } from './pmAnswer'
 import { PATH_SETUP, homeOf, launchFailure, machineOn, type CoreAdminDeps } from './coreCreate'
 import { startFailure } from './coreInput'
 import { deliverFirst, queuedFirst, startTurn } from './coordinatorFirst'
-import { CREATE_SCRIPT, RoomTaken, WRITE_SCRIPT, exec, launched, startTask } from './pmLaunch'
+import { CREATE_SCRIPT, WRITE_SCRIPT, exec, launched, startTask } from './pmLaunch'
 import { agyModelCheck, agyTrustKeys } from './agyLaunch'
 import { actionShell } from './pmActions'
 import { SCRIPT } from '../../shared/pm/actions'
-import { KEEP, KEEPER_ID, KEEPER_LABEL, keeperSetup, kept } from '../../shared/sleepKeeper'
 import { PR_FIELDS, prMergeAskRefusal, prMergeRefusal, type ContributorPr } from '../../shared/pm/contributorPr'
 import { countedCards, userEvent, userStep } from './pmBoard'
 import { ensureVisibility } from './pmVisibility'
@@ -51,8 +50,6 @@ import { refreshGit } from './pmFolder'
 import { boardOrder, orderTasks } from '../../shared/pm/boardOrder'
 import { moveTask } from './pmMove'
 import { endAgents, pauseForRoom, removeTask, resumeTask, stopTask } from './pmStop'
-import { startAgain, startAttempts } from './pmAttemptStart'
-import { readAttempt, tellAttempt } from './pmAttemptWaits'
 import { checkOnGithub } from './pmGhCheck'
 import { noteBack } from './pmStall'
 import { reviveWorker, startQueuedRevive } from './pmRelease'
@@ -186,7 +183,7 @@ const planOf = (t: Template, task: Task, p?: Project) => taskPlan(t, task, p)
 const summary = (t: Template | null, task: Task, p?: Project) => {
   const step = t ? currentStep(planOf(t, task, p), task.step ?? initialState()) : undefined
   const queued = task.state === 'todo' && (isThrottleHold(task.held) || !!task.startWait || !!task.recovery?.waits)
-  return { id: p ? shownTaskId([p], task.id) : task.id, title: task.title, type: task.type, state: task.step?.abandoned ? 'abandoned' : task.step?.done ? 'done' : task.stopped && !queued ? 'stopped' : task.state, ...(task.stopped && !queued ? { stopped: task.stopped } : {}), ...(queued && task.held ? { held: task.held } : {}), step: step?.id, holder: step?.holder, yourTurn: queued ? undefined : task.step?.yourTurn?.badge, ...(task.attempts ? { attempts: attemptsText(task) } : {}), tags: task.tags, links: task.links, ...(task.after ? { after: task.after } : {}), ...(task.parked ? { parked: { on: task.parked.on, need: task.parked.need } } : {}), ...(task.mergeAfter ? { mergeAfter: task.mergeAfter } : {}), ...(task.files ? { files: task.files } : {}), ...(task.sameFiles ? { sameFiles: task.sameFiles } : {}), ...(task.plan?.file ? { planFile: task.plan.file } : {}), ...(task.refs ? { refs: task.refs } : {}), ...(task.planTick ? { planTick: task.planTick } : {}) }
+  return { id: p ? shownTaskId([p], task.id) : task.id, title: task.title, type: task.type, state: task.step?.abandoned ? 'abandoned' : task.step?.done ? 'done' : task.stopped && !queued ? 'stopped' : task.state, ...(task.stopped && !queued ? { stopped: task.stopped } : {}), ...(queued && task.held ? { held: task.held } : {}), step: step?.id, holder: step?.holder, yourTurn: queued ? undefined : task.step?.yourTurn?.badge, tags: task.tags, links: task.links, ...(task.after ? { after: task.after } : {}), ...(task.parked ? { parked: { on: task.parked.on, need: task.parked.need } } : {}), ...(task.mergeAfter ? { mergeAfter: task.mergeAfter } : {}), ...(task.files ? { files: task.files } : {}), ...(task.sameFiles ? { sameFiles: task.sameFiles } : {}), ...(task.plan?.file ? { planFile: task.plan.file } : {}), ...(task.refs ? { refs: task.refs } : {}), ...(task.planTick ? { planTick: task.planTick } : {}) }
 }
 
 const queuedByThrottle = (hold: string) => `Queued behind the throttle: ${hold}. It starts by itself once an eligible machine drops below the throttle.`
@@ -328,11 +325,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
         }
         const { on } = goesTo(placed)
         if (on !== undefined) forgetMemory(on)
-        const started = await startTask(deps, t.id, { by, on, force: !wake }).catch(async (e) => {
-          if (e instanceof RoomTaken) await holdStart(store, t, by, e.message, { wake })
-          throw e
-        })
-        await store.logTask(started, by, 'started the task')
+        await store.logTask(await startTask(deps, t.id, { by, on }), by, 'started the task')
       }))
       if (split.adopted) await writeRoleFiles(deps, pk).catch(() => {})
       return split
@@ -505,7 +498,6 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
     }
     case 'tell': {
       const task = await taskOf(cmd.task)
-      if (task.attempts || cmd.attempt !== undefined) return tellAttempt(deps, task, cmd, by, `From the ${main ? 'main' : inScope(projects, scope, key) ? 'project' : `${shown(scope)} project`} coordinator: ${cmd.text}`, turn !== 'user')
       const specWhy = cmd.spec ? specChangeRefusal(turn) : undefined
       if (specWhy) throw new HerdrError('refused', specWhy)
       const preview = cmd.text.slice(0, 300)
@@ -584,7 +576,6 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
     }
     case 'read': {
       const task = await taskOf(cmd.task)
-      if (task.attempts || cmd.attempt !== undefined) return { task: p ? shownTaskId([p], task.id) : task.id, ...await readAttempt(deps, task, cmd.attempt, cmd.lines) }
       // The agent tell reaches (or the one asked), its latest run, ended or not.
       const runs = await store.runs()
       const holder = t && !task.step?.done ? currentStep(planOf(t, task, p), task.step ?? initialState())?.holder : undefined
@@ -610,16 +601,6 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       // The user's start goes past the autopilot's limits, and says so.
       const userLimits = wake ? undefined : await limits()
       const past = userLimits && pastLimit(pilot, userLimits.mine, userLimits.runs, now, userLimits.holds)
-      if (cmd.attempt !== undefined) {
-        const started = await startAgain(deps, task.id, cmd.attempt, who, by)
-        return { task: started, attempts: attemptsText(started), ...(past ? { note: `started; ${past}` } : {}) }
-      }
-      if (cmd.attempts !== undefined) {
-        const chain = coordinatorStartRefusal(pilot, task, userLimits?.mine ?? [], userLimits?.runs ?? [], now, wake, { holds: userLimits?.holds })
-        if (chain) throw new HerdrError('refused', chain)
-        const started = await startAttempts(deps, task.id, who, by, cmd.attempts, cmd.with)
-        return { task: started, attempts: attemptsText(started), ...(past ? { note: `started; ${past}` } : {}) }
-      }
       // A queued revive was already authorized; a retry is not a fresh start.
       const revived = await startQueuedRevive(deps, task)
       if (revived) {
@@ -641,10 +622,9 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       // Started in a wake: the autopilot's own task, which it may stop in a wake.
       if (wake && !task.autopilot) await store.saveTask({ ...(await store.task(task.id) ?? task), autopilot: true })
       const said = { ...(short ? { memory: `${short}: started anyway, as the user asked` } : {}), ...(past ? { note: `started; ${past}` } : {}) }
+      if (task.stopped) return { task: await resumeTask(deps, task.id, 'continue', who, by, true), ...said }
       if (on !== undefined) forgetMemory(on)
-      const started = await (task.stopped ? resumeTask(deps, task.id, 'continue', who, by, true) : startTask(deps, task.id, { by, on, startOn: requested, force: !wake })).catch((e) => { if (e instanceof RoomTaken) return e; throw e })
-      if (started instanceof RoomTaken) return { task: await holdStart(store, task, by, started.message, { asked: requested, wake }), held: `${started.message}. It starts by itself once there is room` }
-      if (task.stopped) return { task: started, ...said }
+      const started = await startTask(deps, task.id, { by, on, startOn: requested })
       if (started.sameFiles) return { task: started, held: `${sameFilesText(started.sameFiles)}: it starts by itself once that task no longer touches them` }
       return { task: await store.logTask(started, by, started.state === 'working' ? (!wake ? 'started the task' : await launched(store, started) ? AUTOPILOT_STARTED.wake : UNCONFIRMED) : `could not start the task: ${started.waiting ?? ''}`), ...said }
     })
@@ -730,7 +710,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
     case 'task check': return checkOnGithub(deps, (await taskOf(cmd.task)).id, by)
     case 'task stop': {
       const task = await taskOf(cmd.task)
-      if (cmd.forRoom) return { task: await pauseForRoom(deps, task.id, cmd.reason, by, cmd.attempt), paused: 'it goes on by itself once its machine has room' }
+      if (cmd.forRoom) return { task: await pauseForRoom(deps, task.id, cmd.reason, by), paused: 'it goes on by itself once its machine has room' }
       return { task: await stopTask(deps, task.id, { who: 'coordinator', wake: turn !== 'user' }, cmd.reason, by) }
     }
     case 'task move': {
@@ -1234,15 +1214,14 @@ export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAg
   // Codex takes one [PROMPT] argument: its messages go as one.
   const argv = asArg && prompt.length ? withFirstMessage(program, c.argv, prompt.join('\n\n')) : c.argv
   const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
-  const keeper = kept(program) ? `${KEEPER_ID}${randomBytes(16).toString('hex')}` : undefined
   // One start at a time (coordinatorFirst.ts): the one before is up first.
   const up = await startTurn(deps)
   let address: string
   try {
     address = (await deps.call<{ address: string }>('terminal.run', {
       cwd: c.folder, ...(c.on ? { on: c.on } : {}), no_parent: true, wait: false, env: c.env,
-      labels: { 'wherdr.install': await deps.store.install(), 'wherdr.coordinator': key, ...(keeper ? { [KEEPER_LABEL]: keeper } : {}) },
-      line: `${PATH_SETUP}; export PATH=${quote(`${c.folder}/bin`)}:"$PATH"; ${keeper ? `${keeperSetup(keeper)}; exec ${KEEP}` : 'exec'} ${argv.map(quote).join(' ')}`,
+      labels: { 'wherdr.install': await deps.store.install(), 'wherdr.coordinator': key },
+      line: `${PATH_SETUP}; export PATH=${quote(`${c.folder}/bin`)}:"$PATH"; exec ${argv.map(quote).join(' ')}`,
     }, 30000)).address
     // Only trust the coordinator's own folder, not a project it can read.
     void answerOwnTrust(deps, address, c.folder, agy).catch(() => {})

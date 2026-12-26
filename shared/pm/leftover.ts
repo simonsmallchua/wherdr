@@ -3,8 +3,8 @@
 import { cleanupRefusal } from './cleanup'
 import type { Run, Task } from './run'
 
-// Where the work of a folder is saved, in the clone it belongs to: named after the
-// folder, so an attempt's (WH-9.b) has its own. No push or clone takes it (only --mirror).
+// Saved work is named after its folder in the clone it belongs to.
+// No push or clone takes it (only --mirror).
 export const ARCHIVE = 'refs/wherdr-archive/'
 // Its second name, made before the folder is moved: one that is lost or changed loses nothing.
 export const ARCHIVE_COPY = 'refs/wherdr-archive-copy/'

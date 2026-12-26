@@ -19,10 +19,8 @@ import { machineOn } from './coreCreate'
 import { HerdrError } from './herdr'
 import { hearsWakes } from './pmCoordinatorRest'
 import { limitOf, readAccounts, type IncidentDeps } from './pmIncidents'
-import { RoomTaken, exec, startTask, type PmLaunchDeps } from './pmLaunch'
+import { exec, startTask, type PmLaunchDeps } from './pmLaunch'
 import { killTerminal } from './pmProcs'
-import { attemptTerminal } from './pmAttemptWaits'
-import { inAttemptWorktree } from './pmAttempts'
 import { keptSession, lostNote } from './pmSession'
 import { holdStart, paceOf, placeFor } from './pmPlace'
 import { forgetMemory } from './pmMemory'
@@ -49,54 +47,16 @@ const LOGIN_PROGRAMS = ['claude', 'codex']
 // would never be seen: the task waits for the user like any prompt, and goes on
 // when they answer).
 export async function loginExpired(deps: PmLaunchDeps, task: Task, run: Run, now = Date.now()) {
-  const i = await loginIncident(deps, task, run, now)
-  if (!i) return false
-  const t = await interruptTask(deps, task, i, now)
-  await deps.store.logTask(t, 'engine', `incident ${i.id} on ${i.label}: ${run.program}'s login expired; restarted once the login is renewed`)
-  return true
-}
-
-// That incident, with this run in it; undefined: as loginExpired's false.
-export async function loginIncident(deps: PmLaunchDeps, task: Task, run: Run, now = Date.now()): Promise<Incident | undefined> {
-  if (!LOGIN_PROGRAMS.includes(run.program)) return
+  if (!LOGIN_PROGRAMS.includes(run.program)) return false
   const { store } = deps
   const tasks = await store.tasks()
-  const i = (await store.incidents()).find(x => x.cause === 'login' && x.machine === run.machine && x.program === run.program && !x.renewed && isOpen(x, tasks))
+  let i = (await store.incidents()).find(x => x.cause === 'login' && x.machine === run.machine && x.program === run.program && !x.renewed && isOpen(x, tasks))
   const label = deps.machines().find(m => m.key === run.machine)?.label ?? (run.machine || 'this machine')
   if (i) await store.linkIncident(i.id, task.id, run.id)
-  return i ?? (await store.addIncidents([{ at: now, machine: run.machine, label, cause: 'login', program: run.program, evidence: [`${task.id} ${run.role}: its terminal shows the login prompt at ${new Date(now).toISOString()}`], tasks: [task.id], runs: [run.id] }]))[0]!
-}
-
-// Whether what took an attempt's agent is over (rest: pmAttemptStart.ts), its machine in reach; else what it waits for.
-export async function attemptWaitsFor(deps: IncidentDeps, rest: { cause: Incident['cause'], id?: string, at: number }, run: Run, now = Date.now()): Promise<string | undefined> {
-  const label = deps.machines().find(m => m.key === run.machine)?.label || run.machine || 'its machine'
-  try { machineOn(deps, run.machine) } catch { return `Waits for ${label} (offline)` }
-  const limited = rest.cause === 'limit' && !!limitOf(await readAccounts(deps))(run.program, run.machine, now)
-  const login = rest.cause === 'login' ? (await deps.store.incidents()).find(i => i.id === rest.id) : undefined
-  if (causeGone(rest, { online: true, limited, renewed: login && await renewedAt(deps, login) })) return
-  return limited ? `Waits for ${run.program}'s limit to reset on ${label}` : `Waits for a login: ${run.program} on ${label}`
-}
-
-// A gone worker herdr-core takes up again by itself (a kept terminal, as resumeInterrupted): where it runs now, or
-// 'wait', not there yet. A plain shell where it was goes; undefined: it is started again.
-export async function backByCore(deps: IncidentDeps, worker: Run): Promise<string | undefined> {
-  const install = await deps.store.install(), terminals = await liveTerminals(deps, install).catch(() => null)
-  if (!terminals) return 'wait'
-  const live = terminals.filter(t => t.state !== 'finished' && t.labels?.[LABEL.run] === worker.id)
-  const kept = live[0]
-  if (kept) {
-    if (live.length !== 1 || !attemptTerminal(install, { ...worker, terminal: kept.address }, kept) || !inAttemptWorktree(worker, kept)) return 'wait'
-    if (kept.address !== worker.terminal) {
-      // A moved terminal must not displace a live worker or cross to another machine.
-      const host = (address: string) => address.slice(0, address.lastIndexOf('/') + 1)
-      if ((worker.terminal && host(kept.address) !== host(worker.terminal))
-        || terminals.some(t => t.state !== 'finished' && t.address === worker.terminal)
-        || (await deps.store.runs()).some(r => r.id !== worker.id && r.state !== 'ended' && r.terminal === kept.address)) return 'wait'
-    }
-  }
-  const holds = kept && keptHolds(worker, kept)
-  if (holds === 'shell') await killTerminal(deps, kept!.address).catch(() => {})
-  return holds === 'wait' ? 'wait' : holds === 'agent' ? kept!.address : undefined
+  else i = (await store.addIncidents([{ at: now, machine: run.machine, label, cause: 'login', program: run.program, evidence: [`${task.id} ${run.role}: its terminal shows the login prompt at ${new Date(now).toISOString()}`], tasks: [task.id], runs: [run.id] }]))[0]!
+  const t = await interruptTask(deps, task, i, now)
+  await store.logTask(t, 'engine', `incident ${i.id} on ${label}: ${run.program}'s login expired; restarted once the login is renewed`)
+  return true
 }
 
 // The login renewed on the machine: its credentials file changed after the incident (mtime in seconds).
@@ -149,7 +109,7 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
   let accounts: Awaited<ReturnType<typeof readAccounts>> | undefined
   let incidents: Incident[] | undefined
   const renewals: Record<string, number | undefined> = {}
-  let live: KeptTerminal[] | undefined, install: string | undefined
+  let live: KeptTerminal[] | null | undefined, install: string | undefined
   for (const t of resumeOrder(await store.tasks())) {
     const r = t.recovery!
     const worker = taskWorker(runs, t)
@@ -170,8 +130,16 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
     let kept: KeptTerminal | undefined
     if (worker && r.run === worker.id && worker.state === 'ended' && r.cause !== 'login') {
       install ??= await store.install()
-      live ??= await liveTerminals(deps, install).catch(() => []) ?? []
+      if (live === undefined) live = await liveTerminals(deps, install).catch(() => null)
+      if (!live) { busy.add(r.incident); continue }
       kept = resumedByCore(worker, live, install)
+      // Never adopt or kill a terminal claimed by another run.
+      if (kept && ((kept.labels?.[LABEL.task] && kept.labels[LABEL.task] !== worker.task)
+        || (kept.labels?.[LABEL.role] && kept.labels[LABEL.role] !== worker.role)
+        || runs.some(other => other.state !== 'ended' && other.terminal === kept!.address))) {
+        busy.add(r.incident)
+        continue
+      }
     }
     const holds = kept && worker ? keptHolds(worker, kept) : undefined
     // Not respawned yet: a start now would make a second worker beside the one it resumes.
@@ -180,7 +148,7 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
     if (kept && holds === 'shell') await killTerminal(deps, kept.address).catch(() => {})
     const back = holds === 'agent' ? kept : undefined
     if (back && worker) {
-      await store.saveRun({ ...worker, terminal: back.address, state: 'running', endedBy: undefined })
+      await store.saveRun({ ...worker, terminal: back.address, state: 'running', endedBy: undefined, recoveredIncident: r.incident })
       const going = await store.saveTask({ ...t, state: 'working', waiting: undefined, held: undefined, run: worker.id, recovery: { ...r, waits: undefined, resumedAt: now } })
       await store.logTask(going, 'engine', `herdr-core resumed its worker after incident ${r.incident}: not started again`)
       resumed.push(t.id)
@@ -202,7 +170,7 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
       if (stuck.terminal) await killTerminal(deps, stuck.terminal).catch(() => {})
       await store.saveRun({ ...stuck, state: 'ended', endedBy: 'exit' })
     }
-    const { waits } = await paceOf(store, p, t, now), placed = await placeFor(deps, t, { waits })
+    const placed = await placeFor(deps, t, { waits: (await paceOf(store, p, t, now)).waits })
     if ('hold' in placed) {
       if (isThrottleHold(placed.hold) || t.state === 'todo') {
         await holdStart(store, t, 'engine', placed.hold)
@@ -215,10 +183,8 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
     forgetMemory(placed.machine)
     // Not waiting any more: a failed start is the user's, never tried again in a loop.
     const fresh = await store.saveTask({ ...t, held: undefined, recovery: { ...r, waits: undefined, resumedAt: now } })
-    // An attempt leaves it no room there: as it was, for the next tick.
-    const again = async (e: Error) => { if (e instanceof RoomTaken) await store.saveTask({ ...t, held: e.message }); throw e }
     if (!r.run || !worker) {
-      const res = await startTask(deps, t.id, { on: placed.machine }).catch(again).catch((e: Error) => (e instanceof HerdrError && e.code === 'busy' ? null : store.saveTask({ ...fresh, state: 'waiting', waiting: e.message })))
+      const res = await startTask(deps, t.id, { on: placed.machine }).catch((e: Error) => (e instanceof HerdrError && e.code === 'busy' ? null : store.saveTask({ ...fresh, state: 'waiting', waiting: e.message })))
       if (!res) continue
       // Out of reach again: held by machineHold (its log says so).
       if (res.state !== 'working' && (res.recovery?.waits || res.machineWait)) continue
@@ -233,7 +199,7 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
     const session = kin.session ? { session: kin.session, text: said ?? resumeText(r, worker.instructions), program: worker.program, agent: worker.agent, model: worker.model } : undefined
     const handover = handoverText({ ...fresh, stopped: { by: 'the engine', why: interruptedWhy(r), at: now } }, plan, worker.branch)
       + (said && !session ? `\nWhat to do now:\n\n${said}\n` : '')
-    const res = await startTask(deps, t.id, { handover, ...(session ? { resume: session } : {}) }).catch(again).catch(async (e: Error) => {
+    const res = await startTask(deps, t.id, { handover, ...(session ? { resume: session } : {}) }).catch(async (e: Error) => {
       // Started another way meanwhile (the user, the coordinator): nothing to do.
       if (e instanceof HerdrError && e.code === 'busy') return null
       // Its machine out of reach again: not a failed resume, it waits for the engine still (no wake).

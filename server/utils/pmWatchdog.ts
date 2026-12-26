@@ -5,7 +5,7 @@
 // refused: the status line says why; at the second failure the coordinator is
 // woken once. The rules are in shared/pm/watchdog.ts.
 import { LABEL, staleStarts, taskPlan, type LabelledTerminal, type Task } from '../../shared/pm/run'
-import { racing, taskRun, taskWorker } from '../../shared/pm/attempts'
+import { taskRun, taskWorker } from '../../shared/pm/attempts'
 import { MACHINE_OFFLINE, MACHINE_PAUSED } from '../../shared/pm/release'
 import { isReadHold } from '../../shared/pm/sentinel'
 import { AGENTLESS_WHY, agentlessText, agentNeeded, reviewRestartRefusal, reviewRestarted, watchAgent, watchFailed, type AgentWatch } from '../../shared/pm/watchdog'
@@ -14,7 +14,7 @@ import { showIds } from '../../shared/pm/projectKey'
 import { reviveWorker } from './pmRelease'
 import { HerdrError } from './herdr'
 import { killTerminal } from './pmProcs'
-import { adoptAttemptStart, type PmLaunchDeps } from './pmLaunch'
+import type { PmLaunchDeps } from './pmLaunch'
 import { holdStart, throttleFor } from './pmPlace'
 
 // Task id → its missing agent's watch. In memory: a restart starts the minutes again.
@@ -56,12 +56,6 @@ export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: st
   const { terminals } = await deps.call<{ terminals: LabelledTerminal[] }>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000)
   // A start never confirmed: its terminal adopted by its labels, else the run ends (lost).
   for (const f of staleStarts(await store.runs(), terminals, install, now)) {
-    if (f.state === 'running' && f.run.variant) {
-      await adoptAttemptStart(deps, install, f.run, terminals.find(t => t.address === f.terminal))
-      continue
-    }
-    // An attempt's on a machine out of reach may run all the same: it waits for that machine (pmAttemptStart.ts).
-    if (f.state !== 'running' && f.run.variant && !deps.machines().some(m => m.key === f.run.machine && (m.local || m.status === 'online'))) continue
     await store.saveRun(f.state === 'running' ? { ...f.run, terminal: f.terminal, state: 'running' } : { ...f.run, state: 'ended', endedBy: f.state })
   }
   const runs = await store.runs(), restarted: string[] = []
@@ -70,7 +64,7 @@ export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: st
     const [templates, tasks] = await Promise.all([Promise.all(projects.map(async p => [p.key, await read.workflow(p.key).catch(() => null)] as const)), read.tasks()])
     return { projects, workflows: new Map(templates), tasks }
   })
-  for (const task of tasks.filter(x => !racing(x))) {
+  for (const task of tasks) {
     const p = projects.find(x => x.key === task.project), t = workflows.get(task.project)
     const role = p && t ? agentNeeded(task, taskPlan(t, task, p)) : undefined
     const run = role && taskRun(runs, task, role)

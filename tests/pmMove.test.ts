@@ -26,7 +26,7 @@ const ID = 'CO-1'
 let root = ''
 let store: ReturnType<typeof createPmStore>
 let terms: Record<string, { state: string, on?: string, line: string, labels: Record<string, string>, pid?: number, reason?: string, foreground?: { argv: string[] } }>
-let ready = '', memory = '', hold: Promise<void> | undefined, killFails = false, startFails = false, slowKill: (() => void) | undefined
+let ready = '', hold: Promise<void> | undefined, killFails = false, startFails = false, slowKill: (() => void) | undefined
 let status: string | undefined, unlisted: boolean // herdr-core has lost machine-b, wherdr not yet
 // What a call does instead of answering: thrown, or run first.
 let meet: Record<string, ((p: Record<string, unknown>) => void) | undefined>
@@ -63,7 +63,6 @@ const call = async (method: string, p: Record<string, unknown>) => {
   const answer = (out: string) => ({ code: 0, stdout: Buffer.from(out).toString('base64') })
   if (script.includes('wherdr-ready-check')) return answer(ready === 'clone missing' ? ready : readyRows(p.argv as string[], ready.replace('ORIGIN', path.join(root, 'origin.git'))))
   if (script.includes('command -v "$')) return answer('claude\nomp\ncodex')
-  if (script.includes('cat /proc/meminfo')) return answer(memory)
   if (script.includes('MemAvailable') || (script.includes('ps -') && !/worktree|claude\/sessions/.test(script))) return answer('')
   const r = spawnSync(cmd!, args, { env: { ...env, HOME: p.on ? homes.b : homes.host }, maxBuffer: 8e6, input: Buffer.from(String(p.input ?? ''), 'base64') })
   return { code: r.status, stdout: r.stdout.toString('base64'), stderr: r.stderr.toString('base64') }
@@ -82,7 +81,6 @@ beforeEach(async () => {
   exits.clear()
   exitCode = 1
   ready = 'clone ok ORIGIN\npush ok\nagent:claude ok\ndisk ok 9999999\nend'
-  memory = ''
   hold = slowKill = status = undefined
   killFails = startFails = unlisted = false
   const origin = path.join(root, 'origin.git')
@@ -387,24 +385,6 @@ it.each([
   await move('b').catch(() => {}) // the refusal released its hold
 })
 const hostBranch = () => git(hostTree, 'symbolic-ref', '--short', 'HEAD')
-
-it('beside an attempt on a machine too small for two: a coordinator\'s move comes back, and waits there for one too; the user\'s goes', async () => {
-  await store.addTask({ project: 'CO', title: 'Other', type: 'simple' })
-  await store.updateTask('CO-2', t => ({ ...t, state: 'working', step: (t.step ?? { at: 1, started: true, rounds: {}, proofs: {}, since: 1 }) as typeof t.step, attempts: { from: 'x', at: 1, by: 'user', list: [{ key: 'a', state: 'working', run: 'other-b' }, { key: 'b', state: 'working', run: 'other-' }] } }))
-  const attempt = (machine: string, variant: 'a' | 'b') => ({ id: `other-${machine}`, task: 'CO-2', role: 'worker' as const, program: 'claude', model: 'opus', machine, worktree: '/x', branch: 'x', instructions: '/x/i.md', attempt: 1, state: 'running' as const, startedAt: 1, variant })
-  for (const run of [attempt('b', 'a'), attempt('', 'b')]) await store.saveRun(run)
-  memory = `MemTotal: ${2 * 1024 * 1024} kB\nMemAvailable: ${2 * 1024 * 1024} kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n`
-  forgetMemory(''); forgetMemory('b')
-  await (await moveTask(deps(), ID, 'b', { by: 'coordinator CO', why: 'x' })).done
-  expect([live(), (await task()).move?.waits]).toEqual([[], 'Waits for room: an attempt at another task took its place'])
-  await recoverMoves(deps())
-  expect(live()).toEqual([])
-  await store.saveRun({ ...attempt('', 'b'), state: 'ended', endedBy: 'released' })
-  await recoverMoves(deps())
-  expect([live(), (await task()).machine, (await task()).state]).toEqual([['t2'], '', 'working'])
-  await move()
-  expect([live(), (await task()).machine]).toEqual([['machine-b/t3'], 'b'])
-})
 
 it('refused where it already is, on a machine not allowed, and while it waits for the user', async () => {
   await expect(moveTask(deps(), ID, '')).rejects.toThrow('already there')
