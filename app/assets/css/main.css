@@ -515,7 +515,9 @@ body.short-bottom { --safe-bottom: 0px; }
 .state-group.blocked > .subgroup-title, .status-group.blocked > .group-title { color: var(--blocked); }
 .state-group.working > .subgroup-title, .status-group.working > .group-title { color: var(--working); }
 .state-group.ready > .subgroup-title, .status-group.ready > .group-title { color: var(--done); }
-.status-group > .group-title::before { background: currentColor; }
+/* A state's square starts its heading at the left edge, like the badge above and the rows below. */
+.status-group > .group-title::before { content: none; }
+:is(.subgroup-title, .status-group > .group-title) > .card-state { justify-items: start; }
 .agent-group.blocked .group-title { color: var(--rose); }
 .agent-group.blocked .group-title::before { background: var(--rose); }
 /* Home's attention cards (ReviewCard, NeedsYouCard): a full-width row with a blocked-colored left rule. */
