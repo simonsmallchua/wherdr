@@ -829,7 +829,7 @@ describe('role files', () => {
     expect(runs[0]).toMatchObject({ cwd: '/h/.wherdr/pm/coordinators/CO', labels: { 'wherdr.coordinator': 'CO' }, env: { DISABLE_AUTOUPDATER: '1', WHERDR_URL: urls.local } })
     // Through its keeper, named by the terminal's label (shared/sleepKeeper.ts).
     const keeper = (runs[0]!.labels as Record<string, string>)[KEEPER_LABEL]!
-    expect(keeper).toMatch(/^s[0-9a-f]{32}$/)
+    expect(keeper).toMatch(/^z[0-9a-f]{32}$/)
     expect(runs[0]!.line).toContain(`export PATH='/h/.wherdr/pm/coordinators/CO/bin':"$PATH"; ${keeperSetup(keeper)}; exec ${KEEP} 'claude' '--model' 'opus' '--add-dir' '/src/co'`)
     const fresh = (runs[0]!.env as { WHERDR_PM_TOKEN: string }).WHERDR_PM_TOKEN
     await refused(cli(['list']), 'Unknown coordinator token')

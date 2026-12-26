@@ -71,18 +71,27 @@ export function inputBox(ansi: string): string | null {
 }
 
 // What is typed in the input field of Claude, Codex ("› ") or omp ("╰─ "), '' when empty, null when
-// not found. omp's grey suggestion is no dim text: its cursor stays before it, and its colour is one
-// of its status line's (the line above).
+// not found or not told from what is under it. omp's grey suggestion is no dim text: its cursor stays
+// before it, and its colour is one of its status line's (the line above).
 export function ownInput(ansi: string, program: string): string | null {
   if (program === 'claude') return inputBox(ansi)
-  const lines = ansi.split('\n'), plain = lines.map(l => l.replace(SGR, '').replace(/[\r\u001b].*$/, ''))
-  const mark = program === 'codex' ? '› ' : '╰─ ', at = plain.findLastIndex(l => l.startsWith(mark))
+  const lines = ansi.split('\n'), bare = (l: string) => l.replace(SGR, '').replace(/[\r\u001b].*$/, '').trimEnd(), plain = lines.map(bare)
+  const mark = program === 'codex' ? '›' : '╰─', at = plain.findLastIndex(l => l === mark || l.startsWith(`${mark} `))
   if (at < 0) return null
-  if (program === 'codex') return undimmed(lines[at]!).replace(/^› ?/, '').replace(/[\r\u001b].*$/, '').trim()
-  const text = plain[at]!.slice(mark.length).replace(/[\s─╯]+$/, '')
-  const color = lines[at]!.slice(0, lines[at]!.indexOf(text[0] ?? '\n', lines[at]!.indexOf(mark.trim()) + 2)).match(COLOR_SGR_ALL)?.at(-1)
+  while (plain.length > at + 1 && !plain.at(-1)) plain.pop()
+  if (program === 'codex') {
+    // Its rows, an empty one, then its footer.
+    const foot = plain.lastIndexOf('')
+    if (foot <= at || !plain.slice(foot + 1).some(l => /^\s.* · |for shortcuts|context left/.test(l))) return null
+    return lines.slice(at, foot).map((l, i) => bare(undimmed(l)).slice(i ? 0 : 1).trim()).join('\n').trim()
+  }
+  const text = plain[at]!.slice(mark.length + 1).replace(/[\s─╯]+$/, '')
+  // Its other rows are indented; what an extension shows under the field is not.
+  const more = plain.slice(at + 1).filter(l => /^\s/.test(l)).map(l => l.trim())
+  if (more.length) return [text, ...more].join('\n').trim()
+  const color = lines[at]!.slice(0, lines[at]!.indexOf(text[0] ?? '\n', lines[at]!.indexOf(mark) + 2)).match(COLOR_SGR_ALL)?.at(-1)
   const cursor = [...ansi.matchAll(CURSOR)].at(-1)?.[1]
-  return text && color && cursor === String(mark.length + 1) && lines[at - 1]?.includes(color) ? '' : text
+  return text && color && cursor === String(mark.length + 2) && lines[at - 1]?.includes(color) ? '' : text
 }
 const COLOR_SGR_ALL = new RegExp(COLOR_SGR, 'g')
 const CURSOR = new RegExp(`${ESC}\\[\\d+;(\\d+)H`, 'g')

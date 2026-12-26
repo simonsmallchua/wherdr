@@ -173,7 +173,15 @@ const quiet = (p: Pane | undefined) => !!p && (p.status === 'idle' || p.status =
 const calm = (deps: Deps, c: Coord) => !typingInto(c.terminal!) && !isStarting(c.project) && !c.undelivered?.queued && !c.proposal
   && quiet(deps.panes().find(p => p.coreAddress === c.terminal))
 // Its wakes are over and it proposes nothing.
-const settled = async ({ store }: Deps, key: string) => wakesSettled(await store.wakes(), key) && !(await store.automations(key)).proposals?.some(p => !p.outcome)
+const settled = async ({ store }: Pick<Deps, 'store'>, key: string) => wakesSettled(await store.wakes(), key) && !(await store.automations(key)).proposals?.some(p => !p.outcome)
+
+// What the coordinator (or Alfred) in this terminal waits for outside its conversation: a proposal to answer, a
+// wake or a first message on its way. null: no such coordinator is known.
+export async function coordinatorOpen(deps: Pick<Deps, 'store'>, terminal: string): Promise<{ open: boolean, elsewhere: readonly Elsewhere[] } | null> {
+  const c = (await deps.store.coordinators()).find(c => c.terminal === terminal)
+  if (!c) return null
+  return { open: isStarting(c.project) || !!c.undelivered?.queued || !!c.proposal || !(await settled(deps, c.project)), elsewhere: c.elsewhere ?? [] }
+}
 
 // Terminal → since when it is seen at rest. In memory: a restart starts it again.
 const restSince = new Map<string, number>()

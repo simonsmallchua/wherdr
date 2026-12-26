@@ -1,127 +1,50 @@
 // Put to sleep: an agent at rest is ended, its memory given back, while its keeper
 // (shared/sleepKeeper.ts) holds its terminal and starts the same conversation again with the next
 // message. Only the user's click does it, never a rule. Whatever cannot be read counts as not at rest.
-// Its input is what could lose a message: the agent is frozen first, so that what comes stays
-// unread in its terminal, where the keeper finds it. Unread input, or a state or a screen that moved
-// since a moment before the freeze, and the agent goes on. Should wherdr stop halfway, the keeper lets
-// it go on (HOLD).
+// Its input is what could lose a message. The keeper first holds back what comes: it stays unread in
+// the terminal, and goes to the agent after, or wakes it. Then the agent must draw its screen again, asked
+// by a change of its size: by then it has dealt with all it read before, and its screen shows it. Only then
+// is it looked at, and frozen if it read nothing since. Its conversation is read once it is frozen, the very
+// one it is in. Should wherdr stop halfway, the keeper lets it go on (HOLD). What runs there: sleepScript.ts.
 import { asksIn } from '../../shared/questions'
 import { isAgentMessage } from '../../shared/agentMessage'
+import { answeredElsewhere, type Elsewhere } from '../../shared/pm/elsewhere'
 import { programRuns, type CoreTerminal } from '../../shared/coreInventory'
 import { quote } from '../../shared/codexLaunch'
-import { HOLD, KEEP, KEEPER_LABEL, SESSION_LABEL, SLEEP_DIR, asleepOf, canSleep, sleepRecord } from '../../shared/sleepKeeper'
-import type { Pane } from '../../shared/types'
+import { HOLD, KEEP, KEEPER_LABEL, SESSION_LABEL, asleepOf, canSleep, sleepRecord } from '../../shared/sleepKeeper'
+import type { ChatItem, Pane } from '../../shared/types'
 import type { CoreAdminDeps } from './coreCreate'
+import { pasting } from './coreDraft'
 import { failure } from './coreInput'
 import { machineOfAddress } from './coreTranscripts'
 import { HerdrError } from './herdr'
 import { exec } from './pmLaunch'
+import { SCRIPT } from './sleepScript'
 import { inTurn, typingInto } from './terminalTurns'
 import { ownInput } from './unqueue'
 
 export type SleepDeps = Pick<CoreAdminDeps, 'call' | 'panes' | 'machines' | 'chat' | 'openJobs' | 'settle'> & {
   /** The colored screen of a terminal (corePaint). */
   paint: (address: string) => Promise<string>
-  /** How long it must not have moved before the freeze. */
-  stillMs?: number
+  /** What a coordinator waits for outside its conversation, and what the user answered there; null: not known. */
+  coordinator: (address: string) => Promise<{ open: boolean, elsewhere: readonly Elsewhere[] } | null>
+  /** Did its last turn end by itself, with a reply (turnEnd.ts)? null: not known. */
+  over: (pane: Pane) => Promise<boolean | null>
 }
-
-// Runs on the agent's machine. hold: freezes the agent and says which conversation it is in; end:
-// writes the record (its input) and ends the agent; go: lets it go on. Prints `why` or `ok`, then details.
-const SCRIPT = String.raw`
-use strict; use File::Glob "bsd_glob";
-my ($do, $root, $id, $app, $known, $frozen) = @ARGV;
-my $dir = "$ENV{HOME}/${SLEEP_DIR}"; my $rec = "$dir/$id"; my $hold = "$rec.hold";
-my (%p, %kids);
-sub look {
-  %p = %kids = ();
-  for (qx(ps -A -o pid= -o ppid= -o stat= -o etime= -o tty= -o args=)) {
-    my ($pid, $up, $st, $e, $tty, $args) = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)/ or next;
-    my ($s, $m, $h, $d) = reverse split /[-:]/, $e;
-    $p{$pid} = { st => $st, age => $s + 60 * $m + 3600 * ($h || 0) + 86400 * ($d || 0), tty => $tty, args => $args };
-    push @{$kids{$up}}, $pid if $st !~ /^Z/;
-  }
-}
-sub under { map { ($_, under($_)) } @{$kids{$_[0]} || []} }
-look();
-my ($keeper) = grep { ($p{$_}{args} || "") =~ /^wherdr-keeper/ } $root, under($root);
-my ($agent) = @{$kids{$keeper || 0} || []};
-sub say_ { print join("\t", @_), "\n"; exit }
-sub go { kill "CONT", -$agent if $agent; unlink "$rec.new", $rec, $hold; say_(@_) }
-go("ok") if $do eq "go";
-say_("gone") if !$agent || $frozen && $frozen != $agent;
-# The agent, and itself again under it (Codex's launcher).
-my @self = ($agent);
-for (@self) { push @self, grep { $p{$_}{args} =~ m{^(?:\S*/)?(?:node\s+\S*/)?$app(?:\s|$)} } @{$kids{$_} || []} }
-# What waits unread in a terminal, in bytes; one that cannot be read has something.
-sub unread {
-  my $t = $p{$_[0]}{tty}; $t = "tty$t" if $t =~ /^s\d/; my $n = pack "i", 0;
-  my $f; sysopen($f, "/dev/$t", 2 | ($^O eq "darwin" ? 0x20004 : 0x900)) && ioctl($f, $^O eq "darwin" ? 0x4004667F : 0x541B, $n) or return 1;
-  return unpack "i", $n;
-}
-sub still { look(); !grep { ($p{$_}{st} || "") !~ /^T/ } @self }
-
-if ($do eq "end") {
-  my $words = do { local $/; <STDIN> } // "";
-  my $since = (stat $hold)[9];
-  go("late") if !$since || abs(time - $since) > ${HOLD - 4} || !still();
-  go("input") if unread($agent) || unread($keeper);
-  my $back = "";
-  if (open my $f, ">", "$rec.new") { print $f $words; if (close $f and rename "$rec.new", $rec and open $f, "<", $rec) { local $/; $back = <$f> // "" } }
-  go("record") if $words eq "" || $back ne $words;
-  go("input") if unread($agent) || unread($keeper);
-  my @left = grep { my $k = $_; !grep { $_ == $k } @self } under($agent);
-  kill "KILL", -$agent;
-  for (1 .. 50) { last if !kill 0, $agent; select undef, undef, undef, 0.1 }
-  # What it started with it, and would have ended itself (its MCP servers).
-  kill "TERM", @left if @left; unlink $hold;
-  say_("ok");
-}
-
-# A program it started later than itself is work, but for its own helpers: an idle Python of omp's,
-# what runs Codex's scripts (and what that one started counts).
-my $slack = $app eq "codex" ? 10 : 60; my @own = @self;
-for my $me (@own) {
-  for my $k (grep { my $k = $_; !grep { $_ == $k } @self } @{$kids{$me} || []}) {
-    if ($p{$k}{args} =~ m{omp-python-runner|^\S*/codex-code-mode-host(?:\s|$)}) { push @own, $k; next }
-    say_("child", substr $p{$k}{args}, 0, 60) if $p{$k}{age} < $p{$agent}{age} - $slack;
-  }
-}
-my $made = ""; for (split m{/}, $dir) { $made .= "$_/"; mkdir $made, 0700 }
-unlink $rec; open my $f, ">", $hold or say_("record"); close $f;
-$SIG{$_} = sub { go("late") } for qw(HUP INT TERM);
-kill "STOP", -$agent or go("gone");
-select undef, undef, undef, 0.35;
-go("moved") if !still(); go("input") if unread($agent) || unread($keeper);
-my $uuid = qr/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/; my %found;
-if ($app eq "claude") {
-  # What Claude keeps of the conversation each of its processes is in.
-  for (@self) {
-    open my $f, "<", "$ENV{HOME}/.claude/sessions/$_.json" or next; local $/;
-    $found{$1} = 1 if <$f> =~ /"sessionId"\s*:\s*"($uuid)"/;
-  }
-  for my $s (keys %found) { delete $found{$s} if !grep { -s } bsd_glob("$ENV{HOME}/.claude/projects/*/$s.jsonl") }
-} elsif ($app eq "codex") {
-  # Its conversation's file is open in it.
-  for my $q (@self) { for (-d "/proc/$q/fd" ? map { readlink || "" } bsd_glob("/proc/$q/fd/*") : qx(lsof -p $q -Fn 2>/dev/null)) { $found{$1} = 1 if /rollout-.*($uuid)\.jsonl$/ } }
-} else {
-  # The session omp notes for its terminal; one from before this omp is another's, unless it took it up.
-  (my $t = $p{$agent}{tty}) =~ s{/}{-}g; $t = "tty$t" if $t =~ /^s\d/;
-  my $c = "$ENV{HOME}/.omp/agent/terminal-sessions/$t";
-  if (open my $f, "<", $c) { <$f>; my $s = <$f> // ""; chomp $s; $found{$s} = 1 if -s $s && $s =~ /\.jsonl$/ && ($s eq $known || (stat $c)[9] >= time - $p{$agent}{age} - 1) }
-}
-go("session") if keys %found != 1;
-say_("ok", $agent, keys %found);
-`
 
 const REST = {
   gone: 'This agent has ended.',
   input: 'A message is on its way to it.',
+  typed: 'Something was just typed into it: try again.',
+  mute: 'It did not answer when asked to draw its screen: it may be busy. Try again in a moment.',
   moved: 'It is still doing something: try again in a moment.',
   late: 'It took too long: the agent goes on. Try again.',
   session: 'Its conversation is not known for certain, so it could not be started again.',
   record: 'Its sleep record could not be written on its computer.',
   child: 'A program it started is still running.',
+  asks: 'Its last reply asks you something.',
+  tool: 'A tool of it is still running.',
+  ended: 'Its last turn did not end with a reply: send it a message first.',
 }
 const refuse = (text: string): never => { throw new HerdrError('awake', text) }
 
@@ -138,6 +61,7 @@ export function notAtRest(p: Pane, machines: { key: string, status: string }[]):
   if (p.background) return 'It has a background job.'
   if (p.queued?.length || p.pendingPrompt || p.sending) return REST.input
   if (p.draft) return FIELD
+  if (p.error) return REST.ended
   if (p.usageLimit) return 'It waits for its usage limit.'
 }
 const FIELD = 'There is text in its own input field: send it or clear it first.'
@@ -163,6 +87,22 @@ export function wakeArgv(line: string, program: string, session: string): string
   return [...argv, ...(program === 'claude' ? ['--resume', session] : program === 'codex' ? ['resume', session] : [`--resume=${session}`])]
 }
 
+// Why its conversation, since the user's last message, is not at rest: another agent's message answers
+// nothing they were asked.
+export function notOver(items: ChatItem[], elsewhere: readonly Elsewhere[] = []): string | undefined {
+  const turn = items.slice(items.findLastIndex(i => i.role === 'user') + 1)
+  if (turn.some(i => i.toolPending)) return REST.tool
+  const end = turn.findLast(i => ['assistant', 'thinking', 'tool', 'bash'].includes(i.role) || i.error || isAgentMessage(i) || (i.role === 'system' && i.text === 'Interrupted'))
+  if (end?.role !== 'assistant' || end.error || !end.text.trim() || /^API Error\b/.test(end.text)) return REST.ended
+  for (const i of turn) {
+    if (i.role !== 'assistant') continue
+    const { card, question } = asksIn(i.text)
+    if (question || (card && !answeredElsewhere(elsewhere, { text: i.text, at: Date.parse(i.ts ?? '') }))) return REST.asks
+  }
+}
+// How far its conversation is read back for the user's last message, when its last page does not have it.
+const BACK = [3_600_000, 86_400_000, Infinity]
+
 const attempts = new Map<string, Promise<{ ok: true }>>()
 // { pane_id }: from the user only (a token is an agent's). A second click shares the first one's attempt.
 export async function sleepAgent(deps: SleepDeps, body: { pane_id?: unknown }, user: boolean): Promise<{ ok: true }> {
@@ -187,55 +127,69 @@ async function putToSleep(deps: SleepDeps, id: string, terminal: string): Promis
     const why = notAtRest(p, deps.machines())
     return why ? refuse(why) : p
   }
+  const p = pane(), program = p.agent!
   // Its state and its screen, from herdr-core now.
   const look = async () => {
     const [t, screen] = await Promise.all([
       deps.call<Terminal>('terminal.get', { terminal }, 4000), deps.call<{ text?: string }>('terminal.read', { terminal, lines: 0 }, 4000),
     ])
     if (!programRuns(t)) refuse(REST.gone)
+    if (program === 'claude' && pasting(screen.text ?? '')) refuse(REST.input)
     if (!canSleep(t) || asleepOf(t) || !['idle', 'done'].includes(t.status?.state ?? '')) refuse(REST.moved)
     return { t, seen: JSON.stringify([t.status, t.status_ms, t.turn, screen.text]) }
   }
-  const p = pane(), program = p.agent!
+  // Why it is not at rest, from its conversation and what it waits for outside it.
+  const talks = async (of: Pane, since: number) => {
+    const [aside, jobs, over, found] = await Promise.all([
+      p.coordinator ? deps.coordinator(terminal) : { open: false, elsewhere: [] },
+      deps.openJobs?.(of, since),
+      deps.over(of),
+      (async () => {
+        let items = await deps.chat?.(of)
+        for (const back of BACK) {
+          if (!items || items.some(i => i.role === 'user')) break
+          items = await deps.chat?.(of, Math.max(0, Date.now() - back))
+        }
+        return items
+      })(),
+    ]).catch(() => [])
+    if (!aside || jobs === undefined || jobs === null || !found?.length) return REST.session
+    if (jobs) return 'It has a background job.'
+    return aside.open ? 'It waits for your answer, or a message is on its way to it.' : notOver(found, aside.elsewhere) ?? (over ? undefined : REST.ended)
+  }
   let args: string[] | undefined
-  const script = async (what: string, input?: string, more: string[] = []) => {
-    const r = await exec(deps, machine || undefined, `exec perl -e ${quote(SCRIPT)} "$@"`, [what, ...args!, ...more], input, HOLD)
-    return r.code === 0 ? r.out.split('\t') : refuse(REST.late)
+  const script = async (what: string, input?: string) => {
+    const r = await exec(deps, machine || undefined, `exec perl -e ${quote(SCRIPT)} "$@"`, [what, ...args!], input, HOLD)
+    const [said, ...more] = r.code === 0 ? r.out.split('\t') : refuse(REST.late)
+    return said === 'ok' || what === 'go' ? [said, ...more] : refuse(REST[said as keyof typeof REST] ?? REST.moved)
   }
   try {
-    const before = await look()
-    const still = new Promise(r => setTimeout(r, deps.stillMs ?? 1500))
-    const t = before.t, since = t.created_ms ?? 0
-    const [items, jobs, field, others] = await Promise.all([
-      Promise.resolve(deps.chat?.(p)).catch(() => null), Promise.resolve(deps.openJobs?.(p, since)).catch(() => null),
-      deps.paint(terminal).then(s => ownInput(s, program)),
-      deps.call<{ terminals: CoreTerminal[] }>('terminal.list', {}, 4000),
-    ])
+    const { t } = await look(), since = t.created_ms ?? 0
+    const [open, others] = await Promise.all([talks(p, since), deps.call<{ terminals: CoreTerminal[] }>('terminal.list', {}, 4000)])
+    if (open) refuse(open)
+    if (others.terminals.some(x => machineOfAddress(x.address) === machine && programRuns(x) && x.parent && x.parent.split('/').pop() === terminal.split('/').pop())) refuse('An agent it started is still running.')
+    args = [String(t.pid), t.labels![KEEPER_LABEL]!, program, t.labels![SESSION_LABEL] ?? '', t.cwd]
+    const [, agent, token] = await script('gate')
+    args.push(agent!, token!)
+    // What it read before is on its screen now, and nothing more reaches it.
+    const [before, field] = await Promise.all([look(), deps.paint(terminal).then(s => ownInput(s, program))])
     if (field === null) refuse('Its input field could not be read: is something open on its screen?')
     if (field) refuse(FIELD)
-    if (jobs === null || !items?.length) refuse(REST.session)
-    if (jobs) refuse('It has a background job.')
-    const last = items!.slice(items!.findLastIndex(i => i.role === 'user' || isAgentMessage(i)) + 1)
-    if (last.some(i => i.toolPending)) refuse('A tool of it is still running.')
-    const asks = asksIn(last.findLast(i => i.role === 'assistant')?.text ?? '')
-    if (asks.card || asks.question) refuse('Its last reply asks you something.')
-    if (others.terminals.some(x => machineOfAddress(x.address) === machine && programRuns(x) && x.parent && x.parent.split('/').pop() === terminal.split('/').pop())) refuse('An agent it started is still running.')
-    await still
-    args = [String(t.pid), t.labels![KEEPER_LABEL]!, program, t.labels![SESSION_LABEL] ?? '']
-    const [held, agent, session] = await script('hold')
-    if (held !== 'ok') refuse(REST[held as keyof typeof REST] ?? REST.moved)
+    const [, session] = await script('hold')
     const argv = wakeArgv(t.argv?.at(-1) ?? '', program, session!) ?? refuse(REST.session)
+    // The conversation it is in, which may not be the one shown until now.
+    const its = await talks({ ...p, agentSession: session!, asleep: 'asleep' }, since)
+    if (its) refuse(its)
     if ((await look()).seen !== before.seen) refuse(REST.moved)
     pane()
     // What its history is read from while it sleeps.
     await deps.call('terminal.label', { terminal, labels: { [SESSION_LABEL]: session! } }, 4000)
-    const [ended] = await script('end', sleepRecord(argv), [agent!])
-    if (ended !== 'ok') refuse(REST[ended as keyof typeof REST] ?? REST.moved)
+    await script('end', sleepRecord(argv))
     args = undefined
   } catch (e) {
-    // Frozen, maybe: the keeper does it when this cannot.
-    if (args) await script('go').catch(() => {})
-    failure(e)
+    // Held back or frozen, maybe: the keeper does it when this cannot. Or ended, and only the answer was lost.
+    const [now] = args ? await script('go').catch(() => []) : []
+    if (now !== 'asleep') failure(e)
   }
   await deps.settle().catch(() => {})
   return { ok: true }

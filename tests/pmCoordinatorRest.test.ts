@@ -6,7 +6,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPmStore } from '../server/utils/pmStore'
 import { runNow, wakeTick, type WakeDeps } from '../server/utils/pmWakes'
-import { coordinatorStopped, leftOpen, stopTerminal, visitedWoken } from '../server/utils/pmCoordinatorRest'
+import { coordinatorOpen, coordinatorStopped, leftOpen, stopTerminal, visitedWoken } from '../server/utils/pmCoordinatorRest'
 import { resumeCoordinators } from '../server/utils/pmCoordinatorResume'
 import { wakeIncidents } from '../server/utils/pmRecovery'
 import { askCoordinator } from '../server/utils/pmReport'
@@ -637,6 +637,16 @@ describe('its other starts', () => {
     expect(await rec()).toMatchObject({ terminal: 'host/t13' })
     expect(await rec()).not.toHaveProperty('wokenBy')
   })
+})
+
+it('coordinatorOpen: a proposal or a wake of it waits; one that is not known is no answer', async () => {
+  expect(await coordinatorOpen({ store }, 'host/t9')).toBeNull()
+  expect(await coordinatorOpen({ store }, 'host/t1')).toEqual({ open: false, elsewhere: [] })
+  await store.saveCoordinator({ ...(await rec()), proposal: { text: 'Shall I?' } } as never)
+  expect(await coordinatorOpen({ store }, 'host/t1')).toMatchObject({ open: true })
+  await store.saveCoordinator({ ...(await rec()), proposal: undefined })
+  await wake()
+  expect(await coordinatorOpen({ store }, 'host/t1')).toMatchObject({ open: true })
 })
 
 it('leftOpen: no answer yet, or a question', () => {

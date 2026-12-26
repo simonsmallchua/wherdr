@@ -1,3 +1,4 @@
+import { turnOver } from './turnEnd'
 import { createHash, type Hash } from 'node:crypto'
 import { imageTagCount, uploadNames, withoutUploads } from '../../shared/queuedMatch'
 import type { ChatItem, ChatResponse, ClaudeQueueEntry, ModelInfo, ToolUpdate } from '../../shared/types'
@@ -39,6 +40,8 @@ export interface TranscriptPane {
   bornAt?: number
   status?: string | null
   title?: string | null
+  // Its agent is asleep (shared/sleepKeeper.ts): `agentSession` is the one it wakes in, noted then.
+  asleep?: string
 }
 
 export interface Loc { file: string, session: string, guessed?: boolean, python?: string }
@@ -2074,6 +2077,11 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
       if (selSeq.get(pane.id) === ticket) selections.set(pane.id, { ticket, file: l?.file ?? null })
       return l
     }
+    // Asleep: that very conversation, never another in its place.
+    if (pane.asleep) {
+      const file = pane.agentSession ? await findSessionFile(pane.agent, pane.agentSession) : null
+      return file ? { file, session: pane.agentSession! } : null
+    }
     const hit = locCache.get(pane.id)
     if (!exact && hit && (hit.loc || !fresh) && Date.now() - hit.at < (hit.loc || pane.agent !== 'omp' ? 8000 : OMP_MISS_MS) && hit.session === pane.agentSession) return hit.loc
     let loc: Loc | null = null
@@ -2539,7 +2547,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     if (!hasTranscript(pane.agent)) return { available: false, reason: 'unsupported' }
     // Neither a daemon pin nor `codex resume` says which thread is open now.
     if (opts.exact && pane.agent === 'codex' && !pane.agentSession) return { available: false, reason: 'not_found' }
-    if (pane.agent === 'codex' && codexHistory) {
+    if (pane.agent === 'codex' && codexHistory && !pane.asleep) {
       const history = await codexHistory.chat(pane, opts)
       if (history) return history
     }
@@ -2912,6 +2920,16 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     return calls
   }
 
+  // Did its last turn end by itself, with a reply? null: not known (turnEnd.ts).
+  async function over(pane: TranscriptPane): Promise<boolean | null> {
+    const loc = await locate(pane)
+    if (!loc) return null
+    try {
+      const { size } = await fs.stat(loc.file)
+      return turnOver((await reads.readRange(loc.file, Math.max(0, size - PENDING_WINDOW), size)).text, transcriptKind(loc.file) || pane.agent!)
+    } catch { return null }
+  }
+
   // omp: the "ask" call still unanswered (see pendingOmpAsk).
   const askCache = new Map<string, { file: string, size: number, asked: OmpAsked[] }>()
   async function pendingAsk(pane: TranscriptPane): Promise<OmpAsked[]> {
@@ -2965,7 +2983,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   const sessionModel = (pane: TranscriptPane) => model(pane, true)
 
 
-  return { chat, preview, latestReply, image, forget, locate, ompSession, model, sessionModel, jobs, openJobs, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions, current, live }
+  return { chat, preview, latestReply, image, forget, locate, ompSession, model, sessionModel, jobs, openJobs, over, observe, wasActive: activity.was, search, pendingTool, pendingAsk, pendingClaudeQuestions, current, live }
 }
 
 export type Transcripts = ReturnType<typeof createTranscripts>

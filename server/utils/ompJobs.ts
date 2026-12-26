@@ -203,23 +203,23 @@ function starts(watched: Set<string>, p: Part) {
 
 // How many are open, among those started since `since` (older ones ended with
 // the program that ran them). null: not known, the text (cut: not the file's
-// start) begins after `since`, or none of it can be read.
+// start) begins after `since`, or one of its lines since then cannot be read.
 export function openOmpJobs(text: string, since: number, cut: boolean): number | null {
   const open = new Set<string>()
   const watched = new Set<string>()
   // By call id, then by the id of the job it left running: whether it is a monitor call.
   const calls = new Map<string, boolean>()
   const jobs = new Map<string, boolean>()
-  let first: number | undefined
+  let first: number | undefined, torn = false
   const lines = text.split('\n')
   for (const line of cut ? lines.slice(1) : lines) {
     if (!line) continue
     let e: Entry
-    try { e = JSON.parse(line) as Entry } catch { continue }
+    try { e = JSON.parse(line) as Entry } catch { torn = true; continue }
     const at = Date.parse(e?.timestamp ?? '')
     if (Number.isNaN(at)) continue
     first ??= at
-    if (at < since) continue
+    if (at < since) { torn = false; continue }
     const m = e.message
     let details: Json | undefined
     let monitor: boolean | undefined
@@ -261,7 +261,7 @@ export function openOmpJobs(text: string, since: number, cut: boolean): number |
       for (const j of details.jobs as Job[]) if (!OPEN.has(j?.status ?? '')) open.delete(j?.jobId ?? j?.id ?? '')
     }
   }
-  return first === undefined || (cut && first > since) ? null : open.size + watched.size
+  return torn || first === undefined || (cut && first > since) ? null : open.size + watched.size
 }
 
 // Whether a line wholly inside `buf` (after its first break) is dated at or before `since`:

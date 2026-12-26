@@ -7,7 +7,7 @@ import { cleanTitle, maskCreds } from './paneTitle'
 import { LABEL, waitOf } from './pm/run'
 import { CODEX_UPDATED_LABEL, codexInstalling } from './codexLaunch'
 import { canonicalCmdAgent, cmdProgramFromArgv } from './cmdAliases'
-import { SESSION_LABEL, asleepOf, canSleep, kept } from './sleepKeeper'
+import { SESSION_LABEL, asleepOf, canSleep, kept, keptBy } from './sleepKeeper'
 
 export interface CoreMachine { name: string; state: string; why?: string; temporary?: boolean }
 // Lossless encoding keeps IDs stable across inventory order and core restarts.
@@ -71,7 +71,7 @@ export function coreState(terminals: CoreTerminal[], machines: CoreMachine[], do
         path: folder, number: result.workspaces.length + 1, status: null, worktree: false, ...(placed ? { coreSpace: placed.space } : {}) })
     }
     const activity = coreActivity(terminal)
-    const commands = [terminal.template, terminal.status?.app, ...(terminal.foreground?.argv ?? []), ...(terminal.argv ?? [])]
+    const commands = [terminal.template, terminal.status?.app, keptBy(terminal.foreground?.argv), ...(terminal.foreground?.argv ?? []), ...(terminal.argv ?? [])]
     // Codex exited after updating itself: a shell now, kept for its restart card.
     const updated = Boolean(terminal.labels?.[CODEX_UPDATED_LABEL]) && !terminal.agent
     const agent = updated ? 'codex'

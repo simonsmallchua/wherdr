@@ -1,11 +1,10 @@
-// The keeper of a terminal: a small Perl program that runs the agent as the terminal's
-// foreground program and ends as it ends. When the agent ends while a sleep record exists,
+// The keeper of a terminal: a small Perl program that runs the agent in a terminal of its own inside
+// this one, passes everything on both ways, and ends as it ends. When the agent ends while a sleep record exists,
 // the keeper stays instead: the terminal keeps its address, shows as idle, and the next
 // message starts the recorded command again with that message as its prompt.
 // A starting agent drops what is typed before it reads its input (Claude for about 0.6 s, omp for
-// 0.9 s) and a dialog takes it as its answer, so a woken one runs in a terminal of its own inside
-// this one: the keeper passes everything on both ways, and holds further messages until the agent
-// says it is ready.
+// 0.9 s) and a dialog takes it as its answer: the keeper holds further messages until a woken agent
+// says it is ready. It holds all input while wherdr looks whether the agent is at rest ("<record>.hold").
 // Only server/utils/agentSleep.ts writes a record: any other exit is an exit.
 import { quote } from './codexLaunch'
 
@@ -13,10 +12,13 @@ import { quote } from './codexLaunch'
 export const KEPT_PROGRAMS: readonly string[] = ['claude', 'codex', 'omp']
 export const kept = (program: string) => KEPT_PROGRAMS.includes(program)
 
+// The program a keeper runs, from the name it gives itself: the command a terminal shows for it.
+export const keptBy = (argv: string[] | undefined) => /^wherdr-keeper \S+ (\S+)/.exec(argv?.[0] ?? '')?.[1]
+
 // The label of a terminal started through the keeper: the name of its sleep record.
 export const KEEPER_LABEL = 'wherdr.keeper'
-// How that name begins when its keeper can hold a frozen agent and a message that woke none (below).
-export const KEEPER_ID = 's'
+// How that name begins when its keeper can hold a frozen agent and what woke none (below).
+export const KEEPER_ID = 'z'
 export const canSleep = (terminal: { labels?: Record<string, string> }) => !!terminal.labels?.[KEEPER_LABEL]?.startsWith(KEEPER_ID)
 // The conversation a sleeping agent is in, on its terminal: its id, or omp's session file.
 export const SESSION_LABEL = 'wherdr.asleep'
@@ -33,22 +35,23 @@ export const sleepRecord = (argv: string[]) => argv.join('\0')
 // A longer message goes through a file: Linux refuses an argument of 128 KiB.
 const MAX_ARG = 100_000
 
-// Seconds an agent may stay frozen: past it nobody is finishing the job, and it goes on.
+// Seconds an agent may stay frozen: past it, and with nobody holding the lock on "<record>.hold", it goes on.
 export const HOLD = 10
 // How a child ended or stopped, as wait(2) gives it ($? leaves a stop out).
 const NATIVE = '${^CHILD_ERROR_NATIVE}'
 // Seconds from a woken agent being ready to the held messages, and without any status until its keys
-// go through: messages still wait.
-const READY = 0.5, READY_MAX = 15
+// go through: messages still wait. TOOK: from being ready to having taken its message, when it does not
+// say that it works on it; the same for each held message, from its Enter.
+const READY = 0.5, READY_MAX = 15, TOOK = 5
 const KEEPER = String.raw`
-use strict; use POSIX (); use Time::HiRes ();
+use strict; use POSIX (); use Time::HiRes (); use Fcntl ":flock";
 # Whatever fails before the agent runs: the agent, without a keeper.
 $SIG{__DIE__} = sub { $SIG{TTOU} = "DEFAULT"; delete @ENV{qw(WHERDR_KEEPER WHERDR_KEEPER_CODE)}; no warnings; exec { $ARGV[0] } @ARGV };
-my $rec = "$ENV{HOME}/${SLEEP_DIR}/" . delete $ENV{WHERDR_KEEPER}; delete $ENV{WHERDR_KEEPER_CODE};
+my $id = delete $ENV{WHERDR_KEEPER}; my $rec = "$ENV{HOME}/${SLEEP_DIR}/$id"; delete $ENV{WHERDR_KEEPER_CODE};
 my ($app) = $ARGV[0] =~ m{([^/]+)$};
-my ($pid, @cmd) = (0, @ARGV);
+my ($pid, $end, @cmd) = (0, undef, @ARGV);
 my @sig = qw(HUP INT QUIT TERM USR1 USR2);
-$0 = "wherdr-keeper"; $| = 1;
+$0 = "wherdr-keeper $id $app"; $| = 1;
 my $tty = POSIX::Termios->new; my $has = defined $tty->getattr(0);
 sub mode { $tty->setattr(0, POSIX::TCSANOW()) if $has }
 sub raw {
@@ -65,28 +68,54 @@ sub status { print "\e]7501;state=$_[0]:app=$app", defined $_[1] ? ":msg=$_[1]" 
 for my $s (@sig) { $SIG{$s} = sub { if ($pid) { kill $s, $pid } else { $SIG{$s} = "DEFAULT"; kill $s, $$ } } }
 $SIG{TTOU} = "IGNORE";
 
-# wherdr is putting the agent to sleep: "$rec.hold" is there and the agent frozen. Too old, wherdr
-# did not finish: no record, and the agent goes on.
+# A signal (the window's size changed) can interrupt these on some file systems: again, then.
+sub drop { for my $f (@_) { 1 while !unlink($f) && $! == POSIX::EINTR() } }
+sub put {
+  my ($to, $t) = @_;
+  while (1) {
+    if (open my $f, ">", "$to~") { return 1 if print($f $t) && close $f && rename "$to~", $to }
+    return 0 if $! != POSIX::EINTR();
+  }
+}
+
+# How the agent ended, once it has.
+sub ended { $end = ${NATIVE} if !defined $end && $pid && waitpid($pid, POSIX::WNOHANG()) == $pid; return defined $end }
+
+# wherdr is putting the agent to sleep: "$rec.hold" is there, and the agent frozen or about to be. Too
+# old, wherdr did not finish: no record, and the agent goes on, unless it was ended already: it sleeps.
+# Not while the script has the lock: it is ending it.
 sub held {
   my @s = stat "$rec.hold" or return 0;
   return 1 if abs(time - $s[9]) < ${HOLD};
-  unlink $rec, "$rec.hold"; kill "CONT", -$pid if $pid;
+  open my $f, "+<", "$rec.hold" or return 1;
+  return 1 if !flock $f, LOCK_EX | LOCK_NB;
+  my @n = stat "$rec.hold"; return 1 if !@n || $n[1] != $s[1] || $n[9] != $s[9];
+  # Killed the moment before, it may not have ended yet.
+  if (!ended()) { select undef, undef, undef, 0.1; if (!ended()) { drop($rec); kill "CONT", -$pid if $pid } }
+  drop("$rec.hold");
   return 0;
 }
 
+# What no agent has taken yet, on disk too, for when this terminal is closed or its keeper killed:
+# the message that wakes, then what came after it, as text.
+sub keep {
+  my $t = join "\n\n", grep { /\S/ } @_; $t =~ s/\e\[20[01]~|$seq//g; $t =~ s/\r\n?/\n/g;
+  if ($t !~ /\S/) { drop("$rec.wait"); return 1 }
+  return put("$rec.wait", $t);
+}
+
 # Waits for a message: a paste or typed text, then Enter. What a viewer's terminal sends by itself
-# (focus, mouse, answers to queries) never counts, nor does Enter alone, except to try again with
-# the message that woke no agent ($kept). Gives the message and what came after its Enter.
-my $saved;
+# (focus, mouse, answers to queries) never counts, nor does Enter alone. Gives the message and what
+# came after its Enter. With a message that woke no agent ($kept), only Enter alone tries again, and
+# with that one: the others that came wait behind it, each its own.
+my $unsaved = "Your message could not be saved on this disk, and waits only here";
 sub message {
-  my ($b, $kept) = @_; my ($t, $paste) = ("", 0);
+  my ($b, $kept) = @_; my ($t, $paste, @more) = ("", 0);
   raw(0);
   # Off: other screen, mouse, focus reports, key protocols. On: cursor, bracketed paste.
   print "\e[?1049l\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[?1004l\e[<u\e[>4m\e[0m\e[?25h\e[?2004h\e[999;1H\r\n";
   if (defined $kept) {
-    # On disk too, for when this terminal is closed, until an agent is up with it.
-    my $f; $saved = open($f, ">", "$rec.txt") && print($f $kept) && close $f;
-    print "It could not be started again. Your message is kept", $saved ? " in $rec.txt" : "", ": Enter tries again.\r\n";
+    print keep($kept, $b) ? "It could not be started again. Your message is kept in $rec.wait" : $unsaved, ": Enter tries again.\r\n";
     status("error", "${btoa(SAYS.failed)}");
   }
   else { print "Asleep. A message wakes it.\r\n"; status("idle", "${btoa(SAYS.asleep)}") }
@@ -109,8 +138,10 @@ sub message {
       }
       elsif ($b =~ s/^\e\[200~//) { $paste = 1 }
       elsif ($b =~ s/^(?:\r\n?|\n)//) {
-        my @m = grep { defined && /\S/ } $kept, $t;
-        return (join("\n\n", @m), $b) if @m;
+        if (!defined $kept) { return ($t, $b) if $t =~ /\S/ }
+        elsif ($t =~ /\S/) { push @more, $t; print keep($kept, @more) ? "\r\nAnother message waits too.\r\n" : "\r\n$unsaved.\r\n" }
+        # Not an Enter from before it failed.
+        elsif (!$first) { return ($kept, join("", map { "\e[200~$_\e[201~\r" } @more) . $b) }
         $t = "";
       }
       elsif ($b =~ s/^$seq//) {}
@@ -126,7 +157,7 @@ sub message {
   }
 }
 
-# A terminal of its own for a woken agent: its two ends, or nothing while there is none to have.
+# A terminal of its own for the agent: its two ends, or nothing while there is none to have.
 my ($get, $set, $own) = $^O eq "darwin" ? (0x40087468, 0x80087467, 0x20007461) : (0x5413, 0x5414, 0x540E);
 sub pty {
   open my $m, "+<", "/dev/ptmx" or return;
@@ -139,23 +170,25 @@ sub pty {
     $name = "/dev/pts/" . unpack "I", $n;
   }
   open my $s, "+<", $name or return;
-  $tty->setattr(fileno $s, POSIX::TCSANOW());
+  $tty->setattr(fileno $s, POSIX::TCSANOW()); size($m);
   return ($m, $s);
 }
 sub size { my $w = "\0" x 8; ioctl(STDIN, $get, $w) && ioctl($_[0], $set, $w) }
 
 # Passes everything on between the terminal and the agent's own, until the agent ends. Until it
-# is ready ($open), messages wait in @h, in order; $part: input not sorted yet. Gives how it ended,
-# what it was not given, and whether it ever said it was up. While it is put to sleep, input waits
-# in the terminal, where its end loses none.
+# is ready ($open), messages wait in @h, in order; $part: input not sorted yet; $given: messages typed
+# into it that it may not have taken yet. Gives what it was not given or did not take, and whether it
+# took the message it was started with ($text; none: a first start, not a woken one). While it is put
+# to sleep, input waits in the terminal, where its end loses none.
 sub relay {
-  my ($m, $part) = @_; my ($end, $q, $out, $state, $up, @h) = (undef, "", "", "", 0);
-  my ($from, $at, $enter, $open, $told, $done, $cut) = (0, 0, 0, 0, 0, 0, Time::HiRes::time());
+  my ($m, $part, $text) = @_; my ($q, $out, $state, $given, @h) = ("", "", "", ""); undef $end;
+  my $kept = $part; my $open = my $took = !defined $text;
+  my ($from, $at, $enter, $told, $done, $sure, $cut) = (0, 0, 0, 0, 0, 0, Time::HiRes::time());
   my $max = $cut + ${READY_MAX};
   raw(1); $m->blocking(0); my $fd = fileno $m;
   local $SIG{WINCH} = sub { size($m) }; local $SIG{CHLD} = sub {}; size($m);
   while (1) {
-    if (!defined $end && waitpid($pid, POSIX::WNOHANG()) == $pid) { $end = ${NATIVE}; $done = Time::HiRes::time() }
+    if (!$done && ended()) { $done = Time::HiRes::time() }
     my $now = Time::HiRes::time(); my $ready = $from && $now >= $from;
     # It asks something, or says nothing: keys go through to answer it, never a message.
     my $late = $state eq "" && $now >= $max; my $keys = $late || $state ne "" && !$from;
@@ -172,12 +205,18 @@ sub relay {
         $enter = 0;
       }
     }
+    if (!$took && ($state =~ /^(?:working|done)$/ || $from && $now >= $from + ${TOOK})) { $took = 1; drop($rec); $kept = undef }
+    $given = "" if $sure && $now >= $sure && !@h;
+    my $wait = join "", $given, @h, $part;
+    if (!defined $kept || $wait ne $kept) {
+      if (keep($took ? "" : $text, $wait)) { $kept = $wait } elsif (!$told++) { status("blocked") }
+    }
     # Waiting with no word from the agent: somebody should look.
     if ($late && @h && !$told++) { status("blocked") }
     $open ||= $ready && !@h && $part eq "" && !$enter;
-    my $give = $ready && @h && $q eq "" && $now >= $at; my $held = held();
+    my $give = $ready && $took && @h && $q eq "" && $now >= $at; my $held = held();
     my ($r, $w) = ("", ""); vec($r, 0, 1) = 1 if length $q < 65536 && !$held; vec($r, $fd, 1) = 1; vec($w, $fd, 1) = 1 if $q ne "" || $give;
-    my $n = select($r, $w, undef, defined $end ? 0 : $held ? 0.05 : $open ? 5 : $part ne "" || $from && (@h || !$ready) ? 0.05 : 1);
+    my $n = select($r, $w, undef, defined $end ? 0 : $held ? 0.05 : $open ? ($took ? 5 : 1) : $part ne "" || $from && (@h || !$ready) ? 0.05 : 1);
     next if $n < 0;
     # Its last output first, but not what a program it left behind goes on printing.
     last if defined $end && (!$n || $now > $done + 1);
@@ -186,12 +225,13 @@ sub relay {
       my $k = sysread($m, my $o, 65536);
       if ($k) {
         print $o;
-        if (!$open) {
+        if (!$open || !$took || $given ne "") {
           $out .= $o;
           while ($out =~ s/^.*?\e\]7501;([^\a\e]*)(?:\a|\e\\)//s) {
             next if $1 !~ /(?:^|:)state=(\w+)/;
             $state = $1; $from = $state =~ /^(?:idle|done|working)$/ ? $from || Time::HiRes::time() + ${READY} : 0;
-            $up ||= $from; if ($up && $saved) { unlink "$rec.txt"; $saved = 0 }
+            if (!$took && $from && $state ne "idle") { $took = 1; drop($rec); $kept = undef }
+            $given = "" if $sure && !@h && $q eq "" && $state =~ /^(?:working|done)$/;
           }
           my $i = index($out, "\e]7501;"); $out = substr($out, $i < 0 || length $out > 65536 ? -7 : $i) if $i >= 0 || length $out > 7;
         }
@@ -200,7 +240,9 @@ sub relay {
       elsif (defined $k || $! == POSIX::EIO()) { if (!defined $end) { waitpid($pid, 0); $end = ${NATIVE} } last }
     }
     # Not if what it just said takes its readiness back. Enter a moment after its text, as herdr-core types them.
-    if ($give && vec($w, $fd, 1) && $from && $from <= $now) { $q = shift @h; $at = Time::HiRes::time() + 0.2 }
+    if ($give && vec($w, $fd, 1) && $from && $from <= $now) {
+      $q = shift @h; $given .= $q; $at = Time::HiRes::time() + 0.2; $sure = $q eq "\r" ? $at + ${TOOK} : 0;
+    }
     if ($q ne "" && vec($w, $fd, 1)) { my $k = syswrite($m, $q); substr($q, 0, $k, "") if $k }
     if (vec($r, 0, 1) && !held()) {
       my $k = sysread(STDIN, my $i, 65536);
@@ -210,46 +252,35 @@ sub relay {
       if ($open) { $q .= $i } else { $part .= $i; $cut = Time::HiRes::time() }
     }
   }
-  return ($end, join("", $q, @h, $part), $up);
+  my $left = join "", $given eq "" ? $q : $given, @h, $part; keep($took ? "" : $text, $open && $given eq "" ? "" : $left);
+  return ($left, $took);
 }
 
-my ($woken, $rest, $m, $s, $text, @last) = (0, "");
+my ($rest, $text, @last) = ("");
+my ($m, $s) = $has && $^O =~ /^(?:darwin|linux)$/ ? pty() : (); die "no terminal\n" if !$s;
 while (1) {
-  mode() if !$s;
-  until (defined($pid = fork)) { die "fork: $!\n" if !$woken; sleep 1 }
+  until (defined($pid = fork)) { die "fork: $!\n" if !defined $text; sleep 1 }
   $SIG{__DIE__} = "DEFAULT";
   if (!$pid) {
-    if ($s) { POSIX::setsid(); ioctl($s, $own, 0); POSIX::dup2(fileno $s, $_) for 0 .. 2 }
-    else { POSIX::setpgid(0, 0); POSIX::tcsetpgrp(0, $$) }
+    POSIX::setsid(); ioctl($s, $own, 0); POSIX::dup2(fileno $s, $_) for 0 .. 2;
     $SIG{$_} = "DEFAULT" for @sig, "TTOU";
     { no warnings; exec { $cmd[0] } @cmd }
     my $e = $! + 0; print STDERR "$cmd[0]: $!\n"; POSIX::_exit($e == POSIX::ENOENT() ? 127 : 126);
   }
-  my ($st, $held, $up) = (0, 0, 1);
-  if ($s) { close $s; ($st, $rest, $up) = relay($m, $rest); undef $m }
-  else {
-    while (1) {
-      my $r = waitpid($pid, POSIX::WUNTRACED() | ($held ? POSIX::WNOHANG() : 0)); $st = ${NATIVE};
-      if (!$r) { select(undef, undef, undef, 0.1); $held = held(); next }
-      next if $r < 0 && $! == POSIX::EINTR();
-      last if $r < 0 || POSIX::WIFEXITED($st) || POSIX::WIFSIGNALED($st);
-      # No shell to bring it back: only a SIGSTOP (somebody froze it on purpose) keeps it stopped.
-      if (!POSIX::WIFSTOPPED($st) || POSIX::WSTOPSIG($st) == POSIX::SIGSTOP()) { $held = held(); next }
-      POSIX::tcsetpgrp(0, $pid); kill "CONT", -$pid;
-    }
-  }
-  $pid = 0; POSIX::tcsetpgrp(0, POSIX::getpgrp()); mode();
+  close $s; ($rest, my $took) = relay($m, $rest, $text); undef $m;
+  my $st = $end; $pid = 0; mode();
   my @next;
-  # Only where a woken agent can have a terminal of its own.
-  if ($has && $^O =~ /^(?:darwin|linux)$/ && open my $f, "<", $rec) { local $/; @next = split /\0/, <$f> // "" }
-  # Woken, and gone before it said a word: it took nothing.
-  my $kept = !@next && !$up ? $text : undef;
+  if (open my $f, "<", $rec) { local $/; @next = split /\0/, <$f> // "" }
+  # Woken, and gone before it took its message.
+  my $kept = $took ? undef : $text;
   @next = @last if defined $kept;
   if (!@next) {
     if (POSIX::WIFSIGNALED($st)) { my $s = POSIX::WTERMSIG($st); $SIG{$_} = "DEFAULT" for @sig; kill $s, $$; exit 128 + $s }
     exit POSIX::WEXITSTATUS($st);
   }
-  ($text, $rest) = message($rest, $kept); $text =~ tr/\0//d; @last = @next;
+  # No agent before it is on disk, for when this terminal closes.
+  do { ($text, $rest) = message($rest, $kept); $kept = $text =~ tr/\0//dr } until keep($text = $kept, $rest);
+  @last = @next; drop("$rec.hold");
   # None to have now: still asleep, the message and those after it wait for one.
   my $told = 0;
   until (($m, $s) = pty()) {
@@ -258,18 +289,16 @@ while (1) {
     next if select($in, undef, undef, 2) < 1;
     my $r = sysread(STDIN, $rest, 65536, length $rest);
     exit 0 if !$r && (defined $r || $! != POSIX::EINTR());
+    print "\r\n$unsaved.\r\n" if !keep($text, $rest);
   }
   status("working", "${btoa(SAYS.waking)}");
-  unlink $rec;
   my $say = $text;
   if (length $say > ${MAX_ARG}) {
-    $saved = 0;
-    open my $f, ">", "$rec.txt" or die "$rec.txt: $!\n"; print $f $say; close $f or die "$rec.txt: $!\n";
+    put("$rec.txt", $say) or die "$rec.txt: $!\n";
     $say = "Read the message in $rec.txt and answer it: it was too long to pass on.";
   }
   # A first word that would read as an option or a file.
   $say =~ s/^(?=[-\@])/ /;
-  $woken = 1;
   @cmd = (@next, $app eq "omp" ? $say : ("--", $say));
 }
 `

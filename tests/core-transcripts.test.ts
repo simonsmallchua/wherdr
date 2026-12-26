@@ -556,6 +556,30 @@ it('reads a remote Claude line longer than one reply in chunks that share a dead
 })
 
 describe('remote process table', () => {
+  it('takes it again for an agent that started or said its state since', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(2000)
+      let agent = 201, tables = 0, status_ms = 1000
+      const call = async (method: string, params: any): Promise<any> => {
+        if (method === 'terminal.get') return { pid: 101, argv: ['sh'], created_ms: 1000, status_ms, foreground: { pid: 101, name: 'wherdr-keeper z', argv: ['wherdr-keeper z1 agy'], cwd: '/w' } }
+        if (params.argv?.[0] === 'ps') { tables++; return { code: 0, stdout: Buffer.from(`101 1 wherdr-keeper z1 agy\n${agent} 101 agy --conversation ${SESSION}\n`).toString('base64') } }
+        if (params.argv?.[2] === 'printf %s "$HOME"') return { code: 0, stdout: Buffer.from('/home/user').toString('base64') }
+        if (params.argv?.includes(String(agent))) seen.push(agent)
+        return { code: 1, stdout: '', stderr: '' }
+      }
+      const seen: number[] = [], p = pane('a1', 'host-a/t1', 'agy', '/w', { agentSession: SESSION })
+      const t = createCoreTranscripts({ call, pane: () => p, localHome: '/unrelated' })
+      await t.locate(p)
+      expect([tables, seen.at(-1)]).toEqual([1, 201])
+      // Woken 1 s later: another process.
+      agent = 202; status_ms = 3000
+      vi.setSystemTime(11_500)
+      await t.locate(p)
+      expect([tables, seen.at(-1)]).toEqual([2, 202])
+    } finally { vi.useRealTimers() }
+  })
+
   it('runs at most one remote ps per machine per 10 s', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {

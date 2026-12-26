@@ -22,7 +22,7 @@ export interface CoreTranscriptDeps {
 }
 
 interface CoreProcess { pid?: number, name?: string, argv?: string[], cwd?: string, startedAt?: number, argvExact?: boolean, childPids?: number[] }
-interface CoreDetail { state?: string, pid?: number, argv?: string[], created_ms?: number, foreground?: CoreProcess | null }
+interface CoreDetail { state?: string, pid?: number, argv?: string[], created_ms?: number, status_ms?: number | null, foreground?: CoreProcess | null }
 
 // The machine part of a core address (`mac/t7` -> `mac`; local ones have none).
 export const machineOfAddress = (address: string | undefined) => (address && address.includes('/') ? address.split('/')[0]! : '')
@@ -123,12 +123,13 @@ const PS_TTL_MS = 10_000
 export function createCoreTranscripts(deps: CoreTranscriptDeps) {
   const details = new Map<string, { at: number, d: CoreDetail }>()
   // One process table per machine at a time, reused for 10 s: the panes of a
-  // machine are looked up within the same poll, and an SSH `ps` is not cheap.
-  const psCache = new Map<string, { at: number, busy: boolean, p: Promise<string> }>()
-  const cachedPs = (machine: string): Promise<string> => {
+  // machine are looked up within the same poll, and an SSH `ps` is not cheap. Never one from before `since`.
+  const psCache = new Map<string, { from: number, at: number, busy: boolean, p: Promise<string> }>()
+  const cachedPs = (machine: string, since = 0): Promise<string> => {
     const hit = psCache.get(machine)
-    if (hit && (hit.busy || Date.now() - hit.at < PS_TTL_MS)) return hit.p
+    if (hit && hit.from >= since && (hit.busy || Date.now() - hit.at < PS_TTL_MS)) return hit.p
     const rec = {
+      from: Date.now(),
       at: 0,
       busy: true,
       p: inBackgroundSlot(machine, 5000, () => deps.call<{ stdout?: string }>('machine.exec', {
@@ -158,7 +159,8 @@ export function createCoreTranscripts(deps: CoreTranscriptDeps) {
     const procs = info.process_info.foreground_processes
     const psTable = () => cachedPs(machineOfAddress(address))
     if (!procs.some(p => AGENT_PROGRAMS.has(baseName(p.argv?.[0] || p.name))) && typeof d.pid === 'number') {
-      procs.unshift(...agentDescendants(await psTable(), d.pid))
+      // An agent that just started, or was just woken by its keeper, is another process: it says its state.
+      procs.unshift(...agentDescendants(await cachedPs(machineOfAddress(address), Math.max(d.created_ms ?? 0, d.status_ms ?? 0)), d.pid))
     }
     const names = (p: CoreProcess) => [baseName(p.name), ...(p.argv?.slice(0, 2).map(baseName) || [])]
     const isDevin = (p: CoreProcess) => names(p).includes('devin')
@@ -266,7 +268,7 @@ export function createCoreTranscripts(deps: CoreTranscriptDeps) {
     throw e
   })
   type Fn<K extends keyof Transcripts> = Transcripts[K] extends (p: TranscriptPane, ...a: infer A) => infer R ? (p: TranscriptPane, ...a: A) => R : never
-  const viaPane = <K extends 'chat' | 'preview' | 'latestReply' | 'locate' | 'ompSession' | 'model' | 'sessionModel' | 'jobs' | 'openJobs' | 'pendingTool' | 'pendingAsk' | 'pendingClaudeQuestions' | 'search'>(k: K) =>
+  const viaPane = <K extends 'chat' | 'preview' | 'latestReply' | 'locate' | 'ompSession' | 'model' | 'sessionModel' | 'jobs' | 'openJobs' | 'over' | 'pendingTool' | 'pendingAsk' | 'pendingClaudeQuestions' | 'search'>(k: K) =>
     (async (p: TranscriptPane, ...a: unknown[]) => {
       const t = await machineOf(p)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -291,6 +293,7 @@ export function createCoreTranscripts(deps: CoreTranscriptDeps) {
     sessionModel: viaPane('sessionModel'),
     jobs: viaPane('jobs'),
     openJobs: viaPane('openJobs'),
+    over: viaPane('over'),
     pendingTool: viaPane('pendingTool'),
     pendingAsk: viaPane('pendingAsk'),
     pendingClaudeQuestions: viaPane('pendingClaudeQuestions'),

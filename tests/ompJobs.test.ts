@@ -199,6 +199,15 @@ it('ignores the sentences outside the output of those tools', () => {
   ])).toBe(0)
 })
 
+it('knows nothing when a line since then is cut short, but for the first of a cut text', () => {
+  const lines = [line(9, {}), started(11, 'a'), result(12, { async: { state: 'completed', jobId: 'a' } }), started(13, 'b')]
+  const cut = (at: number) => lines.map((l, i) => (i === at ? l.slice(0, -9) : l)).join('\n')
+  for (const at of [1, 2, 3]) expect(openOmpJobs(cut(at), 10_000, false), String(at)).toBeNull()
+  // One from before then says nothing of it, nor does the piece a cut text begins with.
+  expect(openOmpJobs(`{"times\n${lines.join('\n')}`, 10_000, false)).toBe(1)
+  expect(openOmpJobs(`e":"x"}\n${lines.join('\n')}`, 10_000, true)).toBe(1)
+})
+
 it('reads back chunk by chunk until it reaches then', async () => {
   const file = Buffer.from([line(8, {}), line(9, { pad: 'é'.repeat(300) }), started(11, 'a'), ...Array.from({ length: 20 }, (_, i) => line(12 + i, { pad: '€'.repeat(40) })), report(40, 'acme/shop#1'), ''].join('\n'))
   const reads: number[] = []

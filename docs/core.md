@@ -484,8 +484,8 @@ asks for a password, installs core on the machine, or accepts a `via` command fr
 ### The keeper
 
 Claude, Codex and omp, started from New or as a coordinator (Alfred included), run through a small
-Perl program, the keeper (`shared/sleepKeeper.ts`): the terminal's own process, with the agent as its
-foreground program. It ends as the agent ends, with the same exit code or signal, so nothing
+Perl program, the keeper (`shared/sleepKeeper.ts`): the terminal's own process, with the agent in a terminal
+of its own inside it. The keeper passes everything on both ways, and the window's size. It ends as the agent ends, with the same exit code or signal, so nothing
 changes in use. The line runs on the terminal's own machine, so an agent started on a core machine has its
 keeper there. Where Perl is missing or the keeper fails to start, the agent runs directly. The keeper is
 handed over in the line itself, so it needs neither wherdr nor a file: agents go on through a wherdr
@@ -497,11 +497,26 @@ message wakes it in the same conversation. Nothing else puts an agent to sleep: 
 an agent's or a coordinator's token is refused. An agent started before this version must be restarted
 once first, and the entry says so.
 
-wherdr refuses, with the reason, unless it can prove the agent is at rest: no turn, tool, background job,
-question, permission or update, nothing typed in its own input, no message on its way, no agent it
-started still running, and a conversation known for certain (`server/utils/agentSleep.ts`). It then
-freezes the agent, checks that its input is empty and its screen has not moved, writes the sleep record
-and ends it. If wherdr stops halfway, the keeper lets the agent go on after 10 s.
+wherdr refuses, with the reason, unless it can prove the agent is at rest (`server/utils/agentSleep.ts`):
+
+- no turn, tool, background job, permission or update, and its conversation file says that its last turn
+  ended by itself with a reply (`server/utils/turnEnd.ts`): not interrupted, replaced or failed;
+- nothing it asked since your last message is open, and for a coordinator no proposal of it and no wake
+  on its way;
+- nothing typed in its own input, on any row, and no message on its way;
+- no agent and no other program it started still running, but for omp's Python runner, Codex's script host
+  and its MCP servers: a command that its settings name (Claude's, its plugins', `.mcp.json`, Codex's
+  `config.toml`, omp's `mcp.json`), started in its first minute, spoken to over its input and output. Any
+  other counts as work, one given on the agent's command line too;
+- a conversation known for certain.
+
+A message the agent has read may not show yet, however long ago that was. So the keeper first holds back
+what is typed, and wherdr changes the size of the agent's terminal by one row and back: an agent that does
+not draw its screen again within 3 s goes on. Only then are its input field and its state looked at, and
+if it read nothing since, wherdr freezes it, reads the conversation that very process is in and checks all of this again,
+writes the sleep record and ends it. Only the one child of that terminal's own keeper is ever frozen or
+ended; when the keeper is not found, nothing is. If wherdr stops halfway, the keeper lets the agent go on
+after 10 s, never while a step of wherdr's is under way; an agent wherdr had already ended sleeps.
 
 When an agent ends while `~/.local/state/wherdr/sleep/<id>` exists on its machine
 (`<id>` is the terminal's `wherdr.keeper` label; the file holds the words of the command that takes
@@ -511,12 +526,15 @@ the conversation up again, separated by NUL bytes), the keeper stays:
 - the next message (a paste or typed text, then Enter) deletes the file and starts that command once,
   with the message as its prompt. Opening the terminal, focus, mouse, arrow keys and Enter alone do not
   wake it;
-- when the agent cannot start again, the message is kept, also in `<id>.txt` beside the record. Enter in
-  the terminal tries again; a new message goes with the kept one;
+- the message stays in `<id>.wait`, beside the record, until the agent has taken it (it says that it works,
+  or stays ready for 5 s), so it outlives the keeper. When it cannot be saved there, the terminal says so and nothing starts: Enter
+  alone tries again;
+- when the agent cannot start again, the message is kept, and Enter alone in the terminal tries again. A
+  new message does not: it waits too, and follows as a message of its own;
 - only the first message is the prompt. What comes after its Enter is held until the agent reports that
-  it is idle or working, then typed as it came. While it shows a dialog or reports nothing for 15 s,
-  keys go through to answer it, and messages still wait. For this a woken agent runs in a terminal of
-  its own, which the keeper relays;
+  it is idle or working and has taken the first, then typed as it came; each stays in `<id>.wait` until its
+  Enter is typed and the agent works, or 5 s have passed. While it shows a dialog or reports nothing for 15 s,
+  keys go through to answer it, and messages still wait;
 - when the machine has no terminal to give, the agent stays asleep and its messages wait for one.
 
 ## Agent actions
