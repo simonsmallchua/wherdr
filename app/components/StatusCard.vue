@@ -87,8 +87,10 @@ button.status-card:focus-visible { outline: 1px solid var(--accent); outline-off
 .off .status-state { color: var(--muted); }
 .off .status-state i { background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
 .status-line { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
-.status-bar { display: grid; grid-template-columns: 3.5em 1fr 13ch; align-items: center; gap: 8px; font: 12px/1.4 var(--font-mono); color: var(--text-2); }
-.status-bar > :last-child { text-align: right; white-space: nowrap; }
-.status-track { height: 4px; background: var(--line-soft); }
+/* In a narrow split the number and its word go under the bar, never past the edge. */
+.status-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font: 12px/1.4 var(--font-mono); color: var(--text-2); }
+.status-bar > :first-child { flex: 0 0 3.5em; }
+.status-bar > :last-child { min-width: 10ch; margin-left: auto; text-align: right; white-space: nowrap; }
+.status-track { flex: 1 1 24px; height: 4px; background: var(--line-soft); }
 .status-track i { display: block; height: 100%; background: var(--text-2); }
 </style>
