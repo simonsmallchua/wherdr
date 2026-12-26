@@ -5,7 +5,8 @@
 ## Claude and Codex quotas
 
 The home screen shows what is left of the Claude and Codex usage limits (5-hour window and
-week, with reset times), for every online machine. wherdr reads each machine's quota files: this
+week, with reset times), for every online machine: **16% left**, or **84% used** when
+**Settings › Appearance › Quotas** is on *Used*. wherdr reads each machine's quota files: this
 machine's from disk, a core machine's through `machine.exec`, with a 30-second cache.
 An account shared by every online machine shows once at the top. Otherwise the machine quotas
 come as one block per account (Claude or Codex): its name and the machines that share it as small

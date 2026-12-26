@@ -63,7 +63,7 @@ function sharedRead(url: string) {
       <span class="status-state"><i />{{ view === undefined ? t('Loading…') : view ? view.state : t('unavailable') }}</span>
     </span>
     <span v-for="(b, i) in view?.bars" :key="`b${i}`" class="status-bar">
-      <span>{{ b.label }}</span><span class="status-track"><i :style="{ width: `${b.left}%` }" /></span><span>{{ b.left }} %</span>
+      <span>{{ b.label }}</span><span class="status-track"><i :style="{ width: `${b.left}%` }" /></span><span>{{ b.left }} % {{ t('left') }}</span>
     </span>
     <span v-for="(line, i) in view?.lines" :key="i" class="status-line">{{ line }}</span>
   </component>
@@ -87,8 +87,8 @@ button.status-card:focus-visible { outline: 1px solid var(--accent); outline-off
 .off .status-state { color: var(--muted); }
 .off .status-state i { background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
 .status-line { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
-.status-bar { display: grid; grid-template-columns: 3.5em 1fr 3.5em; align-items: center; gap: 8px; font: 12px/1.4 var(--font-mono); color: var(--text-2); }
-.status-bar > :last-child { text-align: right; }
+.status-bar { display: grid; grid-template-columns: 3.5em 1fr 13ch; align-items: center; gap: 8px; font: 12px/1.4 var(--font-mono); color: var(--text-2); }
+.status-bar > :last-child { text-align: right; white-space: nowrap; }
 .status-track { height: 4px; background: var(--line-soft); }
 .status-track i { display: block; height: 100%; background: var(--text-2); }
 </style>

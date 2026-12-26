@@ -38,10 +38,10 @@ describe('QuotaStrip', () => {
     expect(five!.element.children[1]!.className).toBe('quota-bar')
     expect(five!.element.children[2]!.className).toBe('quota-reset')
     expect(five!.find('.quota-label').text()).toBe('5 h')
-    expect(five!.find('.quota-top b').text()).toBe('84%')
+    expect(five!.find('.quota-top b').text()).toBe('84% left')
     expect(five!.find('.quota-bar i').attributes('style')).toContain('width: 84%')
     expect(five!.find('.quota-reset').text()).toBe(resetText(rows()[0]!.q.five!, now, 'en'))
-    expect(week!.find('.quota-top b').text()).toBe('51%')
+    expect(week!.find('.quota-top b').text()).toBe('51% left')
     // Beyond 24 h the reset carries the day.
     expect(week!.find('.quota-reset').text()).toMatch(/^\S+ \S/)
     expect(claude.classes()).not.toContain('stale')
@@ -55,7 +55,7 @@ describe('QuotaStrip', () => {
     expect(codex.find('.quota-who small').text()).toBe('2 h')
     const [five, week] = codex.findAll('.quota')
     expect(five!.classes()).toContain('hi')
-    expect(five!.find('.quota-top b').text()).toBe('10%')
+    expect(five!.find('.quota-top b').text()).toBe('10% left')
     expect(five!.classes()).not.toContain('guessed')
     // Reset since the reading: value unknown, `?` on a dashed bar, how to
     // refresh in its tooltip; no sentence under the row.
@@ -74,8 +74,24 @@ describe('QuotaStrip', () => {
     const q = { five: { used: 20, resetsAt: null, minutes: 300 }, week: win(30, 3 * 1440, 10080), at: now - 2 * 86400000 }
     const w = await mountSuspended(QuotaStrip, { props: { rows: [{ key: 'codex', agent: 'codex', q }] } })
     const [five, week] = w.findAll('.quota')
-    expect([five!.find('.quota-top b').text(), week!.find('.quota-top b').text()]).toEqual(['?', '70%'])
+    expect([five!.find('.quota-top b').text(), week!.find('.quota-top b').text()]).toEqual(['?', '70% left'])
     expect(five!.attributes('aria-label')).toBe('Last read 2 d ago: send a message to a Codex agent to refresh')
+  })
+
+  it('the word follows Settings › Appearance › Quotas, and only a number has one', async () => {
+    quotaNow.value = now
+    const w = await mountSuspended(QuotaStrip, { props: { rows: [
+      ...rows(),
+      { key: 'new', agent: 'claude', q: { five: { used: 0, resetsAt: null, minutes: 300, fresh: true }, week: win(100, 1440, 10080), at: now } },
+      { key: 'limited', agent: 'codex', q: { five: null, week: null, at: now, limited: { resetsAt: null } } },
+    ] } })
+    const numbers = () => w.findAll('.quota-top b').map(b => b.text())
+    expect(numbers()).toEqual(['84% left', '51% left', '10% left', '?', '100% left', '0% left'])
+    quotaDisplay.value = 'used'
+    await nextTick()
+    expect(numbers()).toEqual(['16% used', '49% used', '90% used', '?', '0% used', '100% used'])
+    expect(w.findAll('.quota-reset')[4]!.text()).toBe('new window')
+    expect(w.find('[data-testid="quota-limited"]').text()).toBe('Limit reached')
   })
 
   it('a row with one window shows a single bar across the row, no empty cell', async () => {

@@ -3,7 +3,8 @@
 // at the top of the home screen (accounts shared by all machines) and under the header
 // of a machine (its Claude account, when accounts differ). Same thin-line
 // grid as the counters; the bar shows what remains, like a battery,
-// or what is used (Settings → Appearance → Quotas). The color follows urgency.
+// or what is used (Settings → Appearance → Quotas): the word after each number
+// says which. The color follows urgency.
 // Reading older than an hour: age in ochre, numbers dimmed. A window whose
 // value is no longer known (reset since the reading, or read longer ago than
 // the window lasts, windowStale): dashed bar and `?` for the number, same
@@ -103,7 +104,7 @@ function ago(at: number) {
         <div v-else-if="w" class="quota" :class="[level(w), { 'quota-wide': !(r.q.five && r.q.week) }]">
           <div class="quota-top">
             <span class="quota-label">{{ k === 'five' ? '5 h' : t('Week') }}</span>
-            <b>{{ shown(w) }}<small>%</small></b>
+            <b>{{ shown(w) }}<small>% {{ t(quotaDisplay) }}</small></b>
           </div>
           <div class="quota-bar"><i :style="{ width: `${shown(w)}%` }" /></div>
           <div class="quota-reset"><UIcon name="i-lucide-rotate-cw" />{{ resetLabel(w) }}</div>
