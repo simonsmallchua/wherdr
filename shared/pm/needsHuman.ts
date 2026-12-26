@@ -8,8 +8,8 @@
 // carries it out.
 import { LABEL } from './run'
 
-// kind: what is needed (login, passkey, 2fa, payment, approval…); url: where; at: since when; pushed: pushes sent; step: the step it was said in.
-export interface NeedsHuman { kind: string, url?: string, at: number, pushed: number, step: number }
+// kind: what is needed (login, passkey, 2fa, payment, approval…); url: where; at: since when; pushed: pushes due so far; told: one went; step: the step it was said in.
+export interface NeedsHuman { kind: string, url?: string, at: number, pushed: number, step: number, told?: true }
 
 // Still open: its step is the task's current one.
 export const needsHumanOpen = (task: { needsHuman?: NeedsHuman, step?: { at: number } }) => task.needsHuman && task.needsHuman.step === task.step?.at ? task.needsHuman : undefined

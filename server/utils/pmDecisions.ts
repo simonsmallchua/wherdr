@@ -3,8 +3,7 @@
 import { decisionEvent, decisionsOf, decisionsPush, heldWaits, type DecisionsInput } from '../../shared/pm/decisions'
 import { board } from './pmBoard'
 import type { PmStore } from './pmStore'
-import { dueFinishes } from './pmFinish'
-import { needsHumanAllowed } from './pmNeedsHuman'
+import { dueFinishes, handedOver, resetTold, stillAsked } from './pmFinish'
 import { pushSend } from './push'
 import type { NotificationEvent } from '../../shared/notificationRules'
 import { projectNotificationAllowed } from './notificationRules'
@@ -12,7 +11,6 @@ import { showIds } from '../../shared/pm/projectKey'
 import { REVIEW_LINK } from '../../shared/appLinks'
 import { coordinatorKey } from '../../shared/pm/workspace'
 import { inHours } from '../../shared/pm/autopilot'
-import type { Task } from '../../shared/pm/run'
 
 export const decisions = async (store: PmStore) => decisionsOf(await waiting(store))
 async function waiting(store: PmStore, now = Date.now()): Promise<DecisionsInput> {
@@ -34,28 +32,36 @@ async function waiting(store: PmStore, now = Date.now()): Promise<DecisionsInput
 // What was pushed already; null until the first tick, which only notes what
 // waits (a restart does not push the same decisions again).
 let told: Set<string> | null = null
+// Among them, those a push named (a type may have been switched off, or on, since).
+let pushed = new Set<string>()
 type Notify = (p: { title: string, titleFr: string, body: string }, badge: number) => Promise<unknown>
 const pushNotify: Notify = (p, badge) => pushSend({ ...p, tag: 'pm-decisions', url: `/${REVIEW_LINK}`, badge })
 
 // allow: whether a project may notify of this type (Muted, a type switched off…): what it may not is left out of the push.
-// direct: whether a task that needs a person tells it by its own push (pmNeedsHuman.ts).
-export async function decisionsTick(store: PmStore, notify: Notify = pushNotify, allow: (project: string, event: NotificationEvent) => Promise<boolean> = projectNotificationAllowed, now = Date.now(), direct: (task: Task) => Promise<boolean> = needsHumanAllowed) {
+export async function decisionsTick(store: PmStore, notify: Notify = pushNotify, allow: (project: string, event: NotificationEvent) => Promise<boolean> = projectNotificationAllowed, now = Date.now()) {
   const input = await waiting(store, now), ds = decisionsOf(input)
   const ok = new Map<string, boolean>()
   const key = (d: typeof ds[number]) => `${decisionEvent(d)} ${d.project}`
   for (const d of ds) if (!ok.has(key(d))) ok.set(key(d), await allow(d.project, decisionEvent(d)).catch(() => false))
   const shown = ds.filter(d => ok.get(key(d)))
   // Told by a push of their own: a coordinator not answering (pmWakes.ts), a task that needs a person (pmNeedsHuman.ts).
-  const person = new Set<string>()
-  for (const t of await store.tasks()) if (t.needsHuman && await direct(t).catch(() => false)) person.add(t.id)
-  const own = ds.filter(d => d.group === 'coordinator' || (d.group === 'agent' && person.has(d.task!))).map(d => d.id)
+  const person = new Set((await store.tasks()).filter(t => t.needsHuman?.told).map(t => t.id))
+  const own = new Set(ds.filter(d => d.group === 'coordinator' || (d.group === 'agent' && person.has(d.task!))).map(d => d.id))
   const p = told && decisionsPush(shown, new Set([...told, ...own]))
+  // The first look takes what waits as told before the restart.
+  const fresh = shown.filter(d => !told?.has(d.id) && !own.has(d.id))
   told = new Set(ds.map(d => d.id))
-  if (p) await notify(showIds(await store.projects(), p), shown.length).catch(() => {})
+  // A push that reached no device told nothing.
+  const sent = !p || await notify(showIds(await store.projects(), p), shown.length).catch(() => 0) !== 0
+  if (!sent) fresh.length = 0
+  pushed = new Set([...[...pushed].filter(id => told!.has(id)), ...fresh.map(d => d.id)])
+  for (const d of fresh) if (d.task && d.group !== 'agent' && d.group !== 'overdue') handedOver(d.task, now)
+  const by = ds.filter(d => pushed.has(d.id))
+  stillAsked(new Set(by.flatMap(d => d.group === 'agent' ? d.task! : [])))
   // Told now, its agent's finish goes, even once the user has answered; to be told later, the finish waits to know.
-  const later = new Set<string>()
-  for (const c of heldWaits(input)) if (await allow(c.project, 'ask').catch(() => false)) later.add(c.id)
-  for (const f of dueFinishes(now, new Set([...person, ...shown.flatMap(d => d.task ?? [])]), later)) await f.send().catch(() => {})
+  // Whatever the switches say now: they count once it shows.
+  const later = new Set(heldWaits(input).map(c => c.id))
+  for (const f of dueFinishes(now, new Set([...person, ...by.flatMap(d => d.task ?? [])]), later)) await f.send().catch(() => {})
   return p
 }
-export const resetDecisionsTold = () => { told = null }
+export const resetDecisionsTold = () => { told = null; pushed = new Set(); resetTold() }

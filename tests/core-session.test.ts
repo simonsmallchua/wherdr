@@ -215,6 +215,29 @@ it('sends nothing for a sub-agent, a flicker, a repeat in the same turn or a fir
   expect(sent).toEqual(['t2:finished'])
 })
 
+it('says when the work that ended began: a flicker is the same work, an answered question starts a new one', async () => {
+  const since: number[] = [], held = new Map<string, CoreTerminal>()
+  const a = createCoreAlerts({ settleMs: 100, current: x => held.get(x), send: (_, k, s) => { if (k === 'finished') since.push(s) } })
+  const status = async (state: string, ms: number, turn = 1) => {
+    const before = held.get('t1') ?? term('t1'), after = { ...before, turn, status: { state } }
+    held.set('t1', after)
+    a.onEvent({ type: 'status', terminal: 't1' }, before, after)
+    await vi.advanceTimersByTimeAsync(ms)
+  }
+  vi.setSystemTime(1000)
+  held.set('t1', term('t1', { status: { state: 'working' } })) // at work before wherdr saw it
+  await status('idle', 1000)
+  await status('working', 500, 2) // 2000
+  await status('idle', 50, 2)
+  await status('working', 450, 2)
+  await status('idle', 1000, 2)
+  await status('working', 1000, 3) // 4000
+  await status('blocked', 1000, 3)
+  await status('working', 500, 3) // 6000
+  await status('done', 100, 3)
+  expect(since).toEqual([0, 2000, 6000])
+})
+
 it('a reconnect snapshot raises no alert (only live events do)', async () => {
   const { sockets, onEvent } = open()
   await Promise.resolve()

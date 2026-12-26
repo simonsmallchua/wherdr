@@ -7,6 +7,7 @@ import { shownTaskId } from '../../shared/pm/projectKey'
 import type { PmLaunchDeps } from './pmLaunch'
 import type { PmStore } from './pmStore'
 import { notificationAllowed } from './notificationRules'
+import { dropFinishes } from './pmFinish'
 import { pushSend } from './push'
 
 export async function needsHumanReport(deps: PmLaunchDeps, run: Run, label: string, now: number) {
@@ -27,26 +28,28 @@ export async function needsHumanReport(deps: PmLaunchDeps, run: Run, label: stri
 
 type Notify = (task: Task, n: NeedsHuman, shown: string, again: boolean) => Promise<number>
 
-export const needsHumanAllowed = (task: Pick<Task, 'machine' | 'project'>) =>
+const askAllowed = (task: Pick<Task, 'machine' | 'project'>) =>
   notificationAllowed('ask', { workspaces: [] }, undefined, { machine: task.machine ?? '', project: task.project, board: true })
-const pushNotify: Notify = async (task, n, shown, again) =>
-  await needsHumanAllowed(task)
-    ? pushSend({
-      title: `${shown} needs you now${again ? ' (again)' : ''}`, body: `${task.title}: ${n.kind}${n.url ? ` ${n.url}` : ''}`.slice(0, 200),
-      tag: `pm-needs-human-${task.id}`, url: `/#/board?task=${encodeURIComponent(task.id)}`,
-    })
-    : 0
+const pushNotify: Notify = (task, n, shown, again) => pushSend({
+  title: `${shown} needs you now${again ? ' (again)' : ''}`, body: `${task.title}: ${n.kind}${n.url ? ` ${n.url}` : ''}`.slice(0, 200),
+  tag: `pm-needs-human-${task.id}`, url: `/#/board?task=${encodeURIComponent(task.id)}`,
+})
 
 // The pushes due: noted on the task before sending, so a failure never repeats one.
+// Whether it went is noted too: its agent's finish and the grouped push give way to it only then.
 // One that is done, stopped, archived or parked, or whose step moved on, is over.
-export async function needsHumanTick(store: PmStore, now = Date.now(), notify: Notify = pushNotify) {
+export async function needsHumanTick(store: PmStore, now = Date.now(), notify: Notify = pushNotify, allow: (task: Task) => Promise<boolean> = askAllowed) {
   const projects = await store.projects()
   for (const task of await store.tasks()) {
     const n = task.needsHuman
     if (!n) continue
     if (task.step?.done || task.stopped || task.archived || task.parked || !needsHumanOpen(task)) { await store.logTask({ ...task, needsHuman: undefined }, 'engine', `needs a person: over (${n.kind})`); continue }
     if (!needsHumanDue(n, now)) continue
-    await store.saveTask({ ...task, needsHuman: { ...n, pushed: n.pushed + 1 } })
-    await notify(task, n, shownTaskId(projects, task.id), n.pushed > 0).catch(() => 0)
+    const allowed = await allow(task).catch(() => false)
+    await store.saveTask({ ...task, needsHuman: { ...n, pushed: n.pushed + 1, ...(allowed ? { told: true as const } : {}) } })
+    if (!allowed) continue
+    if (await notify(task, n, shownTaskId(projects, task.id), n.pushed > 0).catch(() => 0)) dropFinishes(task.id)
+    // No device reached: told only if an earlier one did.
+    else if (!n.told) await store.updateTask(task.id, t => t.needsHuman?.at === n.at ? { ...t, needsHuman: { ...t.needsHuman, told: undefined } } : null)
   }
 }

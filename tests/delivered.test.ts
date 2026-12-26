@@ -169,6 +169,13 @@ describe('delivered: coreSend with the app id', () => {
     expect(typed).toHaveBeenCalledTimes(1)
     await expect(coreSend(deps(() => new CoreError('timeout', 'timed out')).d, request, { typed })).rejects.toMatchObject({ code: 'timeout' })
     expect(typed).toHaveBeenCalledTimes(2)
+    // Lost while looking at Claude's field, before any paste: nothing was typed.
+    for (const [kind, code] of [['disconnected', 'unreachable'], ['timeout', 'timeout']] as const) {
+      const lost = deps(), { pane } = lost.d
+      Object.assign(lost.d, { pane: (id: string) => ({ ...pane(id)!, agent: 'claude' }), settleMs: 0, field: async () => { throw new CoreError(kind, kind) } })
+      await expect(coreSend(lost.d, { ...request, client_id: undefined }, { typed })).rejects.toMatchObject({ code })
+      expect([lost.sends.length, typed.mock.calls.length]).toEqual([0, 2])
+    }
     const t = deps()
     const pane = { ...t.d.pane('t1')!, agent: 'codex', status: 'idle', installing: true } as Pane
     t.d.pane = () => pane

@@ -4,6 +4,7 @@
 // after the user's yes. Nothing here removes data.
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
+import { mayHaveReached } from './coreHeld'
 import { CHANGES, SETTING_TARGETS, SETTING_VALUES, alfredCommandList, dryRun, memoryLines, parseAlfredCommand, workflowEditRefusal, type AlfredPlan } from '../../shared/pm/alfredCli'
 import { GUARDED_PROGRAMS, MAIN, TOOL_GUARDED_PROGRAMS, defaultProjectProgram, templateDiff, type CoordinatorAgent, type Proposal } from '../../shared/pm/coordinator'
 import { validateTemplate, type Template } from '../../shared/pm/workflow'
@@ -333,8 +334,10 @@ async function alfredCommand(deps: Deps, argv: unknown, input: unknown, card?: s
       const text = `From ${ALFRED}${turn?.kind === 'user' ? ', for the user' : ''}: ${said}`
       // Not running: started with the message, typed once it is ready (coordinatorFirst.ts).
       const terminal = pane?.coreAddress ?? (await startCoordinator(deps, p.key, await projectAgent(p.key), deps.urls, [text])).terminal
+      const relayedAt = (await store.coordinator(p.key))?.relayedAt
       await noteTurn(store, p.key, turn?.kind === 'user' ? 'relay' : 'wake', turn?.said)
-      if (!started) await deps.call('terminal.send', { terminal, text }, 30000)
+      // Refused, nothing typed: its open questions stay open (pmFinish.ts).
+      if (!started) await deps.call('terminal.send', { terminal, text }, 30000).catch(async (e) => { if (!mayHaveReached(e)) await store.updateCoordinator(p.key, f => f && { ...f, relayedAt }); throw e })
       await store.logProject(p.key, { by: ALFRED, text: `told the coordinator: ${said.slice(0, 300)}`, ...(turn?.said ? { said: turn.said } : {}) })
       return { told: p.key, ...(started ? { started: `its coordinator was not running: started on ${machineName(p.machine)}, the message goes once it is ready` } : {}), next: `Read its answer later with wherdr alfred last ${p.key}` }
     }

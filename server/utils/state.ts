@@ -28,7 +28,7 @@ import { machineOfPane } from './machines'
 import { createCodexStatus, dirWritable } from './codexStatus'
 import { runLocal, setCodexKnownWeek } from './quotas'
 import { pmStore } from './pmStore'
-import { finishOf, holdFinish, userWroteTo, type Finish } from './pmFinish'
+import { asksNotTold, finishOf, holdFinish, userWroteTo, type Finish } from './pmFinish'
 import { projectCoordinatorName } from '../../shared/pm/project'
 import { createHeld, heldFile } from './coreHeld'
 import { coreInputDeps, coreSend } from './coreInput'
@@ -262,7 +262,7 @@ export function startPolling() {
   onSubmittingChange(scheduleCorePoll)
   const endpoint = process.env.HC_SOCKET
   if (endpoint) {
-    coreAlerts = createCoreAlerts({ settleMs: NOTIFY_SETTLE_MS, current: a => coreSession?.get(a), send: (a, k) => { notifyCorePane(a, k).catch(e => log('notification:', e.message)) } })
+    coreAlerts = createCoreAlerts({ settleMs: NOTIFY_SETTLE_MS, current: a => coreSession?.get(a), send: (a, k, since) => { notifyCorePane(a, k, since).catch(e => log('notification:', e.message)) } })
     coreSession = new CoreSession({ endpoint,
       onEvent: (e, before, after) => coreAlerts?.onEvent(e, before, after),
       onChange: (what) => { if (what !== 'terminal') staleCoreDocs(); scheduleCorePoll() },
@@ -334,7 +334,7 @@ function notifyScreenQuestions(coreStatus: Map<string, string | null | undefined
 // The agent's last message, whole.
 const lastSaid = async (p: Pane) => (await transcripts.chat(p)).items?.findLast(i => i.role === 'assistant' && i.text.trim())?.text ?? ''
 
-async function notifyCorePane(address: string, kind: CoreAlertKind) {
+async function notifyCorePane(address: string, kind: CoreAlertKind, since?: number) {
   const p = state.panes.find(x => x.coreAddress === address)
   if (!p) return
   // Before anything is left out: a turn seen on screen is told too.
@@ -342,19 +342,22 @@ async function notifyCorePane(address: string, kind: CoreAlertKind) {
   if (!about || isViewed(p.id)) return
   // A project task's agent waiting for the user goes into the grouped push of what waits for the user (pmDecisions.ts).
   if (kind === 'needs-you' && await isTaskAgent(address)) return
-  const { event, or, task } = about
+  const { event, or, task, asks } = about
   const coordinator = await coordinatorAt(address)
   const allowed = (e: NotificationEvent) => notificationAllowed(e, state, p, { machine: p.machine ?? '', ...(coordinator ? { coordinator: coordinator.target } : {}) })
-  // What it counts as says what it is told as: a question switched off is a plain finish.
-  const as = await allowed(event) ? event : or && await allowed(or) ? or : null
-  if (!as) return
   const ws = state.workspaces.find(w => w.id === p.workspace)
   const where = [ws && ws.label, notificationTitle(p.title)].filter(Boolean).join(' · ')
   const on = state.machines && state.machines.length > 1 && p.machine ? `${state.machines.find(m => m.key === p.machine)?.label ?? p.machine} · ` : ''
-  const { title, titleFr } = agentNotificationTitle(as === 'ask' ? 'blocked' : 'done', `${on}${coordinator?.name || agentLabel(p.agent)}`)
-  const badge = state.panes.filter(x => x.status === 'blocked' || x.status === 'done').length
-  const send = () => pushSend({ title, titleFr, body: where || p.id, tag: `pane-${p.id}`, url: `/#/a/${encodeURIComponent(p.id)}`, badge })
+  const send = async () => {
+    // What it counts as says what it is told as: a question switched off is a plain finish.
+    const as = await allowed(event) ? event : or && await allowed(or) ? or : null
+    if (!as) return
+    const { title, titleFr } = agentNotificationTitle(as === 'ask' ? 'blocked' : 'done', `${on}${coordinator?.name || agentLabel(p.agent)}`)
+    const badge = state.panes.filter(x => x.status === 'blocked' || x.status === 'done').length
+    const sent = await pushSend({ title, titleFr, body: where || p.id, tag: `pane-${p.id}`, url: `/#/a/${encodeURIComponent(p.id)}`, badge })
+    return sent ? as : undefined
+  }
   // Held: the switches and exceptions as they are when it goes.
-  if (task) holdFinish(task, async () => { if (!isViewed(p.id) && await allowed(as)) await send() })
-  else await send()
+  if (task) holdFinish(task, async () => { if (!isViewed(p.id)) await send() }, undefined, since)
+  else if (await send() !== 'ask' && asks) await asksNotTold(pmStore(), address, asks)
 }

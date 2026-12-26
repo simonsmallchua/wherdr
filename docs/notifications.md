@@ -33,7 +33,9 @@ answering* follows that coordinator's exception, like an agent's push.
 
 One thing sends one push. A task that waits for you tells it itself: its agent's own push is left
 out. To know, the finish of a worker or reviewer is held 90 seconds, longer while its question is
-left to its coordinator; the switches count as they are when it is sent. The server's log has a
+left to its coordinator; the switches count as they are when it is sent. It is dropped when a push
+about its task went out, before or after it, for what that same turn handed over or still asks; not when
+that push was switched off or reached no device. The server's log has a
 line for each push, with its tag, title and number of devices.
 
 ## A default and exceptions

@@ -22,7 +22,11 @@ import { CLIENT_ID } from './delivered'
 
 const ready = (p: Pane) => p.agent === 'codex' && !p.installing && !p.stopped && p.status !== 'working' && p.status !== 'blocked'
 // Timed out, or the connection lost during the send (failure() in coreInput.ts): it may have been typed.
-export const mayHaveReached = (e: unknown) => (e as { code?: string })?.code === 'timeout' || (e as { unconfirmed?: boolean })?.unconfirmed === true
+// Core's own error, or as failure() words it.
+export const mayHaveReached = (e: unknown) => {
+  const { code, kind, unconfirmed } = (e ?? {}) as { code?: string, kind?: string, unconfirmed?: boolean }
+  return code === 'timeout' || unconfirmed === true || kind === 'timeout' || kind === 'disconnected'
+}
 
 // On disk: the lists by core address, and the ids being typed (here or by their holder).
 export interface HeldSaved { held: Record<string, QueuedMessage[]>, typing: string[] }

@@ -29,6 +29,7 @@ import { defaultWorkflow, isDefaultWorkflow, type Template } from '../shared/pm/
 import type { CoreAdminDeps } from '../server/utils/coreCreate'
 import { runNow, wakeCoordinators, wakeTick } from '../server/utils/pmWakes'
 import { askCoordinator } from '../server/utils/pmReport'
+import { CoreError } from '../server/utils/core'
 import { lostToRestart, programRuns } from '../shared/coreInventory'
 import { userSendBack } from '../server/utils/pmBoard'
 import { answerQuestion } from '../server/utils/pmAnswer'
@@ -665,6 +666,12 @@ describe('Ask the coordinator', () => {
     await store.saveTask({ ...task, state: 'working', step: state(5, { since: 1, rechecks: 4, yourTurn: over }) })
     const plan = planSteps(company, { type: 'feature' })
     expect(toHandle([cardOf((await store.task(task.id))!, plan, [])])).toHaveLength(1)
+    // The user's own message once it may have reached the coordinator, never when it was refused.
+    for (const kind of ['blocked', 'timeout']) {
+      const lost = async (m: string) => { if (m === 'terminal.send') throw new CoreError(kind, kind); return { state: 'idle' } }
+      await expect(askCoordinator({ ...d, call: lost as never }, task.id, urls)).rejects.toMatchObject({ kind })
+      expect(typeof (await store.coordinator('CO'))!.wroteAt).toBe(kind === 'timeout' ? 'number' : 'undefined')
+    }
     const saved = await askCoordinator(d, task.id, urls)
     expect(sent).toEqual([{ terminal: 'host/t9', text: 'Check where CO-1 (Fix) stands at its deploy step and end the step or tell me what blocks it.' }])
     expect((await store.coordinator('CO'))!.turn).toMatchObject({ kind: 'user' })

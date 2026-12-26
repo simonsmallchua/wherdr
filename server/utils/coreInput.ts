@@ -261,9 +261,12 @@ async function sendOnce(deps: CoreInputDeps, p: Pane, text: string, pastes: unkn
     clearTimeout(timer)
     if (expired || Date.now() >= startBy) throw late()
     turn?.check()
-    return typeIn(deps, p, text, pastes, waited, startBy, queuedAt + SEND_BUDGET_MS, turn).then(
+    // Lost or timed out before the paste (a look at the field): nothing was typed.
+    let pasted = false
+    const noted = { paste: () => { pasted = true; turn?.paste() }, none: () => { pasted = false; turn?.none() } }
+    return typeIn(deps, p, text, pastes, waited, startBy, queuedAt + SEND_BUDGET_MS, noted).then(
       async (r) => { turn?.done(); await typed?.().catch(() => {}); return r },
-      async (e) => { if (mayHaveReached(e)) await typed?.().catch(() => {}); throw e },
+      async (e) => { if (pasted && mayHaveReached(e)) await typed?.().catch(() => {}); throw e },
     )
   }, deps.turnSettleMs)
   const deadline = new Promise<never>((_, reject) => {
