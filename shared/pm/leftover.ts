@@ -11,10 +11,10 @@ export const archiveRef = (worktree: string) => ARCHIVE + worktree.slice(worktre
 // New and changed files over this in total: the folder stays.
 export const LEFTOVER_MAX_KB = 100 * 1024
 
-// Files that look like a secret by their name, and the examples that do not hold one.
-// For awk and RegExp alike, on the name in lower case; git puts a name it quotes in "".
-export const SECRET = '(^"?|/)([^/]*[.]env|[.]env(rc|[._-][^/]*)|[.]dev[.]vars[^/]*|[._]netrc|[.](npmrc|pgpass|pypirc|htpasswd|git-credentials)|id_[^/]*|credentials[^/]*|secrets?[.][^/]*|service-account[^/]*|[^/]*[.](pem|key|p8|p12|pfx|jks|keystore|kdbx|ppk|tfvars|tfstate))"?$'
-export const NO_SECRET = '[.](example|sample|template|dist)"?$'
+// Files that look like a secret by their name, and those that do not hold one: examples,
+// and code called id_something. For awk and RegExp alike, on the name in lower case.
+export const SECRET = '(^|/)([^/]*[.]env|[.]env(rc|[._-][^/]*)|[.]dev[.]vars[^/]*|[._]netrc|[.](npmrc|pgpass|pypirc|htpasswd|git-credentials)|id_[^/]*|credentials[^/]*|secrets?[.][^/]*|service-account[^/]*|[^/]*[.](pem|key|p8|p12|pfx|jks|keystore|kdbx|ppk|tfvars|tfstate))$'
+export const NO_SECRET = '[.](example|sample|template|dist)$|(^|/)id_[^/]*[.][cm]?[jt]sx?$'
 
 // Why the folder of `run`, the task's worker there, may not be saved and removed, before
 // any git. pr: its linked pull request; undefined: GitHub did not answer.
