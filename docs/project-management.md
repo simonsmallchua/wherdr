@@ -353,7 +353,8 @@ its message under the field and keeps what you typed.
     to nothing with copy-on-write), is made only if 5 GB stay free with it,
     replaces the one before, and goes when you remove the project. Folders that
     hold an environment or login file (`.env`, `.npmrc`…, or a copied file under
-    any name), another git repository, or links to their worktree are not kept;
+    any name), another git repository, or links to their worktree, out of it or to a copied
+    file are not kept;
     a login that the command writes inside another file is not seen. A change
     that leaves the lockfile, the command, Node's version and origin's address
     alone (a patch the install applies) does not renew it. Empty:
@@ -361,9 +362,12 @@ its message under the field and keeps what you typed.
     command then runs for every new task.
   - *Setup command*: run in the worktree, such as `npm ci --prefer-offline`,
     when a folder could not be shared (the task's branch changed the lockfile,
-    or the clone has no install) or when no folder is listed. Once it succeeds
+    or the clone has no install) or when no folder is listed. Every folder
+    listed under *Folders to share* must be there after it, made by it or taken
+    from the clone, else the task does not start. Once it succeeds
     it does not run again for that task. *Time limit*: 10m by default and at most,
-    with the wait for another task's install of the same lockfile.
+    for everything: copying the folders, waiting for another task's install of the
+    same lockfile, installing.
 
   The task's log gets one line with what was copied, shared or skipped and the
   command with its time; the worker's instructions say what is ready. A

@@ -335,7 +335,7 @@ describe('startTask', () => {
   })
 
   it('a failing worktree setup command: the task waits for the user with its output, no terminal', async () => {
-    const exec = (s: string) => (s.includes('ls-files') ? 'share no node_modules differs\nneed' : s.includes('sh -c "$cmd"') ? 'run 1 4\nout npm ERR! boom' : undefined)
+    const exec = (s: string) => (s.includes('ls-files') ? 'share no node_modules differs\nneed\ndone' : s.includes('sh -c "$cmd"') ? 'run 1 4\nout npm ERR! boom' : undefined)
     const { store, deps, runs } = await setup({ template: { ...template, worktree: { command: 'npm ci' } }, exec })
     expect(await startTask(deps, 'WEB-1')).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(/`npm ci` exited with code 1\. Last output:\nnpm ERR! boom$/) })
     expect(runs).toHaveLength(0)

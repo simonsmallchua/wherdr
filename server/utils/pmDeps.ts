@@ -18,12 +18,16 @@ import { exec, outOfReach } from './pmLaunch'
 // folders to share, each list one path per line. Prints one line per path,
 // `copy ok|kept|tracked|missing|nested|failed <path>` (nested: in or holding
 // another git repository, such as a workspace member under its root's own) and `share own|ok|kept <path>`
-// (own: from the store) or
-// `share no <path> nolock|differs|absent|nested|stale|linked|failed`, then `need` when the
+// (own: from the store, all the folders or none) or
+// `share no <path> nolock|differs|absent|nested|stale|linked|failed|part`, then `need` when the
 // setup command is due: a folder was not shared, or none is listed, and the
 // command has not succeeded in this worktree yet (a marker in its git folder).
 // Then, with a store ($6, madeBy $7, the base $8) and an origin: `lock <its hash>`, and
 // `keep` when $9 (no worker ever ran here) and the worktree is the base's, untouched.
+// part: the clone has it but not the others, so it waits for who makes the set. $10: `clone`
+// takes it all the same, `clear` also drops first what the command left.
+// When the command succeeded but some folders are still to come from the clone
+// (RUN_SCRIPT), they are taken, and `pending` says that they could not be copied.
 // Last, `done`: without it the script was cut short.
 export const SETUP_SCRIPT = `${STORE_LIB}repo=$1 dir=$2 lock=$3 copy=$4 share=$5 store=$6
 g=$(git -C "$dir" rev-parse --absolute-git-dir) || exit 1
@@ -31,6 +35,9 @@ top=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)
 need=; [ -n "$share" ] || need=1
 IFS='
 '
+# Folders that were being put or removed when a try was cut short: none was there before, so none stays.
+undo() { for f in $(cat "$g/wherdr-restore" 2>/dev/null); do linked "$dir" "$f" || rm -rf "$dir/$f"; done; rm -f "$g/wherdr-restore"; }
+undo
 for f in $copy; do
   src=$repo/$f
   if git -C "$dir" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then echo "copy tracked $f"
@@ -41,56 +48,98 @@ for f in $copy; do
   else echo "copy failed $f"; fi
 done
 [ -f "$dir/$lock" ] && [ -n "$(git -C "$dir" config --get remote.origin.url)" ] || store=
+# What the copied files hold, for KEEP_SCRIPT: the command may move or change them.
+[ -z "$store" ] || ( umask 077; : >> "$g/wherdr-copied"; for f in $copy; do
+  echo "path $f"
+  [ -e "$dir/$f" ] && ! git -C "$dir" ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || continue
+  find -L "$dir/$f" -type f -size +0 -exec sh -c 'for x do echo "$(($(wc -c < "$x"))) $(git hash-object --no-filters -- "$x")"; done' sh {} + || echo unsure
+done >> "$g/wherdr-copied" )
 from=
 if [ -n "$store" ]; then for s in "$store"/*.ok; do
   cmp -s "$s/lock" "$dir/$lock" && [ "$(madeby "$7")" = "$(cat "$s/key")" ] && from=$s
 done; fi
-for f in $share; do
-  src=$repo/$f mark=$repo/$f; [ -f "$src/.package-lock.json" ] && mark=$src/.package-lock.json
-  if [ -e "$dir/$f" ]; then echo "share kept $f"; continue; fi
-  if linked "$dir" "$f"; then echo "share no $f linked"; need=1; continue; fi
-  if [ -n "$from" ]; then
-    tmp=$dir/$f.wherdr-partial; mkdir -p "$(dirname "$tmp")"
-    if copyto "$from/files/$f" "$tmp" && [ -d "$from" ] && mv "$tmp" "$dir/$f"; then echo "share own $f"; continue; fi
-    rm -rf "$tmp"
-  fi
-  if [ ! -f "$dir/$lock" ]; then why=nolock
+# Why the clone cannot give the folder $1 ('' when it can).
+whynot() { src=$repo/$1 mark=$repo/$1 why=; [ -f "$src/.package-lock.json" ] && mark=$src/.package-lock.json
+  if linked "$dir" "$1"; then why=linked
+  elif [ ! -f "$dir/$lock" ]; then why=nolock
   elif ! cmp -s "$repo/$lock" "$dir/$lock"; then why=differs
   elif [ ! -e "$src" ]; then why=absent
   elif nested "$src" "$top"; then why=nested
-  elif [ "$repo/$lock" -nt "$mark" ]; then why=stale
-  else
-    why=failed tmp=$dir/$f.wherdr-partial
-    copyto "$src" "$tmp" && mv "$tmp" "$dir/$f" && why=
-    rm -rf "$tmp"
-  fi
-  if [ -z "$why" ]; then echo "share ok $f"; else echo "share no $f $why"; need=1; fi
+  elif [ "$repo/$lock" -nt "$mark" ]; then why=stale; fi; }
+mode=\${10}
+pending=$(cat "$g/wherdr-setup.pending" 2>/dev/null)
+for f in $pending; do
+  [ -e "$dir/$f" ] || { whynot "$f"; [ -z "$why" ] || mode=clear; } # the clone has changed: from the start again
 done
-[ -f "$g/wherdr-setup.failed" ] && need=1
-[ -f "$g/wherdr-setup" ] && [ ! -f "$g/wherdr-setup.failed" ] && need=
+if [ "$mode" = clear ]; then rm -f "$g/wherdr-setup.pending"; pending=; printf '%s\\n' "$share" > "$g/wherdr-restore"; undo; fi
+[ -z "$pending" ] || mode=clone
+taken=
+for f in $share; do
+  if linked "$dir" "$f"; then taken=1; continue; fi
+  rm -rf "$dir/$f.wherdr-partial"
+  [ ! -e "$dir/$f" ] || taken=1
+done
+own= tmp=$dir/.wherdr-partial; rm -rf "$tmp"
+if [ -n "$from" ] && [ -z "$taken" ]; then
+  own=1
+  for f in $share; do mkdir -p "$(dirname "$tmp/$f")" && copyto "$from/files/$f" "$tmp/$f" || { own=; break; }; done
+  [ -d "$from" ] || own=
+  if [ -n "$own" ]; then
+    printf '%s\\n' "$share" > "$g/wherdr-restore"
+    for f in $share; do [ -e "$dir/$f" ] || { mkdir -p "$(dirname "$dir/$f")" && mv "$tmp/$f" "$dir/$f"; } || own=; done
+    if [ -n "$own" ]; then rm -f "$g/wherdr-restore" "$g/wherdr-setup.failed" "$g/wherdr-setup.pending"; pending=; else undo; fi
+  fi
+  rm -rf "$tmp"
+fi
+give= lack=
+for f in $share; do
+  if [ -n "$own" ]; then echo "share own $f"; continue; fi
+  if [ -e "$dir/$f" ]; then echo "share kept $f"; continue; fi
+  whynot "$f"
+  if [ -z "$why" ]; then give="$give$f
+"; continue; fi
+  echo "share no $f $why"; lack=1
+done
+[ -z "$lack" ] || need=1
+[ -z "$store" ] || [ -z "$give" ] || printf %s "$give" > "$g/wherdr-restore"
+for f in $give; do
+  if [ -n "$lack" ] && [ -n "$store" ] && [ -z "$taken$mode" ]; then echo "share no $f part"; continue; fi
+  tmp=$dir/$f.wherdr-partial
+  if [ -e "$dir/$f" ] || { copyto "$repo/$f" "$tmp" && mv "$tmp" "$dir/$f"; }; then echo "share ok $f"; else rm -rf "$tmp"; echo "share no $f failed"; need=1; fi
+done
+rm -f "$g/wherdr-restore"
+if [ -n "$pending" ]; then
+  need=; for f in $pending; do [ -e "$dir/$f" ] || need=1; done
+  if [ -n "$need" ]; then echo pending; need=; else rm -f "$g/wherdr-setup.failed" "$g/wherdr-setup.pending"; : > "$g/wherdr-setup"; fi
+elif [ -f "$g/wherdr-setup.failed" ]; then need=1
+elif [ -f "$g/wherdr-setup" ]; then need=; fi
 [ -n "$need" ] && echo need
 if [ -n "$store" ]; then
 now=$(hashof); echo "lock $now"
 [ -n "$9" ] && based "$8" "$now" && git -C "$dir" merge-base --is-ancestor HEAD "$ref" && git -C "$dir" diff --quiet HEAD && echo keep
 fi
 echo done`
-// The folders $2 of worktree $1, taken from the clone or half made in this very start.
-const CLEAR_SCRIPT = `${STORE_LIB}IFS='
-'; for f in $2; do linked "$1" "$f" || rm -rf "$1/$f" "$1/$f.wherdr-partial"; done`
-
 // The setup command, in the worktree: prints `run <code> <seconds>`, then its
 // last output lines (`out <line>`) when it fails. Its output stays in the git
 // folder (wherdr-setup.log), read back when it runs past its time. PATH_SETUP:
 // node and the rest from Homebrew or nvm, as a login shell would find them.
-// $3: only when it has not succeeded here yet (SETUP_SCRIPT could not say).
+// $3: the folders that must be there after it, $4: those of them that the clone can
+// still give. Prints `missing <folder>`; one of $4 is left to SETUP_SCRIPT, without which the success does not count.
 export const RUN_SCRIPT = `${PATH_SETUP}
 dir=$1 cmd=$2
 g=$(git -C "$dir" rev-parse --absolute-git-dir) || exit 1
-[ -n "$3" ] && [ -f "$g/wherdr-setup" ] && [ ! -f "$g/wherdr-setup.failed" ] && { echo already; exit 0; }
-: > "$g/wherdr-setup.failed"; start=$(date +%s)
+IFS='
+'
+rm -f "$g/wherdr-setup.pending"; : > "$g/wherdr-setup.failed"; start=$(date +%s)
 (cd "$dir" && sh -c "$cmd") > "$g/wherdr-setup.log" 2>&1 </dev/null; code=$?
 echo "run $code $(( $(date +%s) - start ))"
-if [ "$code" = 0 ]; then rm -f "$g/wherdr-setup.failed"; : > "$g/wherdr-setup"; else tail -n 20 "$g/wherdr-setup.log" | sed 's/^/out /'; fi`
+if [ "$code" = 0 ]; then
+  lack= wait=
+  for f in $3; do [ -e "$dir/$f" ] && continue; echo "missing $f"; wait="$wait$f
+"; for x in $4; do [ "$x" = "$f" ] && continue 2; done; lack=1; done
+  if [ -n "$lack" ]; then :; elif [ -n "$wait" ]; then printf %s "$wait" > "$g/wherdr-setup.pending"
+  else rm -f "$g/wherdr-setup.failed"; : > "$g/wherdr-setup"; fi
+else tail -n 20 "$g/wherdr-setup.log" | sed 's/^/out /'; fi`
 const TAIL_SCRIPT = 'tail -n 20 "$(git -C "$1" rev-parse --absolute-git-dir)/wherdr-setup.log"'
 
 // No share list: node_modules, said nothing of in a project without the lockfile.
@@ -100,18 +149,21 @@ const toSay = (r: SetupResult, w: WorktreeSetup) => (w.share ? r.notShared : r.n
 
 export interface SetupResult {
   copied: string[], skipped: { path: string, why: string }[], shared: { path: string, kept: boolean, own?: true }[]
-  notShared: { path: string, why: string }[], need: boolean, ran?: { code: number | null, secs: number, tail: string }
-  lock?: string, keep?: true, whole?: true, stored?: string // whole: the script ran to its end; stored: what became of the store, for the log
+  notShared: { path: string, why: string }[], need: boolean, ran?: { code: number | null, secs: number, tail: string, missing: string[] }
+  lock?: string, keep?: true, pending?: true, whole?: true, stored?: string // whole: the script ran to its end; stored: what became of the store, for the log
 }
+
+const PART = 'the clone has only some of the folders', FAILED = 'the copy failed'
 
 export function setupOf(out: string, w: WorktreeSetup): SetupResult {
   const r: SetupResult = { copied: [], skipped: [], shared: [], notShared: [], need: false }
   const lock = lockOf(w)
-  const WHY: Record<string, string> = { nolock: `no ${lock}`, differs: `${lock} differs from the clone's`, absent: 'not in the clone', stale: `not installed for its ${lock} in the clone`, failed: 'the copy failed', tracked: 'tracked by git', missing: 'not in the clone', nested: 'another git repository', linked: 'behind a link in the worktree' }
+  const WHY: Record<string, string> = { nolock: `no ${lock}`, differs: `${lock} differs from the clone's`, absent: 'not in the clone', stale: `not installed for its ${lock} in the clone`, failed: FAILED, tracked: 'tracked by git', missing: 'not in the clone', nested: 'another git repository', linked: 'behind a link in the worktree', part: PART }
   for (const line of out.split('\n')) {
     const [kind, how, ...rest] = line.trim().split(' ')
     if (kind === 'need') r.need = true
     if (kind === 'keep') r.keep = true
+    if (kind === 'pending') r.pending = true
     if (kind === 'done') r.whole = true
     if (kind === 'lock' && how) r.lock = how
     if (kind === 'copy' && how && rest.length) {
@@ -127,10 +179,10 @@ export function setupOf(out: string, w: WorktreeSetup): SetupResult {
   return r
 }
 
-export function ranOf(out: string): { code: number | null, secs: number, tail: string } {
+export function ranOf(out: string): NonNullable<SetupResult['ran']> {
   const m = /^run (\d+) (\d+)$/m.exec(out)
-  const tail = out.split('\n').filter(l => l.startsWith('out ')).map(l => l.slice(4)).join('\n')
-  return { code: m ? Number(m[1]) : null, secs: m ? Number(m[2]) : 0, tail }
+  const of = (kind: string) => out.split('\n').filter(l => l.startsWith(kind)).map(l => l.slice(kind.length))
+  return { code: m ? Number(m[1]) : null, secs: m ? Number(m[2]) : 0, tail: of('out ').join('\n'), missing: of('missing ') }
 }
 
 // The task log's line: what was copied, shared or skipped, and the command
@@ -168,8 +220,9 @@ export function setupNote(r: SetupResult, w: WorktreeSetup): string | undefined 
 const overlaps = (w: WorktreeSetup) => (w.copy ?? []).some(c => shareOf(w).some(f => `${c}/`.startsWith(`${f}/`) || `${f}/`.startsWith(`${c}/`)))
 // Read again in the same start: what the first reading did stays said.
 const again = (was: SetupResult, now: SetupResult): SetupResult => ({ ...now, copied: was.copied, skipped: was.skipped, shared: now.shared.map(x => (x.kept && was.shared.find(o => o.path === x.path)) || x) })
-// Installs whose command needs what the clone gives: not made without it a second time.
-const needsClone = new Set<string>()
+// Installs whose command needs what the clone gives, so they are not made without
+// it again; and how often one failed without it, then worked with it: twice proves it.
+const needsClone = new Set<string>(), misses = new Map<string, number>()
 
 // Runs the setup in a task's worktree. failed: why the worker may not start,
 // with the command's last output (the task then waits for the user).
@@ -177,76 +230,96 @@ export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: str
   const w = t.worktree ?? {}, command = w.command?.trim() ? w.command : undefined, folders = shareOf(w), share = folders.join('\n')
   const store = command && share && !overlaps(w) ? own : undefined
   const made = store ? madeBy(command!, folders, lockOf(w)) : ''
-  // Cut short (a time limit, an answer that never came): not whole. Its machine out of reach: the caller's.
-  const setup = async (copy: string[], secs: number) => setupOf((await exec(deps, on, SETUP_SCRIPT, [repo, worktree, lockOf(w), copy.join('\n'), share, ...(store ? [store.dir, made, store.base, store.fresh ? '1' : ''] : [])], undefined, secs)
-    .catch((e) => { if (outOfReach(e)) throw e; return { out: '' } })).out, w)
-  // A copy of a large node_modules on a cold disk can take minutes.
-  let r = await setup(w.copy ?? [], 300), late = '', waited = 0
-  if (command && (r.need || !r.whole)) {
-    // One limit for all that follows: waiting for another start's install, copying, installing, keeping it.
-    const limit = w.timeout ?? SETUP_TIMEOUT, until = Date.now() + durationSecs(limit) * 1000
-    const left = () => Math.ceil((until - Date.now()) / 1000)
-    const sure = r.whole ? '' : '1'
-    // Only a whole reading counts: a known need stays one.
-    const look = async () => {
-      const now = await setup([], Math.max(1, Math.min(300, left())))
-      if (now.whole) r = again(r, now)
-      return !!now.whole
+  // One limit for all of it: copying, waiting for another start's install, installing, keeping it.
+  const limit = command ? w.timeout ?? SETUP_TIMEOUT : '5m', until = Date.now() + durationSecs(limit) * 1000
+  const left = () => (until - Date.now()) / 1000 // asked before each step on the machine
+  let copy = w.copy ?? [], waited = 0, stop = '', lacking = ''
+  // Cut short (a time limit, an answer that never came), a reading says nothing sure:
+  // once more, then the start stops there. Its machine out of reach: the caller's.
+  const look = async (mode = '') => {
+    for (let tries = 0; tries < 2 && left() > 0; tries++) {
+      const { out } = await exec(deps, on, SETUP_SCRIPT, [repo, worktree, lockOf(w), copy.join('\n'), share, ...(store ? [store.dir, made, store.base, store.fresh ? '1' : '', mode] : [])], undefined, Math.min(300, left()))
+        .catch((e) => { if (outOfReach(e)) throw e; return { out: '' } })
+      const now = setupOf(out, w)
+      if (now.whole || !command) { copy = []; return now }
     }
-    const run = async () => {
-      const ran = await exec(deps, on, RUN_SCRIPT, [worktree, command, sure], undefined, Math.max(1, left())).catch(() => ({ code: null, out: '' }))
-      if (ran.out === 'already') return false
-      r.ran = ranOf(ran.out)
-      if (r.ran.code === null) r.ran.tail = (await exec(deps, on, TAIL_SCRIPT, [worktree]).catch(() => ({ out: '' }))).out
-      return r.ran.code === 0
-    }
-    r.need = true
-    const id = store && r.whole && r.lock ? [on ?? '', store.dir, made, r.lock].join('\n') : undefined
-    // Nothing left by an earlier try gets into the store.
-    const some = r.shared.some(x => !x.own && !x.kept) // from the clone
-    const may = !!id && !!r.keep && !r.shared.some(x => x.kept) && !(some && needsClone.has(id))
+    stop = left() <= 0 ? 'the time ran out while the folders were copied' : 'its folders could not be read to the end'
+  }
+  let r = await look() ?? setupOf('', w)
+  const read = async (mode?: string) => {
+    const now = await look(mode)
+    if (now) r = again(r, now)
+    return !!now
+  }
+  // The command, then what it did not make from the clone. True when every folder is there.
+  const run = async () => {
+    if (left() <= 0) { stop = 'no time was left for the command'; return false }
+    const clone = r.notShared.filter(x => x.why === PART || x.why === FAILED).map(x => x.path)
+    // Part of the limit is for reading its output when it runs past it.
+    const ran = await exec(deps, on, RUN_SCRIPT, [worktree, command!, (w.share ?? clone).join('\n'), clone.join('\n')], undefined, left() - Math.min(5, left() / 5)).catch(() => ({ code: null, out: '' }))
+    r.ran = ranOf(ran.out)
+    if (r.ran.code === null && left() > 0) r.ran.tail = (await exec(deps, on, TAIL_SCRIPT, [worktree], undefined, left()).catch(() => ({ out: '' }))).out
+    const { code, missing } = r.ran, never = missing.filter(f => !clone.includes(f))
+    if (code !== 0) return false
+    if (never.length) lacking = never.join(', ')
+    else if (missing.length) await resume()
+    return !stop && !lacking
+  }
+  // The command succeeded, but some folders are still to come from the clone.
+  const resume = async () => {
+    const now = await look()
+    if (now?.pending) stop = `${now.notShared.map(x => x.path).join(', ')} could not be copied from the clone`
+    else if (now?.need) stop = 'the clone changed meanwhile'
+    if (!now || stop) return
+    const given = now.shared.filter(x => !x.kept)
+    r = { ...r, shared: [...r.shared, ...given], notShared: r.notShared.filter(x => !given.some(g => g.path === x.path)) }
+  }
+  if (r.pending) stop = `${r.notShared.map(x => x.path).join(', ')} could not be copied from the clone`
+  if (command && r.need) {
+    // With a folder there already, neither the store nor another's install is of use.
+    const id = store && r.lock && !r.shared.length ? [on ?? '', store.dir, made, r.lock].join('\n') : ''
     let end: ((how: Made) => void) | undefined
+    const release = (how: Made) => { end?.(how); end = undefined }
     // No await between the look at who makes it and the claim.
-    while (id && r.need) {
+    while (id && r.need && !needsClone.has(id)) {
       const other = makingNow(id)
-      if (!other) { if (may) end = claim(id); break }
+      if (!other) { if (r.keep) end = claim(id); break }
       const from = Date.now(), how = await within(other, left())
       waited += Math.round((Date.now() - from) / 1000)
-      if (!how || how === 'unkept' || (how === 'kept' && !await look())) break
-    }
-    let how = 'failed' as Made
-    const save = async () => {
-      const out = await keep(deps, on, store!, { worktree, lock: lockOf(w), hash: r.lock!, share: folders, made, copied: (w.copy ?? []).filter(c => !r.skipped.some(x => x.path === c)) }, left)
-      how = out.startsWith('kept') ? 'kept' : 'unkept'
-      r.stored = storedOf(out, folders, w)
-      return !out.startsWith('unkept absent')
+      if (!how || how === 'unkept' || (how === 'kept' && !await read())) break
     }
     try {
       // Kept by another one since this one looked?
-      const sound = end ? await look() : false
-      if (r.need && left() < 1) late = `waited ${waited} s for another task's install of the same lockfile`
-      else if (r.need && sound && some) {
-        // The clone gave some of the folders: all of them made without it, to keep the set.
-        const clear = () => exec(deps, on, CLEAR_SCRIPT, [worktree, share], undefined, Math.max(1, left()))
-        const before = r
-        r = { ...r, shared: [] }
-        await clear()
-        if (!await run() || !await save()) {
-          // The command needs what the clone gives: back to that, from now on.
-          needsClone.add(id!)
-          const bad = r.ran?.code !== 0
-          if (bad) await clear()
-          r = { ...before, ran: r.ran }
-          if (await look() && bad && left() >= 1) await run()
-          how = 'unkept'
-        }
-      } else if (r.need && await run() && sound) await save()
-    } finally { end?.(how) }
+      if (end && await read() && !r.need) release('kept')
+      if (stop || !r.need) { /* said below, or nothing to do */ } else if (left() <= 0) stop = `it waited ${waited} s for another task's install of the same lockfile`
+      else if (end && !r.shared.length) await make(id)
+      else if (!r.notShared.some(x => x.why === PART) || await read('clone')) { if (r.need) await run() }
+    } finally { release('failed') }
+
+    // Makes the whole set without the clone's part of it, and keeps it.
+    async function make(id: string) {
+      const part = r.notShared.some(x => x.why === PART)
+      if (await run()) {
+        if (r.ran!.missing.length) { needsClone.add(id); return release('unkept') }
+        const out = await keep(deps, on, store!, { worktree, lock: lockOf(w), hash: r.lock!, share: folders, made }, left)
+        r.stored = storedOf(out, folders, w)
+        if (out.startsWith('kept')) misses.delete(id)
+        release(out.startsWith('kept') ? 'kept' : 'unkept')
+      } else if (part && r.ran && r.ran.code !== 0) {
+        // A passing fault, or it needs the clone's part. Another start may try without; this one goes on with it.
+        const n = (misses.get(id) ?? 0) + 1
+        misses.set(id, n)
+        if (n === 1) release('failed')
+        if (left() <= 0 || !await read('clear') || !r.need) return
+        const ok = await run()
+        if (ok && n > 1) { needsClone.add(id); release('unkept') } else if (r.ran && r.ran.code !== 0) misses.delete(id)
+      }
+    }
     if (r.stored?.startsWith('kept')) void sweepStores(deps, on, store!).catch(() => {})
   }
-  const failed = late ? `The worktree setup did not finish in its ${w.timeout ?? SETUP_TIMEOUT} limit: it ${late}. Try again`
-    : r.ran && r.ran.code !== 0
-      ? `The worktree setup command failed: \`${w.command}\` ${r.ran.code === null ? `ran past its ${w.timeout ?? SETUP_TIMEOUT} limit${waited ? ` (${waited} s of it waiting for another task's install)` : ''}` : `exited with code ${r.ran.code}`}. Last output:\n${r.ran.tail || '(none)'}`
-      : undefined
+  const failed = r.ran && r.ran.code !== 0
+    ? `The worktree setup command failed: \`${w.command}\` ${r.ran.code === null ? `ran past its ${limit} limit${waited ? ` (${waited} s of it waiting for another task's install)` : ''}` : `exited with code ${r.ran.code}`}. Last output:\n${r.ran.tail || '(none)'}`
+    : lacking ? `The worktree setup command \`${w.command}\` did not make ${lacking}, and the clone cannot give it. Have the command make it, or take it off the folders to share`
+      : stop ? `The worktree setup did not finish${left() <= 0 ? ` in its ${limit} limit` : ''}: ${stop}. Try again` : undefined
   return { log: setupLog(r, w), note: setupNote(r, w), ...(failed ? { failed } : {}) }
 }

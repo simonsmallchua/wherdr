@@ -46,44 +46,70 @@ free() { df -Pk "$1" | awk 'NR==2 { print $4 }'; }
 `
 
 // Keeps what the setup command just made ($3, in worktree $1) as the store $4,
-// in place of the old one. $5: madeBy; $6: the base; $7: the files copied from
-// the clone; $8: the lockfile's hash before the command; $9: the KB that stay free.
+// in place of the old one. $5: madeBy; $6: the base; $7: the lockfile's
+// hash before the command; $8: the KB that stay free. Reads what SETUP_SCRIPT noted of the copied files.
 // Prints `kept <KB>` or `unkept <why> [<detail>]`.
 export const KEEP_SCRIPT = `${STORE_LIB}dir=$1 lock=$2 share=$3 store=$4
 no() { echo "unkept $1 $2 $3"; exit 0; }
 drop() { gone "$new"; no "$@"; }
+LINKS='top=$1 dir=$2 copied=$3; shift 3
+bad() { echo "$x"; exit 1; }
+for x do
+  at=$x i=0
+  while [ -L "$at" ]; do
+    to=$(readlink "$at"); i=$((i + 1))
+    case $to in /*) bad;; esac
+    [ $i -lt 40 ] || bad
+    at=\${at%/*}/$to
+    d=$(cd -P "\${at%/*}/" 2>/dev/null && pwd -P) || bad
+    at=$d/\${at##*/}
+    [ -d "$at" ] && [ ! -L "$at" ] && { at=$(cd -P "$at" && pwd -P) || bad; }
+    case $at/ in "$top"/*) ;; *) bad;; esac
+  done
+  [ -e "$at" ] || bad
+  while IFS=" " read -r n h; do
+    if [ "$n" = path ]; then case $at/ in "$top/$h"/*) bad;; esac
+    elif [ -f "$at" ] && [ $(($(wc -c < "$at"))) = "$n" ] && [ "$(git hash-object --no-filters -- "$at")" = "$h" ]; then bad; fi
+  done < "$copied"
+done'
 umask 077; IFS='
 '
-[ "$(hashof)" = "$8" ] || no lock
-based "$6" "$8" || no moved
+[ "$(hashof)" = "$7" ] || no lock
+based "$6" "$7" || no moved
 top=$(git -C "$dir" rev-parse --show-toplevel) || no failed
+copied=$(git -C "$dir" rev-parse --absolute-git-dir)/wherdr-copied; [ -f "$copied" ] || no unsure
 size=0
 for f in $share; do
   src=$dir/$f
   linked "$dir" "$f" && no linked
   [ -e "$src" ] || no absent
   nested "$src" "$top" && no nested
-  # The project's logins and environment: by their names, and the copied files under any name.
+  # The project's logins and environment: by their names, and what the copied files held under any name.
   for x in $(find "$src" \\( -name .env -o -name '.env.*' -o -name .envrc -o -name .npmrc -o -name .yarnrc.yml -o -name .netrc -o -name _netrc -o -name .pypirc -o -name .git-credentials \\) ! -name '*.example' ! -name '*.sample' ! -name '*.template' -print); do no secret "\${x#"$dir/"}"; done
-  for c in $7; do for c in $(find "$dir/$c" -type f -size +0 2>/dev/null); do
-    x=$(find "$src" -type f -size "$(($(wc -c < "$c")))c" -exec cmp -s "$c" {} \\; -print -quit); [ -z "$x" ] || no secret "\${x#"$dir/"}"
-  done; done
+  while IFS=' ' read -r n h; do
+    [ -n "$h" ] || no unsure
+    [ "$n" != path ] || continue
+    x=$(find "$src" -type f -size "\${n}c" -exec sh -c 'h=$1; shift; for x do [ "$(git hash-object --no-filters -- "$x")" != "$h" ] || echo "$x"; done' sh "$h" {} + | head -n 1)
+    [ -z "$x" ] || no secret "\${x#"$dir/"}"
+  done < "$copied"
   # Tied to this worktree, which goes with its task: links to it, or programs that name it (a Python venv).
   [ -z "$(find "$src" -type l -lname "$dir/*" -print -quit)" ] || no tied
+  # A link must lead somewhere in the worktree, and not to a copied file: elsewhere it would show the next tasks what is there.
+  x=$(find "$src" -type l -exec sh -c "$LINKS" sh "$top" "$dir" "$copied" {} +) || no out "\${x#"$dir/"}"
   grep -rqsF -- "$dir/" "$src/bin" "$src/.bin" && no tied
   size=$((size + $(du -sk "$src" | cut -f1)))
 done
 mkdir -p "$store" && chmod 700 "$store" || no failed
 gone "$store"/*
-[ $(($(free "$store") - size)) -ge "$9" ] || no room "$((size + $9))" "$(free "$store")"
+[ $(($(free "$store") - size)) -ge "$8" ] || no room "$((size + $8))" "$(free "$store")"
 new=$store/$(date +%s).$$
 mkdir "$new" "$new/files" && cp "$dir/$lock" "$new/lock" && madeby "$5" > "$new/key" || drop failed
 for f in $share; do
   mkdir -p "$(dirname "$new/files/$f")" && copyto "$dir/$f" "$new/files/$f" || drop failed
 done
 # Meanwhile others may have filled the disk, or the base moved on.
-[ "$(free "$store")" -ge "$9" ] || drop room "$((size + $9))" "$(free "$store")"
-based "$6" "$8" || drop moved
+[ "$(free "$store")" -ge "$8" ] || drop room "$((size + $8))" "$(free "$store")"
+based "$6" "$7" || drop moved
 mv "$new" "$new.ok" && echo "kept $size"`
 const LIST_SCRIPT = 'for d in "$1"/*; do [ -d "$d" ] && basename "$d"; done; exit 0'
 const DROP_SCRIPT = `${STORE_LIB}gone "$@"`
@@ -97,7 +123,8 @@ export function storedOf(out: string, share: string[], w: WorktreeSetup): string
   const WHY: Record<string, string> = {
     room: `${gb(Number(need))} of free disk needed, ${gb(Number(free))} free`, lock: `the command changed ${w.lockfile || 'package-lock.json'}`, moved: 'the base branch has moved on',
     absent: 'the command did not make it', nested: 'another git repository', tied: 'it only works in this worktree', linked: 'it is behind a link',
-    secret: `${line.split(' ').slice(2).join(' ').trim()} may hold a login`, time: 'no time left',
+    out: `${line.split(' ').slice(2).join(' ').trim()} is a link out of the worktree or to a copied file`,
+    secret: `${line.split(' ').slice(2).join(' ').trim()} may hold a login`, time: 'no time left', unsure: 'the copied files could not be checked',
   }
   return `did not keep ${what} for the next tasks (${WHY[a ?? ''] ?? 'the copy failed'})`
 }
@@ -123,13 +150,13 @@ export function claim(id: string) {
 // One copy at a time into a machine's stores: each sees the room the last one left.
 const turns = new Map<string, Promise<unknown>>()
 const MIN_FREE_KB = 5 * 1024 * 1024 // what a new task needs (shared/pm/ready.ts)
-export async function keep(deps: Deps, on: string | undefined, store: Store, args: { worktree: string, lock: string, hash: string, share: string[], made: string, copied: string[] }, left: () => number): Promise<string> {
+export async function keep(deps: Deps, on: string | undefined, store: Store, args: { worktree: string, lock: string, hash: string, share: string[], made: string }, left: () => number): Promise<string> {
   const key = on ?? '', before = turns.get(key) ?? Promise.resolve()
   const over = Promise.withResolvers<void>(), last = before.then(() => over.promise)
   turns.set(key, last)
   try {
-    if (!await within(before.then(() => true), left()) || left() < 1) return 'unkept time'
-    const { out } = await exec(deps, on, KEEP_SCRIPT, [args.worktree, args.lock, args.share.join('\n'), store.dir, args.made, store.base, args.copied.join('\n'), args.hash, String(MIN_FREE_KB)], undefined, Math.min(300, left())).catch(() => ({ out: '' }))
+    if (!await within(before.then(() => true), left()) || left() <= 0) return 'unkept time'
+    const { out } = await exec(deps, on, KEEP_SCRIPT, [args.worktree, args.lock, args.share.join('\n'), store.dir, args.made, store.base, args.hash, String(MIN_FREE_KB)], undefined, Math.min(300, left())).catch(() => ({ out: '' }))
     return out
   } finally { over.resolve(); if (turns.get(key) === last) turns.delete(key) }
 }

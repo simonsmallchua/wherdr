@@ -42,14 +42,14 @@ const push = async (lock: string) => {
   await fs.writeFile(path.join(w, 'package-lock.json'), lock)
   git(w, 'commit', '-qam', lock); git(w, 'push', '-q', 'origin', 'main')
 }
-interface Start { fresh?: boolean, edit?: (wt: string) => unknown, project?: typeof web, on?: string }
+interface Start { fresh?: boolean, edit?: (wt: string) => unknown, project?: typeof web, known?: (typeof web)[], on?: string }
 // A new task: its worktree from origin's base as fetched now, then its setup.
-const start = async (w: WorktreeSetup = {}, { fresh = true, edit, project = web, on }: Start = {}) => {
+const start = async (w: WorktreeSetup = {}, { fresh = true, edit, project = web, known = [project], on }: Start = {}) => {
   const at = path.join(dir, `task-${++n}`)
   git(repo, 'fetch', '-q', 'origin', 'main'); git(repo, 'worktree', 'add', '-q', '--detach', at, 'origin/main')
   await edit?.(at)
   const t: Template = { id: 'x', taskTypes: { a: { steps: [{ id: 'w' }] } }, worktree: { command: command(), ...w } }
-  const r = await prepareWorktree(deps, on, repo, at, t, { dir: store(project), base: 'main', fresh, projects: async () => [project] })
+  const r = await prepareWorktree(deps, on, repo, at, t, { dir: store(project), base: 'main', fresh, projects: async () => known })
   return { ...r, at, made: await fs.readFile(path.join(at, 'node_modules', 'a', 'made-for'), 'utf8').catch(() => '') }
 }
 const ran = async () => (await fs.readFile(runs, 'utf8').catch(() => '')).split('\n').filter(Boolean).length
@@ -183,13 +183,16 @@ PATH=\${PATH#*:}; exec cp "$@"`)
   expect(await ran()).toBe(2)
 })
 
-it('an answer cut short never counts as nothing to do: the command runs', async () => {
-  let looks = 0
-  before = (script) => { if (script === SETUP_SCRIPT && ++looks === 2) throw new CoreError('timeout', 'no answer') }
-  expect(await start()).toMatchObject({ made: '{"v":2}', log: expect.not.stringContaining('kept') })
-  looks = 1
-  const r = await start()
-  expect(r).toMatchObject({ made: '{"v":2}', log: expect.stringMatching(/^worktree setup: ran /) })
+it('an answer cut short says nothing: read again, else the start stops before the command', async () => {
+  const cutFrom = (first: number, last: number) => {
+    let looks = 0
+    before = (script) => { if (script === SETUP_SCRIPT && ++looks >= first && looks <= last) throw new CoreError('timeout', 'no answer') }
+  }
+  cutFrom(1, 2)
+  expect(await start()).toMatchObject({ made: '', failed: 'The worktree setup did not finish: its folders could not be read to the end. Try again' })
+  expect(await ran()).toBe(0)
+  cutFrom(2, 2)
+  expect(await start()).toMatchObject({ made: '{"v":2}', log: expect.stringContaining('kept node_modules') })
   // Its machine out of reach: said by the start itself, as elsewhere.
   before = () => { throw new CoreError('unreachable', 'machine unreachable') }
   await expect(start()).rejects.toThrow('machine unreachable')
@@ -214,8 +217,17 @@ it('no login is kept: an environment or login file, a copied file under another 
   expect(await said('cp .env node_modules/.env')).toContain('(node_modules/.env may hold a login)')
   expect(await said('echo //r/:_authToken=x > node_modules/a/.npmrc')).toContain('(node_modules/a/.npmrc may hold a login)')
   expect(await said('cp .env node_modules/a/settings')).toContain('(node_modules/a/settings may hold a login)')
+  // Moved there, and gone from the clone too; or reached through a link.
+  expect(await said(`mv .env node_modules/a/settings; rm ${repo}/.env`)).toContain('(node_modules/a/settings may hold a login)')
+  await fs.writeFile(path.join(dir, 'shared-env'), 'KEY=hunter2'); await fs.symlink(path.join(dir, 'shared-env'), path.join(repo, '.env'))
+  expect(await said('cat .env > node_modules/a/settings')).toContain('(node_modules/a/settings may hold a login)')
+  // The link itself moved there, or another one to a copied file, or out of the worktree; links between packages are fine.
+  for (const [more, at] of [['mv .env node_modules/settings', 'settings'], ['ln -s ../.env node_modules/env', 'env'], ['ln -s ../../../.. node_modules/up', 'up']])
+    expect(await said(more!)).toContain(`(node_modules/${at} is a link out of the worktree or to a copied file)`)
+  await fs.rm(path.join(repo, '.env')); await fs.writeFile(path.join(repo, '.env'), 'KEY=hunter2')
+  expect(await said('mv .env secret; ln -s ../secret node_modules/env')).toContain('(node_modules/env is a link')
   expect(await stores()).toEqual([])
-  expect(await said('echo KEY= > node_modules/.env.example; : token-in-the-command')).toContain('kept node_modules')
+  expect(await said('ln -s ../../tracked.json node_modules/a/ok; ln -s a node_modules/b; echo KEY= > node_modules/.env.example; : token-in-the-command')).toContain('kept node_modules')
   expect(execFileSync('sh', ['-c', `grep -rlE 'hunter2|token-in' ${store()} || true`]).toString()).toBe('')
 })
 
@@ -251,20 +263,132 @@ it('a folder in another repository, or behind a link, is neither kept nor restor
   expect(await stores()).toHaveLength(1)
 })
 
-it('the clone has some of the folders only: the whole set is made once and kept; a command that needs the clone\'s gets them back', async () => {
+it('the time limit counts the copy from the store too', async () => {
+  const w = { command: command(), timeout: '2s' }
+  await start(w)
+  // A real limit on a real process: no fake clock reaches it.
+  await fake('cp', 'sleep 1.25; exit 1')
+  const from = Date.now(), r = await start(w)
+  expect(r.failed).toBe('The worktree setup did not finish in its 2s limit: the time ran out while the folders were copied. Try again')
+  expect(Date.now() - from).toBeLessThan(3200)
+  // Nothing half copied stays in the way of the next try.
+  await fs.rm(path.join(bin, 'cp'))
+  const again = await prepareWorktree(deps, undefined, repo, r.at, { id: 'x', taskTypes: {}, worktree: w }, { dir: store(), base: 'main', fresh: false, projects: async () => [web] })
+  expect(again.log).toBe(own)
+  expect(git(r.at, 'status', '--short')).toBe('')
+}, 15_000)
+
+// The clone, on the base's lockfile, has node_modules but not `generated`.
+const partial = async () => {
   git(repo, 'pull', '-q', '--ff-only', 'origin', 'main')
   await fs.mkdir(path.join(repo, 'node_modules', 'a'), { recursive: true })
   await fs.writeFile(path.join(repo, 'node_modules', 'a', 'made-for'), 'the clone')
-  const w = { share: ['node_modules', 'generated'], command: `${command()}; mkdir -p generated` }
-  expect(await start(w)).toMatchObject({ made: '{"v":2}', log: expect.stringMatching(/^worktree setup: not shared generated \(not in the clone\); ran .*; kept node_modules, generated/) })
-  expect(await start(w)).toMatchObject({ made: '{"v":2}', log: 'worktree setup: shared node_modules, generated from wherdr\'s copy' })
+  return { share: ['generated', 'node_modules'], command: `${command()}; mkdir -p generated` }
+}
+const generated = (r: { at: string }) => fs.readdir(path.join(r.at, 'generated')).catch(() => undefined)
+
+it('the clone has some of the folders only: the whole set is made once and kept; a command that needs the clone\'s gets them back', async () => {
+  const w = await partial()
+  expect(await start(w)).toMatchObject({ made: '{"v":2}', log: expect.stringMatching(/^worktree setup: not shared generated \(not in the clone\), node_modules \(the clone has only some of the folders\); ran .*; kept generated, node_modules/) })
+  expect(await start(w)).toMatchObject({ made: '{"v":2}', log: 'worktree setup: shared generated, node_modules from wherdr\'s copy' })
   expect(await ran()).toBe(1)
-  const needs = { ...w, command: `echo run >> ${runs}; cp node_modules/a/made-for tmp && mkdir generated` }
-  for (const runsNow of [3, 4]) { // tried without the clone once
+  const needs = { ...w, command: `echo run >> ${runs}; cp node_modules/a/made-for generated.tmp && mkdir generated` }
+  for (const runsNow of [3, 5, 6]) { // tried without the clone twice
     const r = await start(needs)
-    expect([r.failed, r.made, await exists(path.join(r.at, 'generated')), await ran()]).toEqual([undefined, 'the clone', true, runsNow])
+    expect([r.failed, r.made, await generated(r), await ran()]).toEqual([undefined, 'the clone', [], runsNow])
     expect(r.log).toMatch(/shared node_modules from the clone; not shared generated \(not in the clone\); ran .* \(0 s\)$/)
   }
+})
+
+it('what the command does not make comes from the clone, whether the rest can be kept or not', async () => {
+  const w = await partial()
+  const r = await start({ ...w, command: 'mkdir generated && touch generated/.env' })
+  expect([r.failed, r.made, await generated(r)]).toEqual([undefined, 'the clone', ['.env']])
+  expect(r.log).toContain('shared node_modules from the clone')
+  expect(await stores()).toEqual([])
+})
+
+it('that last copy cut short: the start fails, and the next try has every folder', async () => {
+  const w = { ...await partial(), command: 'mkdir generated' }
+  let looks = 0
+  before = (script) => { if (script === SETUP_SCRIPT && ++looks > 2) throw new CoreError('timeout', 'no answer') }
+  const r = await start(w)
+  expect(r.failed).toBe('The worktree setup did not finish: its folders could not be read to the end. Try again')
+  expect(r.log).not.toContain('shared node_modules from')
+  before = () => {}
+  const t: Template = { id: 'x', taskTypes: {}, worktree: w }
+  // `mkdir generated` would fail if it ran again.
+  const next = await prepareWorktree(deps, undefined, repo, r.at, t, { dir: store(), base: 'main', fresh: true, projects: async () => [web] })
+  expect(next.failed).toBeUndefined()
+  expect(next.log).toBe('worktree setup: shared node_modules from the clone')
+  expect(await fs.readFile(path.join(r.at, 'node_modules', 'a', 'made-for'), 'utf8')).toBe('the clone')
+})
+
+it('a restore cut between two folders is undone by the next try, never completed from the clone', async () => {
+  const w = await partial()
+  await start(w)
+  await fs.mkdir(path.join(repo, 'generated')); await fs.writeFile(path.join(repo, 'generated', 'x'), 'the clone')
+  // The shell that moves them dies at the second one.
+  await fake('mv', `case $2 in */task-*/node_modules) kill -9 $PPID; exit 1;; esac; PATH=\${PATH#*:}; exec mv "$@"`)
+  const r = await start(w)
+  expect([r.failed, r.made]).toEqual([expect.stringContaining('could not be read to the end'), ''])
+  expect(await generated(r)).toEqual([])
+  await fs.rm(path.join(bin, 'mv'))
+  const next = await prepareWorktree(deps, undefined, repo, r.at, { id: 'x', taskTypes: {}, worktree: w }, { dir: store(), base: 'main', fresh: true, projects: async () => [web] })
+  expect(next.log).toBe('worktree setup: shared generated, node_modules from wherdr\'s copy')
+  expect(await fs.readFile(path.join(r.at, 'node_modules', 'a', 'made-for'), 'utf8')).toBe('{"v":2}')
+})
+
+it('a listed folder that neither the command nor the clone gives: the start fails', async () => {
+  const r = await start({ share: ['generated', 'node_modules'] })
+  expect(r.failed).toMatch(/did not make generated, and the clone cannot give it\. Have the command make it, or take it off the folders to share$/)
+  expect(await stores()).toEqual([])
+  expect((await start({ command: 'true' })).failed).toBeUndefined() // no list: nothing asked for
+})
+
+it('the copy from the clone fails once it is known to be needed: the start fails, and the next try only copies', async () => {
+  const w = { ...await partial(), command: `echo run >> ${runs}; mkdir generated` }
+  expect((await start(w)).failed).toBeUndefined()
+  await fake('cp', `case $* in *${repo}/node_modules*) exit 1;; esac; PATH=\${PATH#*:}; exec cp "$@"`)
+  const r = await start(w)
+  expect(r.failed).toBe('The worktree setup did not finish: node_modules could not be copied from the clone. Try again')
+  await fs.rm(path.join(bin, 'cp'))
+  const next = await prepareWorktree(deps, undefined, repo, r.at, { id: 'x', taskTypes: {}, worktree: w }, { dir: store(), base: 'main', fresh: true, projects: async () => [web] })
+  expect([next.failed, next.log, await ran()]).toEqual([undefined, 'worktree setup: shared node_modules from the clone', 2])
+})
+
+it('nothing more is run on the machine once the limit is over', async () => {
+  const w = { ...await partial(), timeout: '2s', command: `echo run >> ${runs}; sleep 0.6; exit 1` }
+  await fake('cp', `case $* in *${repo}/node_modules*) sleep 1.6;; esac; PATH=\${PATH#*:}; exec cp "$@"`)
+  const from = Date.now(), late: number[] = []
+  before = () => { if (Date.now() - from > 2000) late.push(Date.now() - from) }
+  expect((await start(w)).failed).toBeDefined()
+  expect([late, await ran()]).toEqual([[], 1])
+  // Its output is read within the limit too.
+  await fs.rm(path.join(bin, 'cp')); await fake('tail', 'sleep 5')
+  const again = Date.now()
+  expect((await start({ ...w, command: 'exec sleep 30', timeout: '1s' })).failed).toContain('ran past its 1s limit')
+  expect(Date.now() - again).toBeLessThan(2000)
+}, 15_000)
+
+it('two starts at once with a part in the clone: the second takes the first one\'s whole set, nothing of the clone\'s', async () => {
+  const w = await partial()
+  gate(2)
+  const both = await Promise.all([start(w), start(w)])
+  expect(both.map(x => x.made)).toEqual(['{"v":2}', '{"v":2}'])
+  expect(await ran()).toBe(1)
+})
+
+it('three starts, a part in the clone, a command that fails once: another start makes the set, the third and the next take it', async () => {
+  const w = await partial(), once = path.join(dir, 'once')
+  gate(3)
+  const flaky = { ...w, command: `if mkdir ${once} 2>/dev/null; then echo run >> ${runs}; exit 1; fi; ${w.command}` }
+  const all = await Promise.all([start(flaky), start(flaky), start(flaky)])
+  expect(all.map(x => x.failed)).toEqual([undefined, undefined, undefined])
+  expect(all.filter(x => x.log.includes('from wherdr\'s copy'))).toHaveLength(1)
+  expect(await ran()).toBe(3) // the failed one, its second try with the clone's part, the kept one
+  expect((await start(flaky)).log).toBe('worktree setup: shared generated, node_modules from wherdr\'s copy')
+  expect(await ran()).toBe(3)
 })
 
 it('5 GB stay free: checked before the copy and again after it, one copy at a time on a machine', async () => {
@@ -279,17 +403,17 @@ it('5 GB stay free: checked before the copy and again after it, one copy at a ti
   before = (script) => { if (script === KEEP_SCRIPT) most = Math.max(most, ++now) }
   after = (script) => { if (script === KEEP_SCRIPT) now-- }
   const two = { key: 'TWO', addedAt: 1 }
-  await Promise.all([start(), start({}, { project: two })])
+  await Promise.all([start({}, { known: [web, two] }), start({}, { project: two, known: [web, two] })])
   expect([most, (await stores()).length, (await stores(two)).length]).toEqual([1, 1, 1])
 })
 
 it('goes with its project: a key used again starts anew, and only stores of projects gone by now are swept', async () => {
-  await start()
-  const later = { key: 'WEB', addedAt: 2 }
-  expect((await start({}, { project: later })).log).toContain('ran ')
+  const later = { key: 'WEB', addedAt: 2 }, all = [web, later, { key: 'NEW', addedAt: 3 }] // each start sweeps too, in its own time
+  await start({}, { known: all })
+  expect((await start({}, { project: later, known: all })).log).toContain('ran ')
   // Added while another project's install ran.
   const added = { key: 'NEW', addedAt: 3 }, known = [later]
-  await start({}, { project: added })
+  await start({}, { project: added, known: all })
   known.push(added)
   await sweepStores(deps, undefined, { dir: store(later), base: 'main', fresh: true, projects: async () => known })
   expect([await stores(), (await stores(later)).length, (await stores(added)).length]).toEqual([[], 1, 1])
