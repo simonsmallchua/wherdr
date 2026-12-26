@@ -63,7 +63,9 @@ the recipe fails at the first `list`, with its reason, before anything is made.
   on the computer that made the environment and no longer shows it. A new computer with the same name
   is not taken for it: wherdr keeps a folder there, `~/.local/state/wherdr-env/<id>`, until then.
 - `destroy` gets the id of a record, never another one. What `list` shows without a record is named,
-  left alone, and counted below; if a check leaves a new one, it fails.
+  left alone, and counted below; if a check leaves a new one, it fails. It counts until the same recipe's
+  `list` ran again on that computer without it: remove it by hand, then check that recipe again. If the
+  recipe changed since or the computer is gone, delete `projects/env-strays.json` in wherdr's data folder.
 - wherdr restarted, the link lost, or `destroy` failed: the environment is removed as soon as it can
   be, tried again after 30 seconds, then less often, up to every 10 minutes, and the card says why it
   is still there, with the command that removes it by hand. A script still running there is waited for.

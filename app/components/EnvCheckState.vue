@@ -10,9 +10,9 @@ defineProps<{ check: EnvCheck & { dot: string, text: string } }>()
     <span class="env-state"><span class="card-state" :class="check.dot" aria-hidden="true"><i /></span><small>{{ check.text }}</small></span>
     <small v-if="check.error" class="form-error">{{ t(check.error) }}</small>
     <small v-if="check.stuck" class="form-error">{{ t(check.stuck) }}</small>
-    <small v-if="check.byHand">{{ tl('To remove it by hand, run there:') }} <code>{{ check.byHand }}</code></small>
+    <small v-if="check.byHand">{{ tl('To remove it by hand, run there (busy: one of its scripts is still running):') }} <code>{{ check.byHand }}</code></small>
     <small v-if="check.unlimited?.length" class="muted">{{ tl(`Not limited by this recipe: ${check.unlimited.join(', ')}.`) }}</small>
-    <small v-if="check.strays?.length" class="muted">{{ tl(`Also there, unknown to this wherdr and left alone: ${check.strays.join(', ')}.`) }}</small>
+    <small v-if="check.strays?.length" class="muted">{{ tl(`Also there, unknown to this wherdr and left alone: ${check.strays.slice(0, 20).join(', ')}.`) }}</small>
   </div>
 </template>
 
