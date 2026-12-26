@@ -96,6 +96,8 @@ function save(paneId: string) {
   } catch { /* storage full or blocked: kept for this page only */ }
 }
 const chains = new Map<string, Promise<unknown>>()
+// The last send of a conversation: a message sent once it has ended does not wait.
+export const outboxLast = (paneId: string) => chains.get(paneId)
 const recent = new Map<string, RecentSend[]>()
 // When the last successful read of each conversation started (see utils/outbox.ts prune).
 const reads = new Map<string, number>()

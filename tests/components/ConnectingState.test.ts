@@ -7,7 +7,7 @@ import Composer from '~/components/Composer.vue'
 import ConnectingTag from '~/components/ConnectingTag.vue'
 import OfflineNote from '~/components/OfflineNote.vue'
 import { connecting, herdrState, leaveEvents, linkShown, liveNow, locked, netDown, noteNoNetwork, offlineView, recoverEvents, showLock, start } from '~/composables/useHerdr'
-import { outboxFor } from '~/composables/useOutbox'
+import { outboxFor, outboxSend } from '~/composables/useOutbox'
 import { useDraft } from '~/composables/useDraft'
 import { setOfflineAccess } from '~/utils/offlineAccess'
 import type { HerdrState, Pane } from '#shared/types'
@@ -387,6 +387,28 @@ describe('while connecting', () => {
     expect(c.draft.text).toBe(sent ? '' : 'Fix the cache')
     c.draft.text = ''
     c.w.unmount()
+  })
+
+  it('behind a send still going, the conversation is checked once that send is done', async () => {
+    const { w, send, draft, marked } = await compose()
+    const answer = Promise.withResolvers<void>()
+    const usual = fetch
+    vi.stubGlobal('fetch', async (url: string, opts?: RequestInit) => {
+      const res = usual(url, opts)
+      if (url === '/api/prompt') await answer.promise
+      return res
+    })
+    const earlier = outboxSend(pane(), 'w1:p1', 'Earlier')
+    await send('Later')
+    last().live()
+    await wait(100)
+    conversation = inFile('b.jsonl')
+    answer.resolve()
+    await earlier
+    await wait(100)
+    expect([prompts.map(p => p.text), draft.text, marked()]).toEqual([['Earlier'], 'Later', false])
+    draft.text = ''
+    w.unmount()
   })
 
   it('with no known conversation on screen the message does not wait', async () => {

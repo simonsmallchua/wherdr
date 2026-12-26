@@ -285,8 +285,8 @@ const CONNECTING_WAIT = 'Still connecting: try again in a moment'
 // Send while connecting: the text stays in the field, marked, and goes by the ordinary
 // send, once, when the live state shows the same agent (paneIdentity) and the server
 // confirms it is still in the conversation that was on screen: core's state does not tell
-// one session of a terminal from the next. Another tap or an edit cancels it; offline, or
-// anything else there, it stays as a draft.
+// one session of a terminal from the next, so it is asked after the earlier sends. Another
+// tap or an edit cancels it; offline, or anything else there, it stays as a draft.
 interface Waiting { agent: string, file: string, check?: symbol }
 const waitingFor = shallowRef<Waiting | null>(null)
 const IDENTITY_WAIT_MS = 8000
@@ -300,10 +300,19 @@ watch([connecting, readOnly, () => props.pane], async () => {
   if (w && connecting.value) w.check = undefined
   if (!w || !stillWaiting(w) || w.check) return
   const check = w.check = Symbol()
-  const file = await api<ChatResponse>(`/api/chat?pane=${encodeURIComponent(props.paneId)}&identity=1`, undefined, AbortSignal.timeout(IDENTITY_WAIT_MS))
-    .then(r => (r.available ? r.file : null), () => null)
-  // Cancelled, edited, cut or gone while the server answered.
-  if (waitingFor.value !== w || w.check !== check || !stillWaiting(w)) return
+  // Cancelled, edited, cut or gone meanwhile.
+  const over = () => waitingFor.value !== w || w.check !== check || !stillWaiting(w)
+  let before: Promise<unknown> | undefined
+  let file: string | null | undefined
+  // Checked after the earlier sends, and again if another started meanwhile: nothing delays the message after the answer.
+  do {
+    before = outboxLast(props.paneId)
+    await before?.catch(() => {})
+    if (over()) return
+    file = await api<ChatResponse>(`/api/chat?pane=${encodeURIComponent(props.paneId)}&identity=1`, undefined, AbortSignal.timeout(IDENTITY_WAIT_MS))
+      .then(r => (r.available ? r.file : null), () => null)
+    if (over()) return
+  } while (before !== outboxLast(props.paneId))
   waitingFor.value = null
   if (file === w.file) void submit()
   else if (file) keepDraft(tl('The conversation changed meanwhile: your message was not sent, it is still in the field', 'La conversation a changé entre-temps : ton message n’est pas parti, il est toujours dans le champ'))

@@ -1954,8 +1954,12 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   // no conversation yet, not the folder's guess, which may be that one too.
   // Where the tty cannot be read or has no such file, that guess (locateOmp)
   // is all there is.
-  async function locateOmpPane(pane: TranscriptPane, fresh = false): Promise<Loc | null> {
-    const crumb = await ompCrumb(pane, fresh)
+  async function locateOmpPane(pane: TranscriptPane, exact = false): Promise<Loc | null> {
+    if (exact) {
+      const file = (await ompSession(pane))?.file
+      return file ? { file, session: file } : null
+    }
+    const crumb = await ompCrumb(pane)
     if (!crumb) return locateOmp(pane)
     if (pane.bornAt && crumb.written < pane.bornAt - OMP_STALE_SLACK && !crumb.continues) return null
     return crumb.file && await exists(crumb.file) ? { file: crumb.file, session: crumb.file } : null
@@ -2077,12 +2081,13 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
     try {
       if (pane.agent === 'devin') {
         const proc = await paneProcess(pane.id, 'devin')
-        const id = proc ? await devinSession(fs, home, proc, fs === localFs) : pane.agentSession
+        // Exact: held locks and descriptors only, never the launch arguments.
+        const id = proc ? await devinSession(fs, home, exact ? { ...proc, argvExact: false } : proc, fs === localFs) : pane.agentSession
         const file = id && devin.pathOf(id)
         if (file) loc = { file, session: id! }
       } else if (pane.agent === 'agy') {
         const proc = await paneProcess(pane.id, 'agy')
-        const guess = proc ? await agySession(fs, home, proc, fs === localFs) : null
+        const guess = proc ? await agySession(fs, home, exact ? { ...proc, argvExact: false } : proc, fs === localFs) : null
         const id = guess ? guess.id : pane.agentSession
         const file = id && agy.pathOf(id)
         if (file) loc = { file, session: id! }
@@ -2103,10 +2108,11 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
       }
       if (!loc && pane.agent === 'omp') loc = await locateOmpPane(pane, exact)
     } catch { failed = true }
+    // Only a verified conversation can refresh the display cache during this check.
+    if (exact && (!loc || loc.guessed)) return null
     // Failed read (SSH, timeout): we keep the last known file rather
     // than conclude "no conversation" (the view would empty for a second).
     if (failed) {
-      if (exact) return null
       const last = lastLoc.get(pane.id)
       return last && (!pane.agentSession || last.session === pane.agentSession) ? last : null
     }
@@ -2531,6 +2537,8 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   //              when `since` was dropped (list the server no longer knows)
   async function chatOnce(pane: TranscriptPane, opts: { since?: string, from?: number | null, before?: number | null, until?: number, fresh?: boolean, exact?: boolean, anchor?: string } = {}): Promise<ChatResponse> {
     if (!hasTranscript(pane.agent)) return { available: false, reason: 'unsupported' }
+    // Neither a daemon pin nor `codex resume` says which thread is open now.
+    if (opts.exact && pane.agent === 'codex' && !pane.agentSession) return { available: false, reason: 'not_found' }
     if (pane.agent === 'codex' && codexHistory) {
       const history = await codexHistory.chat(pane, opts)
       if (history) return history
