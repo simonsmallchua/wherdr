@@ -12,6 +12,6 @@ export default defineApi((event, body) => {
   const user = !req.headers.authorization && !req.headers[SHOT_TOKEN_HEADER] && auth.isUnlocked(req)
   return sleepAgent({
     ...coreAdminDeps(), coordinator: address => coordinatorOpen({ store: pmStore() }, address),
-    rest: pane => transcripts.rest(pane),
+    rest: (pane, since) => transcripts.rest(pane, since),
   }, body, user)
 })

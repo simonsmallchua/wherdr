@@ -26,10 +26,12 @@ describe('core state for the existing interface', () => {
 
 it('says which agents can sleep, and which conversation a sleeping one is in', () => {
   const agent = (id: string, keeper: string | undefined, msg?: string, labels = {}) => terminal(id, { agent: 'claude', status: { state: 'idle', msg }, labels: { ...(keeper ? { 'wherdr.keeper': keeper } : {}), 'wherdr.asleep': 'S', ...labels } })
-  const panes = coreState([agent('t1', 'y1', 'Asleep'), agent('t2', 'y2'), agent('t3', 's3', 'Asleep'), agent('t4', undefined), agent('t5', 'y5', 'Not resumed'),
-    agent('t6', undefined, undefined, { 'wherdr.task': 'x' }), terminal('t7')], []).panes
+  const panes = coreState([agent('t1', 'w1', 'Asleep'), agent('t2', 'w2'), agent('t3', 'y3', 'Asleep'), agent('t4', undefined), agent('t5', 'w5', 'Not resumed'),
+    agent('t6', undefined, undefined, { 'wherdr.task': 'x' }), terminal('t7'),
+    // Codex, by an earlier version: shown asleep, it wakes with a message.
+    terminal('t8', { agent: 'codex', status: { state: 'idle', msg: 'Asleep' }, labels: { 'wherdr.keeper': 'y8', 'wherdr.asleep': 'S' } })], []).panes
   expect(panes.map(p => [p.sleeps, p.asleep, p.agentSession])).toEqual([
-    [true, 'asleep', 'S'], [true, undefined, null], [false, 'asleep', 'S'], [false, undefined, null], [true, 'failed', 'S'], [undefined, undefined, null], [undefined, undefined, null],
+    [true, 'asleep', 'S'], [true, undefined, null], [false, 'asleep', 'S'], [false, undefined, null], [true, 'failed', 'S'], [undefined, undefined, null], [undefined, undefined, null], [undefined, 'asleep', 'S'],
   ])
 })
 

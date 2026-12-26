@@ -146,6 +146,11 @@ describe('Jobs a woken coordinator still waits for', () => {
     expect(await count('/b', [...shell('b1', 'x'), '{"type":"user"'])).toBeNull()
     expect(await count('/c', [...shell('b1', 'x'), ended('b1', 'paused')])).toBe(1)
     expect(await count('/d', [...shell('b1', 'x'), ended('b1', 'stopped')])).toBe(0)
+    // A job whose date is no date, or cannot be: still open, not from before its start.
+    for (const timestamp of ['0', '2026-02-30T12:00:00Z', '2001-01-01T00:00:00Z']) {
+      const [call, answer] = shell('b1', 'x')
+      expect(await count(`/${timestamp}`, [call!, JSON.stringify({ ...JSON.parse(answer!), timestamp })]), timestamp).toBe(1)
+    }
     // A wake-up that Claude set itself.
     const wake = [use('t2', 'ScheduleWakeup', { delaySeconds: 60 }), result('t2', 'Scheduled')]
     expect(await count('/e', wake)).toBe(0)

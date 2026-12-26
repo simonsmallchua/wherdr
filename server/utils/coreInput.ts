@@ -9,6 +9,7 @@ import { corePaint, pasting, readDraft, sameText } from './coreDraft'
 import { noteSubmitting, type Submitting } from './submitting'
 import { clearKeys } from './unqueue'
 import { inTurn, typingInto } from './terminalTurns'
+import { wakeWith } from './wake'
 import { CLIENT_ID, checkRepeat, deliveredMemory, matchesDeliveryText, type DeliveredMemory } from './delivered'
 import { mayHaveReached, type createHeld } from './coreHeld'
 import type { Pane, QueuedMessage } from '../../shared/types'
@@ -29,6 +30,8 @@ export interface CoreInputDeps {
   submitting?: (terminal: string, text: string) => () => void
   /** Around a terminal's end by Close (a coordinator's Stop). */
   stop?: (terminal: string, kill: () => Promise<unknown>) => Promise<unknown>
+  /** Wakes a sleeping agent with this message; false: it is awake (wake.ts). `before`: just before it is handed over. */
+  wake?: (terminal: string, text: string, before: () => void) => Promise<boolean>
   settleMs?: number
   /** Longest wait for a message's photos to show, from its paste (PHOTO_WAIT_MS). */
   photoWaitMs?: number
@@ -45,12 +48,13 @@ const KEY_RE = /^[a-z0-9+\-]{1,24}$/i
 const MAX_TEXT = 256 * 1024
 
 export function coreInputDeps(held?: CoreInputDeps['held']): CoreInputDeps {
+  const call: Call = (method, params, timeout) => {
+    const endpoint = process.env.HC_SOCKET
+    if (!endpoint) return Promise.reject(new CoreError('unavailable', 'Missing core endpoint'))
+    return coreCall(endpoint, method, params, timeout)
+  }
   return {
-    call: (method, params, timeout) => {
-      const endpoint = process.env.HC_SOCKET
-      if (!endpoint) return Promise.reject(new CoreError('unavailable', 'Missing core endpoint'))
-      return coreCall(endpoint, method, params, timeout)
-    },
+    call,
     pane: id => findPane(id),
     panes: () => getState().panes,
     refresh: () => { setTimeout(() => { void poll() }, 100) },
@@ -67,6 +71,7 @@ export function coreInputDeps(held?: CoreInputDeps['held']): CoreInputDeps {
     },
     screen: async p => ((await coreCall(process.env.HC_SOCKET || '', 'terminal.read', { terminal: p.coreAddress, lines: 0 }, 4000)) as { text?: string }).text,
     submitting: noteSubmitting,
+    wake: (terminal, text, before) => wakeWith(call, terminal, text, before),
     delivered: deliveredMemory(),
     held,
     takeBack: (p) => {
@@ -312,8 +317,18 @@ const unread = new Map<string, string>()
 const screenOf = async (deps: CoreInputDeps, p: Pane) => deps.screen?.(p).catch(() => undefined)
 
 async function typeIn(deps: CoreInputDeps, p: Pane, text: string, pastes: unknown, waited: boolean, startBy = Infinity, until = Infinity, turn?: Pick<Turn, 'paste' | 'none'>) {
-  // Asleep since it was looked up, maybe: its keeper takes the message, there is no field.
-  const asleep = !!deps.pane(p.id)?.asleep
+  // Asleep since it was looked up, maybe: the message wakes it, there is no field.
+  const now = deps.pane(p.id), asleep = !!now?.asleep
+  if (deps.wake && now?.sleeps) {
+    try {
+      const woke = await deps.wake(p.coreAddress!, text, () => { if (!isSlashCommand(text)) keepPastes(text, pastes); turn?.paste() })
+      if (woke) { deps.refresh(); return { ok: true, started: null } }
+    } catch (e) {
+      if (!mayHaveReached(e)) turn?.none()
+      deps.refresh()
+      failure(e)
+    }
+  }
   const field = p.agent === 'claude' && !asleep ? deps.field : undefined
   for (let left = unread.get(p.coreAddress!); field && left !== undefined; left = unread.get(p.coreAddress!)) {
     const now = await screenOf(deps, p)

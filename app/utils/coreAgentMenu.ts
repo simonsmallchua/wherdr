@@ -16,6 +16,8 @@ export interface CoreMenuContext {
   keep?: { on: boolean, toggle: () => void }
   /** Puts the pane's agent to sleep. */
   sleep?: () => void
+  /** Wakes it: absent unless it is asleep. */
+  wake?: () => void
   /** Take control of the terminal / reconnect it (they live in AgentView). */
   takeControl: () => void
   reconnect: () => void

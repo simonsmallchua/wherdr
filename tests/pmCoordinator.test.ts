@@ -432,7 +432,7 @@ describe('the main coordinator (WHR-398)', () => {
     expect(await alfredView(d)).toEqual({ name: 'Jeeves', program: 'codex', ran: 'codex', terminal: 'host/t2' })
     // No program given: the one picked last.
     await startCoordinator(d, MAIN, {}, { local: 'http://127.0.0.1:7690' })
-    expect(runs[2]!.line).toMatch(/} 'codex' '-c' 'check_for_update_on_startup=false' '-C'/)
+    expect(runs[2]!.line).toMatch(/exec 'codex' '-c' 'check_for_update_on_startup=false' '-C'/)
     // Card outcomes saved while it was stopped: one Codex prompt argument, its turn a card's (WHR-512).
     await store.saveCoordinator({ ...(await store.coordinator(MAIN))!, cardNotes: ['Applied: New project WEB'] })
     await startCoordinator(d, MAIN, {}, { local: 'http://127.0.0.1:7690' })
@@ -829,7 +829,7 @@ describe('role files', () => {
     expect(runs[0]).toMatchObject({ cwd: '/h/.wherdr/pm/coordinators/CO', labels: { 'wherdr.coordinator': 'CO' }, env: { DISABLE_AUTOUPDATER: '1', WHERDR_URL: urls.local } })
     // Through its keeper, named by the terminal's label (shared/sleepKeeper.ts).
     const keeper = (runs[0]!.labels as Record<string, string>)[KEEPER_LABEL]!
-    expect(keeper).toMatch(/^y[0-9a-f]{32}$/)
+    expect(keeper).toMatch(/^w[0-9a-f]{32}$/)
     expect(runs[0]!.line).toContain(`export PATH='/h/.wherdr/pm/coordinators/CO/bin':"$PATH"; ${keeperSetup(keeper)}; exec ${KEEP} 'claude' '--model' 'opus' '--add-dir' '/src/co'`)
     const fresh = (runs[0]!.env as { WHERDR_PM_TOKEN: string }).WHERDR_PM_TOKEN
     await refused(cli(['list']), 'Unknown coordinator token')
@@ -926,7 +926,7 @@ describe('role files', () => {
     await startCoordinator(deps, 'CO', { resume: true }, urls, ['A task was reported'])
     expect(runs[1]).toMatchObject({ cwd: '/h/.wherdr/pm/coordinators/CO', labels: { 'wherdr.coordinator': 'CO' } })
     // Its message is typed once it is ready: a word after `resume --last` would be read as a session.
-    expect(runs[1]!.line).toMatch(/} 'codex' '-c' 'check_for_update_on_startup=false' '-C' '\/h\/\.wherdr\/pm\/coordinators\/CO' .*'permissions\.wherdr\.network\.enabled=true' 'resume' '--last'$/)
+    expect(runs[1]!.line).toMatch(/exec 'codex' '-c' 'check_for_update_on_startup=false' '-C' '\/h\/\.wherdr\/pm\/coordinators\/CO' .*'permissions\.wherdr\.network\.enabled=true' 'resume' '--last'$/)
     expect(await store.coordinator('CO')).toMatchObject({ ran: { program: 'codex' }, agent: { program: 'claude' }, terminal: 'host/t6' })
     await startCoordinator(deps, 'CO', {}, urls)
     await startCoordinator(deps, 'CO', { resume: true }, urls)

@@ -2922,7 +2922,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
   }
 
   // Its last turn, once its conversation proves that it is over; null: it does not (turnEnd.ts).
-  async function rest(pane: TranscriptPane): Promise<Rest | null> {
+  async function rest(pane: TranscriptPane, since: number): Promise<Rest | null> {
     const loc = await locate(pane)
     if (!loc) return null
     try {
@@ -2930,7 +2930,7 @@ export function createTranscripts({ home, herdr, fs = localFs, now = Date.now, l
       for (let bytes = PENDING_WINDOW; ; bytes *= 8) {
         const from = Math.max(0, size - bytes), buf = await fs.read(loc.file, from, size - from)
         if (buf.length < size - from) return null
-        const r = restOf(buf.toString('utf8', from ? buf.indexOf(10) + 1 : 0), transcriptKind(loc.file) || pane.agent!, !from)
+        const r = restOf(buf.toString('utf8', from ? buf.indexOf(10) + 1 : 0), transcriptKind(loc.file) || pane.agent!, !from, since)
         if (r !== 'more') return r
       }
     } catch { return null }

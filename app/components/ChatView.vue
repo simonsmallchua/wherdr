@@ -1840,9 +1840,12 @@ function statusNow() {
   if (p.pendingPrompt && p.status !== 'working') {
     return { typing: true, text: tl(`Your first message will be sent when ${kindLabel(p.agent)} is ready`, `Ton premier message partira dès que ${kindLabel(p.agent)} sera prêt`) }
   }
-  if (p.asleep === 'asleep') return { typing: false, calm: true, text: t('Asleep. Your next message wakes it.') }
-  if (p.asleep === 'waking') return { typing: true, text: t('Waking up…') }
-  if (p.asleep === 'failed') return { typing: false, error: true, text: t('It could not be woken. Your message is kept: press Enter in its terminal to try again.') }
+  if (p.asleep === 'asleep') return { typing: false, calm: true, wake: canWake(p), text: t('Asleep. Your next message wakes it.') }
+  if (p.asleep === 'waking') return canWake(p) ? { typing: false, text: t('It is not awake yet: look at its terminal. If nothing helps, Wake in its … menu gives you your message back.') } : { typing: true, text: t('Waking up…') }
+  if (p.asleep === 'failed') return { typing: false, error: true, wake: canWake(p), text: canWake(p)
+    ? t('It could not be woken. A message that was not taken is kept: Wake puts it back in the field.')
+    // Put to sleep by an earlier version.
+    : t('It could not be woken. Your message is kept: press Enter in its terminal to try again.') }
   // Claude: its current verb ("✻ Orbiting…"), read from the screen by the server;
   // the spinning star in front is animated on the app side (ClaudeSpinner).
   if (liveRun.value) return { typing: true, text: tl('Command running…', 'Commande en cours…') }
@@ -2630,7 +2633,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
           <CodexRestartCard v-if="!readOnly && pane.stopped" :pane-id="pane.id" />
         </div>
 
-        <ChatStatusLine :get="readStatus" :pane-id="paneId" @jobs="jobsOpen = true" />
+        <ChatStatusLine :get="readStatus" :pane-id="paneId" @jobs="jobsOpen = true" @wake="wakePane(pane)" />
       </UChatMessages>
     </div>
     <UDropdownMenu v-if="!sheetMenus" v-model:open="codeMenu.open" :items="codeMenuDropdown" :content="{ align: 'start', side: 'bottom', sideOffset: 4 }" :ui="{ content: 'hw-dropdown' }">

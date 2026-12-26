@@ -28,11 +28,14 @@ it('is not known when the text read starts after then', () => {
 })
 
 it('is not known with a job whose date or state is not', () => {
-  for (const timestamp of [undefined, 'soon']) {
+  for (const timestamp of [undefined, 'soon', '0', '2026-02-30T12:00:00Z', '2999-01-01T00:00:00Z']) {
     const undated = JSON.stringify({ type: 'message', timestamp, message: { role: 'toolResult', details: { async: { state: 'running', jobId: 'a' } } } })
     expect(open([line(11, { type: 'message' }), undated])).toBeNull()
     expect(open([undated, line(9, { type: 'message' }), line(11, { type: 'message' })])).toBe(0)
   }
+  // Hidden before its start, after a line since then: one of the dates is wrong.
+  expect(open([line(11, { type: 'message' }), started(5, 'a')])).toBeNull()
+  expect(open([line(9000, { type: 'message' }), started(1, 'a'), line(11, { type: 'message' })])).toBeNull()
   expect(open([line(11, { type: 'message' }), JSON.stringify({ type: 'title' })])).toBe(0)
   expect(open([started(11, 'a'), result(12, { async: { state: 'paused', jobId: 'a' } }), result(13, { jobs: [{ id: 'a' }] })])).toBe(1)
 })

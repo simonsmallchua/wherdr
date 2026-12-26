@@ -219,10 +219,10 @@ export async function sendAfterDialog(deps: CoreAdminDeps, address: string, text
 }
 
 // Codex runs in a line that keeps its terminal when an update ends it (shared/codexLaunch.ts);
-// Claude, Codex and omp run through a keeper (shared/sleepKeeper.ts).
+// Claude and omp run through a keeper (shared/sleepKeeper.ts).
 function launchLine(kind: string, args: string[], keeper?: string) {
-  if (!keeper) return `exec ${[kind, ...args].join(' ')}`
-  return `${keeperSetup(keeper)}; ${kind === 'codex' ? codexLine(args, KEEP) : `exec ${[KEEP, kind, ...args].join(' ')}`}`
+  if (kind === 'codex') return codexLine(args)
+  return `${keeper ? `${keeperSetup(keeper)}; exec ${KEEP}` : 'exec'} ${[kind, ...args].join(' ')}`
 }
 
 export interface CreateBody { kind?: unknown, machine?: unknown, cwd?: unknown, name?: unknown, workspace?: unknown, prompt?: unknown, resume?: unknown, beside?: unknown, run?: unknown }

@@ -9,6 +9,7 @@
 // output is often cut) opens it, also in a script given to another shell (`bash -c`). Output of any other call is only text; output
 // whose call is not in the text read may open a watch, never close one.
 import type { MachineFs } from './fsx'
+import { LATE_MS, NEAR_MS, lineDate } from './lineDate'
 
 type Json = Record<string, unknown>
 interface Part { type?: string, id?: string, text?: string, name?: string, arguments?: { command?: unknown, code?: unknown, action?: unknown, pr?: unknown } }
@@ -204,27 +205,30 @@ function starts(watched: Set<string>, p: Part) {
 
 // How many are open, among those started since `since` (older ones ended with
 // the program that ran them). null: not known, the text (cut: not the file's
-// start) begins after `since`, or one of its lines since then, or its date, cannot be read.
+// start) begins after `since`, or one of its lines since then cannot be read or has no certain date.
 export function openOmpJobs(text: string, since: number, cut: boolean): number | null {
   const open = new Set<string>()
   const watched = new Set<string>()
   // By call id, then by the id of the job it left running: whether it is a monitor call.
   const calls = new Map<string, boolean>()
   const jobs = new Map<string, boolean>()
-  let first: number | undefined, torn = false
+  let first: number | undefined, latest = 0, torn = false
   const lines = text.split('\n')
   for (const line of cut ? lines.slice(1) : lines) {
     if (!line) continue
     let e: Entry
     try { e = JSON.parse(line) as Entry } catch { torn = true; continue }
-    const at = Date.parse(e?.timestamp ?? '')
-    // When it was said is not known: before `since`, or since.
-    if (Number.isNaN(at)) {
-      if (e?.message || e?.type === 'custom_message') torn = true
+    const at = lineDate(e?.timestamp)
+    // When it was said is not known: before `since`, or since. Also a date from before one of an earlier line.
+    if (at === null ? e?.type !== 'title' || e.timestamp !== undefined : at < latest - LATE_MS || (at < since && latest >= since)) torn = true
+    if (at === null) continue
+    first ??= at
+    if (at < since) {
+      if (at >= latest && latest < since) torn = false
+      latest = Math.max(latest, at)
       continue
     }
-    first ??= at
-    if (at < since) { torn = false; continue }
+    latest = Math.max(latest, at)
     const m = e.message
     let details: Json | undefined
     let monitor: boolean | undefined
@@ -273,9 +277,9 @@ export function openOmpJobs(text: string, since: number, cut: boolean): number |
 // the oldest one that has a date says it.
 function reaches(buf: Buffer, since: number): boolean {
   for (let from = buf.indexOf(10) + 1, to; from > 0 && (to = buf.indexOf(10, from)) >= 0; from = to + 1) {
-    let at: number
-    try { at = Date.parse((JSON.parse(buf.toString('utf8', from, to)) as Entry)?.timestamp ?? '') } catch { continue }
-    if (!Number.isNaN(at)) return at <= since
+    let at: number | null
+    try { at = lineDate((JSON.parse(buf.toString('utf8', from, to)) as Entry)?.timestamp) } catch { continue }
+    if (at !== null) return at <= since && at >= since - NEAR_MS
   }
   return false
 }

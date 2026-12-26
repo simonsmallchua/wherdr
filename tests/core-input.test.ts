@@ -52,6 +52,22 @@ describe('core input routes', () => {
     expect(t.d.field).not.toHaveBeenCalled()
   })
 
+  it('wakes an agent that sleeps with the message itself, typing nothing, and passes a refusal on', async () => {
+    const t = deps(() => ({ started: false })), p = { ...t.d.pane('t1')!, sleeps: true } as Pane, text = 'look\n/srv/core/files/t1/2026-01-01T10-00-00-000Z-a1b2c3.png'
+    t.d.pane = () => p
+    t.d.field = vi.fn(async () => null)
+    t.d.wake = vi.fn(async (_t, _text, before) => { before(); return true })
+    expect(await coreSend(t.d, { pane_id: 't1', text })).toEqual({ ok: true, started: null })
+    expect(t.d.wake).toHaveBeenCalledWith('m/t1', text, expect.any(Function))
+    t.d.wake = async () => { throw new HerdrError('asleep', 'It is waking up') }
+    await expect(coreSend(t.d, { pane_id: 't1', text: 'next' })).rejects.toThrow('waking up')
+    expect(t.calls).toEqual([])
+    // Awake: typed as usual.
+    t.d.wake = async () => false
+    await coreSend(t.d, { pane_id: 't1', text: 'again' })
+    expect(t.calls.map(c => c[0])).toEqual(['terminal.send'])
+  })
+
   it('presses Enter once when a multi-line send was left in the input (no turn started)', async () => {
     const t = deps((m) => m === 'terminal.send' ? { started: false } : m === 'terminal.get' ? { status: 'idle' } : {})
     t.d.settleMs = 1

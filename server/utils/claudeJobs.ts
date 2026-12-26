@@ -22,6 +22,7 @@
 // Only the start or the end of a message counts, never a phrase quoted inside other text.
 import type { BackgroundJob } from '../../shared/types'
 import type { MachineFs } from './fsx'
+import { LATE_MS, lineDate } from './lineDate'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any
@@ -41,7 +42,6 @@ const MARKS = ['tool_use', 'with ID:', 'agentId:', 'agent_id:', 'Monitor started
 const JOB_TOOLS = new Set(['Bash', 'Agent', 'Task', 'Monitor', 'TaskStop', 'KillShell', 'CronCreate', 'ScheduleWakeup'])
 
 const textOf = (c: Json): string => typeof c === 'string' ? c : Array.isArray(c) ? c.map(p => typeof p === 'string' ? p : p?.text ?? textOf(p?.content)).join('\n') : ''
-const tsOf = (d: Json) => { const t = Date.parse(d?.timestamp); return Number.isFinite(t) ? t : null }
 // Only a file named after the job, in a tasks folder: never a path the transcript could point elsewhere.
 const safeFile = (id: string, file: string) => (file.startsWith('/') && file.endsWith(`/tasks/${id}.output`) && !file.includes('/../') ? file : null)
 const fileId = (id: string) => id.replace(/[^\w-]/g, '-')
@@ -56,6 +56,7 @@ export class JobScan {
   /** When a call was last sent to the background with an answer not known here, and when a wake-up was last set (Infinity: at no known time). */
   unknownAt = 0
   scheduledAt = 0
+  private latest = 0
   constructor(private transcript = '') {}
 
   private add(id: string, kind: BackgroundJob['kind'], command: string, file: string | null, at: number | null, names: string[] = [], title = '') {
@@ -77,7 +78,10 @@ export class JobScan {
   }
 
   private line(d: Json) {
-    const content = d.message?.content
+    // Not one from well before an earlier line: its date is wrong.
+    const stamp = lineDate(d?.timestamp), at = stamp !== null && stamp < this.latest - LATE_MS ? null : stamp
+    this.latest = Math.max(this.latest, stamp ?? 0)
+    const content = d?.message?.content
     const said = (d.type === 'queue-operation' ? String(d.content || '') : textOf(content)).trimStart()
     const ended = ENDED.exec(said)
     if (ended) { this.jobs.delete(ended[1]!); return }
@@ -94,7 +98,7 @@ export class JobScan {
       const b = BASH_INPUT.exec(content.trim())
       if (b) { this.bashInput = b[1]!; return }
       const m = content.startsWith('<bash-stdout>') ? STARTED.exec(content.slice('<bash-stdout>'.length)) : null
-      if (m) this.add(m[1]!, 'shell', this.bashInput, m[2]!, tsOf(d))
+      if (m) this.add(m[1]!, 'shell', this.bashInput, m[2]!, at)
       return
     }
     if (!Array.isArray(content)) return
@@ -106,14 +110,14 @@ export class JobScan {
       const input = call.input
       const text = textOf(p.content).trimStart()
       let m: RegExpExecArray | null
-      if ((m = AGENT.exec(text))) this.add(m[1]!, 'agent', String(input.description || input.prompt || ''), m[2]!, tsOf(d))
-      else if ((m = TEAMMATE.exec(text))) this.teammate(m[1]!, m[2]!, input, d.toolUseResult || {}, tsOf(d))
-      else if ((m = STARTED.exec(text))) this.add(m[1]!, 'shell', String(input.command || input.description || ''), m[2]!, tsOf(d), [], String(input.description || ''))
-      else if ((m = MONITOR.exec(text))) this.add(m[1]!, 'monitor', String(input.description || input.command || ''), null, tsOf(d))
+      if ((m = AGENT.exec(text))) this.add(m[1]!, 'agent', String(input.description || input.prompt || ''), m[2]!, at)
+      else if ((m = TEAMMATE.exec(text))) this.teammate(m[1]!, m[2]!, input, d.toolUseResult || {}, at)
+      else if ((m = STARTED.exec(text))) this.add(m[1]!, 'shell', String(input.command || input.description || ''), m[2]!, at, [], String(input.description || ''))
+      else if ((m = MONITOR.exec(text))) this.add(m[1]!, 'monitor', String(input.description || input.command || ''), null, at)
       // Stopped by Claude itself (TaskStop, KillShell): gone once the call answered.
       else if (call.name === 'TaskStop' || call.name === 'KillShell') this.jobs.delete(String(input.task_id || input.shell_id || ''))
-      else if (call.name === 'CronCreate' || call.name === 'ScheduleWakeup') this.scheduledAt = tsOf(d) ?? Infinity
-      else if (input.run_in_background) this.unknownAt = tsOf(d) ?? Infinity
+      else if (call.name === 'CronCreate' || call.name === 'ScheduleWakeup') this.scheduledAt = at ?? Infinity
+      else if (input.run_in_background) this.unknownAt = at ?? Infinity
     }
   }
 

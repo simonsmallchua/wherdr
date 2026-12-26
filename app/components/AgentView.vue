@@ -421,6 +421,7 @@ function coreMenuItems(p: Pane | undefined): MenuItem[] {
     pane: p,
     keep: p && kept.value !== null ? { on: kept.value, toggle: () => toggleKeep(p) } : undefined,
     sleep: p && (() => { void putToSleep(p) }),
+    wake: p && canWake(p) ? () => { void wakePane(p) } : undefined,
     takeControl: () => { banner.value = null; viewMode.value = 'term'; nextTick(() => ctl.connect(true)) },
     rename: (id) => { renameTarget.value = id },
     reconnect: () => { banner.value = null; viewMode.value = 'term'; nextTick(() => { ctl.reset(); ctl.connect(false) }) },

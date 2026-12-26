@@ -93,12 +93,10 @@ export function coreState(terminals: CoreTerminal[], machines: CoreMachine[], do
       ...(lostToRestart(terminal) ? { lostToRestart: true as const } : {}),
       ...(updated ? { stopped: { reason: 'update' as const } } : agent === 'codex' && codexInstalling(terminal.title, terminal.status?.msg) ? { installing: true } : {}),
       ...(typeof terminal.status_ms === 'number' ? { stateSeq: terminal.status_ms, since: terminal.status_ms } : terminal.turn ? { stateSeq: terminal.turn } : {}) }
-    if (agent && kept(agent) && !pane.task) {
-      pane.sleeps = canSleep(terminal)
-      const asleep = asleepOf(terminal)
-      // No program to find its conversation by: the one noted when it was put to sleep.
-      if (asleep) Object.assign(pane, { asleep, agentSession: terminal.labels?.[SESSION_LABEL] ?? null })
-    }
+    if (agent && kept(agent) && !pane.task) pane.sleeps = canSleep(terminal)
+    const asleep = asleepOf(terminal)
+    // No program to find its conversation by: the one noted when it was put to sleep.
+    if (asleep) Object.assign(pane, { asleep, agentSession: terminal.labels?.[SESSION_LABEL] ?? null })
     result.panes.push(pane)
   }
   // Tabs follow their document's order inside a space, then renumber from 1.

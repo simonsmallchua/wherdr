@@ -5,14 +5,15 @@ import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KEEP, KEEPER_LABEL, SESSION_LABEL, SLEEP_DIR, asleepOf, keeperSetup } from '../shared/sleepKeeper'
 import { sleepAgent, type SleepDeps } from '../server/utils/agentSleep'
+import { wakeAgent, wakeWith } from '../server/utils/wake'
 import { inTurn, typingInto } from '../server/utils/terminalTurns'
 import { restOf, type Rest } from '../server/utils/turnEnd'
 import type { Pane } from '../shared/types'
 
 // The route's own way in: what it reads of the request, and the rest of wherdr behind it.
-const now = vi.hoisted(() => ({ deps: null as unknown, rest: null as null | ((p: Pane) => Promise<unknown>) }))
+const now = vi.hoisted(() => ({ deps: null as unknown, rest: null as null | ((p: Pane, since: number) => Promise<unknown>) }))
 vi.mock('../server/utils/coreAdminDeps', () => ({ coreAdminDeps: () => now.deps }))
-vi.mock('../server/utils/state', () => ({ transcripts: { rest: async (p: Pane) => now.rest!(p) } }))
+vi.mock('../server/utils/state', () => ({ transcripts: { rest: async (p: Pane, since: number) => now.rest!(p, since) } }))
 vi.mock('../server/utils/http', () => ({ auth: { isUnlocked: () => true }, reqOf: (e: unknown) => e }))
 
 // The real keeper and the real scripts around a fake Claude, in a real terminal.
@@ -74,18 +75,21 @@ class Terminal {
   pid = 0
   status: { state: string, app: string, msg?: string } | null = null
   status_ms = 0
+  // How much later herdr-core shows its state.
+  lag = 0
   ended = false
   labels: Record<string, string>
   line: string
   child: ChildProcess
+  born = Date.now()
   log: string
   program: string
   constructor(id: string, program = 'claude') {
     this.id = id
     this.program = program
     this.log = path.join(dir, `log-${id}`)
-    this.labels = { [KEEPER_LABEL]: `y${id}` }
-    this.line = `${keeperSetup(`y${id}`)}; exec ${KEEP} '${program}' '--model' 'opus' '--' 'first'`
+    this.labels = { [KEEPER_LABEL]: `w${id}` }
+    this.line = `${keeperSetup(`w${id}`)}; exec ${KEEP} '${program}' '--model' 'opus' '--' 'first'`
     this.child = spawn(PYTHON, ['-c', DRIVER, this.line], { env: { PATH: `${dir}/bin:/usr/bin:/bin`, HOME: dir, ALOG: this.log, ASESSION: sessionOf(id) }, stdio: ['pipe', 'pipe', 'inherit'] })
     this.child.on('exit', () => { this.ended = true })
     this.child.stdout!.on('data', (b: Buffer) => {
@@ -93,16 +97,17 @@ class Terminal {
       this.pid ||= Number(/^\d+/.exec(this.out)?.[0])
       const said = [...this.out.matchAll(/\x1b\]7501;state=(\w+):app=(\w+)(?::msg=([\w=+/]*))?/g)].at(-1)
       const next = said && { state: said[1]!, app: said[2]!, ...(said[3] ? { msg: atob(said[3]) } : {}) }
-      if (b.includes('7501')) { this.status = next ?? null; this.status_ms = performance.now() }
+      const show = () => { this.status = next ?? null; this.status_ms = performance.now() }
+      if (b.includes('7501')) if (this.lag) setTimeout(show, this.lag); else show()
     })
   }
   type(text: string) { this.child.stdin!.write(`${JSON.stringify(text)}\n`) }
   // As herdr-core types a message: a paste, then Enter a moment later.
   async send(text: string) { this.type(`\x1b[200~${text}\x1b[201~`); await wait(40); this.type('\r') }
   events() { return fs.existsSync(this.log) ? fs.readFileSync(this.log, 'utf8').trim().split('\n').map(l => JSON.parse(l) as [string, string | string[]]) : [] }
-  up(starts = 1) { return expect.poll(() => this.status?.state === 'idle' && !asleepOf(this.get()) && !fs.existsSync(`${this.record()}.wait`) && this.events().filter(e => e[0] === 'start').length, { timeout: 15_000 }).toBe(starts) }
-  record() { return path.join(dir, SLEEP_DIR, `y${this.id}`) }
-  get() { return { address: this.id, cwd: '/w', state: this.ended ? 'finished' : 'running', pid: this.pid, created_ms: 1, labels: this.labels, argv: ['sh', '-c', this.line], status: this.status, status_ms: this.status_ms, turn: 0 } }
+  up(starts = 1) { return expect.poll(() => this.status?.state === 'idle' && !asleepOf(this.get()) && !fs.existsSync(`${this.record()}.wait`) && this.events().filter(e => e[0] === 'start').length, { timeout: 60_000 }).toBe(starts) }
+  record() { return path.join(dir, SLEEP_DIR, `w${this.id}`) }
+  get() { return { address: this.id, cwd: '/w', state: this.ended ? 'finished' : 'running', pid: this.pid, created_ms: this.born, labels: this.labels, argv: ['sh', '-c', this.line], status: this.status, status_ms: this.status_ms, turn: 0 } }
 }
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
 
@@ -113,8 +118,10 @@ let reads: Pane[]
 let env: Record<string, string>
 let beside: Awaited<ReturnType<SleepDeps['coordinator']>>
 let onRest: ((p: Pane) => Rest | null | undefined) | undefined
+// A message sent through wherdr, in its turn.
+const send = (t: Terminal, text: string) => inTurn(t.id, async () => { if (!await wakeWith(deps(t).call, t.id, text)) await t.send(text) }, 0)
 const file = (program: string, id = 't1') => path.join(dir, program === 'omp' ? '.omp/agent/sessions/w/1.jsonl' : `.claude/projects/w/${sessionOf(id)}.jsonl`)
-const readRest = async (p: Pane) => { reads.push(p); const r = onRest?.(p); return r !== undefined ? r : restOf(fs.readFileSync(file(p.agent!, p.coreAddress), 'utf8'), p.agent!, true) as Rest | null }
+const readRest = async (p: Pane, since: number) => { reads.push(p); const r = onRest?.(p); return r !== undefined ? r : restOf(fs.readFileSync(file(p.agent!, p.coreAddress), 'utf8'), p.agent!, true, since) as Rest | null }
 let onExec: ((what: string, t: Terminal) => unknown) | undefined
 const deps = (t: Terminal): SleepDeps => ({
   coordinator: async () => beside, rest: readRest,
@@ -144,14 +151,10 @@ const perl = (code: string) => {
   fs.writeFileSync(path.join(dir, 'Spy.pm'), `package Spy; BEGIN { ${code} } 1;`)
   env = { PERL5LIB: dir, PERL5OPT: '-MSpy' }
 }
-// Notes the signals instead of sending them.
-const noSignals = () => perl(`*CORE::GLOBAL::kill = sub { open my $f, ">>", "${dir}/signals"; print $f "@_\\n"; 1 }`)
-const signals = () => fs.existsSync(path.join(dir, 'signals')) ? fs.readFileSync(path.join(dir, 'signals'), 'utf8') : ''
-
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleep-'))
-  fs.mkdirSync(path.join(dir, 'bin')); fs.writeFileSync(path.join(dir, 'bin/mcp-docs'), '#!/bin/sh\nsleep 60 & wait\n', { mode: 0o755 }); for (const a of ['claude', 'omp']) fs.writeFileSync(path.join(dir, 'bin', a), AGENT, { mode: 0o755 })
-  for (const p of ['claude', 'omp']) { fs.mkdirSync(path.dirname(file(p)), { recursive: true }); fs.writeFileSync(file(p), '{}\n') }
+  fs.mkdirSync(path.join(dir, 'bin')); fs.writeFileSync(path.join(dir, 'bin/mcp-docs'), `#!${process.execPath}\nprocess.stdin.resume()\n`, { mode: 0o755 }); for (const a of ['claude', 'omp']) fs.writeFileSync(path.join(dir, 'bin', a), AGENT, { mode: 0o755 })
+  for (const p of ['claude', 'omp']) { fs.mkdirSync(path.dirname(file(p)), { recursive: true }); fs.writeFileSync(file(p), p === 'omp' ? '{"type":"title"}\n' : '{"type":"mode"}\n') }
   terminals = []; pane = {}; jobs = 0; onExec = undefined; others = []; onRest = undefined; reads = []; now.rest = readRest; env = {}; beside = null
 })
 afterEach(() => {
@@ -160,7 +163,7 @@ afterEach(() => {
 })
 const resumed = (text: string, id = 't1') => ['start', ['--model', 'opus', '--resume', sessionOf(id), '--', text]]
 
-describe('put to sleep', { timeout: 120_000 }, () => {
+describe('put to sleep', { timeout: 240_000 }, () => {
   it('ends the agent, keeps its terminal, and the next message wakes it once in its conversation; again and again', async () => {
     const t = await start()
     for (const n of [1, 2, 3]) {
@@ -168,64 +171,67 @@ describe('put to sleep', { timeout: 120_000 }, () => {
       await expect.poll(() => asleepOf(t.get())).toBe('asleep')
       expect(t.labels[SESSION_LABEL]).toBe(SESSION)
       expect(await toSleep(t)).toEqual({ ok: true })
-      await t.send(`m${n}`); await t.up(n + 1)
+      await send(t, `m${n}`); await t.up(n + 1)
       expect(t.events().slice(n)).toEqual([resumed(`m${n}`)])
     }
   })
 
-  // Sent outside wherdr's own turns, at any moment of it, and taken late by every other one: each
-  // terminal's first attempt, not raced, says how long it lasts here.
+  // Each at any moment of it, and taken late by every other one: a message sent through wherdr reaches it once,
+  // whatever happens. One typed into the terminal does too, or finds it asleep and is dropped, never half taken.
   it('loses no message and doubles none over 200 races', async () => {
     let slept = 0
     await Promise.all(Array.from({ length: 40 }, async (_, k) => {
       const t = await start(`t${k}`)
-      const from = performance.now()
-      await toSleep(t)
+      // On a loaded computer an answer can come too late: refused, and nothing is lost.
+      let from = 0
+      await expect.poll(() => { from = performance.now(); return toSleep(t).then(() => true, () => false) }, { timeout: 60_000 }).toBe(true)
       const lasts = performance.now() - from
       if (k % 2) fs.writeFileSync(`${t.log}.slow`, '0.4')
-      await t.send('up'); await t.up(2)
+      await send(t, 'up'); await t.up(2)
       for (let n = 0; n < 5; n++) {
-        const before = t.events().length
+        const before = t.events().length, typed = n % 2 === 1
         const attempt = toSleep(t).then(() => true, () => false)
         await wait((n * 40 + k) / 200 * lasts * 1.3)
-        await t.send(`m${n}`)
+        await (typed ? t.send(`m${n}`) : send(t, `m${n}`))
         const ok = await attempt
-        await expect.poll(() => t.events().length, { timeout: 20_000 }).toBeGreaterThan(before)
+        if (ok) slept++
+        if (!typed || !ok) await expect.poll(() => t.events().length, { timeout: 60_000 }).toBeGreaterThan(before)
         await wait(1500)
         const got = t.events().slice(before)
-        expect(got).toEqual([got[0]![0] === 'start' ? resumed(`m${n}`, t.id) : ['got', `\x1b[200~m${n}\x1b[201~`]])
-        if (ok) slept++
-        // Taken, and done with, before its input was held back: then it slept.
-        if (ok && got[0]![0] === 'got') { await t.send('up'); await expect.poll(() => t.events().length).toBe(before + 2) }
-        else await t.up(t.events().filter(e => e[0] === 'start').length)
+        if (typed && ok && !got.length) expect(t.out).not.toContain(`typed [200~m${n}`)
+        else expect(got).toEqual([!typed && ok ? resumed(`m${n}`, t.id) : ['got', `\x1b[200~m${n}\x1b[201~`]])
+        const starts = t.events().filter(e => e[0] === 'start').length
+        if (typed && ok) { await send(t, 'up'); await t.up(starts + 1) } else await t.up(starts)
       }
     }))
     expect(slept).toBeGreaterThan(20)
     expect(slept).toBeLessThan(200)
   })
 
-  it('is one attempt for two clicks, and one wake for two messages at once', async () => {
+  it('is one attempt for two clicks, and one wake for two messages at once: the second is refused, not lost', async () => {
     const t = await start(), did: string[] = []
     onExec = (what) => { did.push(what) }
     await Promise.all([toSleep(t), toSleep(t)])
     expect(did).toEqual(['hold', 'end'])
-    t.type('\x1b[200~one\x1b[201~\r\x1b[200~two\x1b[201~\r')
+    await send(t, 'one')
+    await expect(send(t, 'two')).rejects.toThrow('waking up')
+    await t.up(2); await send(t, 'two')
     await expect.poll(() => t.events().length, { timeout: 15_000 }).toBe(3)
     expect(t.events().slice(1)).toEqual([resumed('one'), ['got', '\x1b[200~two\x1b[201~']])
   })
 
   it('makes wherdr\'s own message wait, then wake it', async () => {
     const t = await start(), attempt = toSleep(t)
-    await inTurn(t.id, () => t.send('hi'), 0)
+    await send(t, 'hi')
     await attempt; await t.up(2)
     expect(t.events().slice(1)).toEqual([resumed('hi')])
   })
 
-  it('lets it go on when its record does not read back', async () => {
+  it('lets it go on when its record cannot be written', async () => {
     const t = await start()
-    fs.mkdirSync(`${t.record()}.new`, { recursive: true })
+    fs.mkdirSync(`${t.record()}~`, { recursive: true })
     await expect(toSleep(t)).rejects.toThrow('sleep record')
-    fs.rmdirSync(`${t.record()}.new`)
+    fs.rmdirSync(`${t.record()}~`)
     await t.send('hi')
     await expect.poll(() => t.events().length).toBe(2)
     expect(fs.readdirSync(path.join(dir, SLEEP_DIR))).toEqual([])
@@ -254,7 +260,7 @@ describe('put to sleep', { timeout: 120_000 }, () => {
     }
     for (const [why, p] of [
       ['cannot sleep', { sleeps: undefined }], ['restart it once', { sleeps: false }], ['not connected', { machine: 'b' }],
-      ['waking up', { asleep: 'waking' }], ['still waits', { asleep: 'failed' }], ['updating', { installing: true }], ['updating', { restart: { phase: 'starting', agent: 'claude' } }],
+      ['waking up', { asleep: 'waking' }], ['press Wake', { asleep: 'failed' }], ['Codex cannot', { agent: 'codex', sleeps: undefined }], ['updating', { installing: true }], ['updating', { restart: { phase: 'starting', agent: 'claude' } }],
       ['is working', { status: 'working' }], ['your answer', { status: 'blocked' }], ['your answer', { prompt: {} }], ['not known', { status: 'unknown' }],
       ['background job', { background: '1 shell' }], ['on its way', { queued: [{}] }], ['on its way', { sending: true }], ['on its way', { pendingPrompt: true }],
       ['own input field', { draft: {} }], ['usage limit', { usageLimit: {} }], ['last turn ended', { error: { kind: 'api' } as never }],
@@ -262,7 +268,7 @@ describe('put to sleep', { timeout: 120_000 }, () => {
     await refused('background job', () => { jobs = 1 })
     await refused('not known for certain', () => { jobs = null })
     await refused('last turn ended', () => { onRest = () => null })
-    await refused('asks you something', () => { onRest = () => ({ last: null, said: [{ text: 'Which one do you want?', at: 1 }] }) })
+    await refused('asks you something', () => { onRest = () => ({ given: [], said: [{ text: 'Which one do you want?', at: 1 }] }) })
     await refused('not known for certain', () => { pane = { coordinator: 'x' } as never })
     await refused('waits for your answer', () => { pane = { coordinator: 'x' } as never; beside = { open: true, elsewhere: [] } })
     await refused('An agent it started', () => { others = [{ address: 't9', state: 'running', cwd: '/w', parent: t.id }] })
@@ -275,70 +281,76 @@ describe('put to sleep', { timeout: 120_000 }, () => {
     await wait(100); await expect(toSleep(t)).rejects.toThrow('Keys were pressed')
     // Its next message proves it at rest again.
     await free(t); await t.send('two'); await expect.poll(() => t.events().length).toBe(2)
-    await toSleep(t); await t.send('three'); await t.up(2); await toSleep(t)
-    await t.send('hi'); await t.up(3)
-    // A message only the first conversation has: it is in another one by now.
+    await toSleep(t); await send(t, 'three'); await t.up(2); await toSleep(t)
+    await send(t, 'hi'); await t.up(3); await t.send('more'); await t.send('last'); await expect.poll(() => t.events().length).toBe(6); await wait(200)
+    // The last message, and one before it.
     const its = fs.readFileSync(file('claude'), 'utf8')
-    for (const gone of [its.replace('"hi"', '"other"'), its.replaceAll(/20\d\d-/g, '2001-')]) {
+    for (const gone of [its.replace('"last"', '"other"'), its.replace('"more"', '"other"')]) {
       await free(t); fs.writeFileSync(file('claude'), gone)
-      await expect(toSleep(t)).rejects.toThrow('does not show the last message')
+      await expect(toSleep(t)).rejects.toThrow('does not show every message')
     }
     // Drawn, but never taken.
     fs.writeFileSync(file('claude'), its); await free(t); fs.writeFileSync(`${t.log}.slow`, '3')
-    await t.send('late'); await expect(toSleep(t)).rejects.toThrow('does not show the last message')
+    await t.send('late'); await expect(toSleep(t)).rejects.toThrow('does not show every message')
     await expect.poll(() => t.events().at(-1), { timeout: 10_000 }).toEqual(['got', '\x1b[200~late\x1b[201~'])
   })
 
-  it('sends no signal without its keeper and that keeper\'s own child', async () => {
-    const t = await start(), real = t.pid, keeper = t.labels[KEEPER_LABEL]!
-    noSignals()
-    const none = async () => {
-      await expect(toSleep(t)).rejects.toThrow('has ended')
-      await free(t); expect(signals()).toBe('')
-    }
-    for (const pid of [undefined, 0, 1, 2 ** 22 + 1, childOf(real)]) {
-      t.pid = pid!
-      try { await none() } finally { t.pid = real }
-    }
-    t.labels[KEEPER_LABEL] = keeper.slice(0, -1); await none()
-    t.labels[KEEPER_LABEL] = keeper
-    // Gone once the agent is held: neither its end nor the clean-up signals anything.
-    onExec = async (what) => {
-      if (what !== 'end') return
-      expect(signals()).toMatch(/^(?:WINCH \d+\n)+STOP -\d+\n$/)
-      process.kill(real, 'SIGKILL'); await expect.poll(() => t.ended).toBe(true)
-      fs.rmSync(path.join(dir, 'signals'))
-    }
-    perl(`*CORE::GLOBAL::kill = sub { open my $f, ">>", "${dir}/signals"; print $f "@_\\n"; CORE::kill(shift, @_) }`)
-    await expect(toSleep(t)).rejects.toMatchObject({ code: 'awake' })
-    expect(signals()).toBe('')
+  it.each([['in one write', 0], ['one after the other', 1]])('refuses with two equal messages and one of them in its conversation, sent %s', async (_, apart) => {
+    const t = await start(), go = '\x1b[200~go\x1b[201~\r'
+    if (apart) { t.type(go); await wait(300); t.type(go) } else t.type(go + go)
+    await expect.poll(() => t.events().length).toBe(3); await wait(200)
+    const its = fs.readFileSync(file('claude'), 'utf8'), second = its.lastIndexOf('{"type": "user"')
+    // The second is still on its way: its record not there yet.
+    fs.writeFileSync(file('claude'), its.slice(0, second))
+    await expect(toSleep(t)).rejects.toThrow('does not show every message')
+    fs.writeFileSync(file('claude'), its); await free(t)
+    await toSleep(t)
   })
 
-  it('refuses while a program it started runs, but for the MCP servers of its settings', async () => {
+  it('freezes and ends nothing without its keeper and that keeper\'s own child', async () => {
+    const t = await start(), keeper = t.labels[KEEPER_LABEL]!
+    t.labels[KEEPER_LABEL] = `${keeper}0`
+    await expect(toSleep(t)).rejects.toThrow('could not be told')
+    t.labels[KEEPER_LABEL] = keeper; await free(t)
+    await t.send('hi'); await expect.poll(() => t.events().length).toBe(2)
+    expect(fs.readdirSync(path.join(dir, SLEEP_DIR))).toEqual([])
+  })
+
+  it('refuses while a program it started runs, but for the MCP servers of its settings, and ends none of them', async () => {
     const t = await start()
-    const settings = (at: object, more = {}) => fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ ...more, projects: at }))
-    const docs = { docs: { command: 'mcp-docs', args: ['--root', '${HOME}'] } }
+    const settings = (at: unknown, more = {}) => fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ ...more, projects: at }))
+    const docs = { docs: { command: path.join(dir, 'bin/mcp-docs'), args: ['--root', '${HOME}'] } }, one = (more: object) => ({ '/w': { mcpServers: { docs: { ...docs.docs, ...more } } } })
+    const elsewhere = path.join(dir, 'other/mcp-docs'); fs.mkdirSync(path.dirname(elsewhere)); fs.copyFileSync(path.join(dir, 'bin/mcp-docs'), elsewhere); fs.chmodSync(elsewhere, 0o755)
     await t.send('server'); await expect.poll(() => t.events().length).toBe(2)
-    // Another project's, one that is off, one with something unknown in it, another program's.
+    const servers = () => execFileSync('sh', ['-c', `pgrep -f '[m]cp-docs --root' || :`], { encoding: 'utf8' }).split('\n').filter(Boolean).length
+    // Another project's, one that is off, another file of that name, other words, one with something unknown in it, two of one name, another program's, a plugin that is not on.
     for (const set of [
-      () => {}, () => settings({ '/other': { mcpServers: docs } }), () => settings({ '/w': { mcpServers: docs, disabledMcpServers: ['docs'] } }),
-      () => settings({ '/w': { mcpServers: { docs: { command: 'mcp-docs', args: ['--root', '${WHERE}'] } } } }),
+      () => {}, () => settings({ '/other': one({})['/w'] }), () => settings({ '/w': { ...one({})['/w'], disabledMcpServers: ['docs'] } }),
+      () => settings(one({ enabled: false })), () => settings(one({ disabled: true })), () => settings(one({ command: elsewhere })),
+      () => settings(one({ args: ['--root'] })), () => settings(one({ args: ['--root', '${HOME}', '-v'] })), () => settings(one({ args: ['--root', '${WHERE}'] })), () => settings(one({ command: 'bin/mcp-docs' })),
+      () => settings(one({}), { mcpServers: { docs: { command: 'x' } } }),
       () => { settings({}); fs.mkdirSync(path.join(dir, '.omp/agent'), { recursive: true }); fs.writeFileSync(path.join(dir, '.omp/agent/mcp.json'), JSON.stringify({ mcpServers: docs })) },
       () => { fs.mkdirSync(path.join(dir, '.claude/plugins/cache/m/p/1'), { recursive: true }); fs.writeFileSync(path.join(dir, '.claude/plugins/cache/m/p/1/.mcp.json'), JSON.stringify({ mcpServers: docs })) },
-    ]) { set(); await expect(toSleep(t)).rejects.toThrow('program it started'); await free(t) }
-    // One of a plugin that its organisation turned on.
+    ]) { set(); await expect(toSleep(t), String(set)).rejects.toThrow('A program it started is still running'); await free(t) }
+    // Settings that cannot be read for certain.
+    for (const set of [() => fs.writeFileSync(path.join(dir, '.claude.json'), '{"projects":'), () => settings([]), () => settings(one({ enabled: 'false' })), () => settings(one({ args: 'x' }))]) {
+      set(); await expect(toSleep(t), String(set)).rejects.toThrow('could not be read for certain'); await free(t)
+    }
+    // One of a plugin that its organisation turned on; one found as its shell would; one process for each.
+    settings({})
     fs.writeFileSync(path.join(dir, '.claude/plugins/installed_plugins.json'), JSON.stringify({ plugins: { 'p@m': [{ scope: 'managed', installPath: path.join(dir, '.claude/plugins/cache/m/p/1') }] } }))
     fs.writeFileSync(path.join(dir, '.claude/remote-settings.json'), JSON.stringify({ enabledPlugins: { 'p@m': true } }))
-    // One process for each: a second one is a job.
     await t.send('server'); await expect.poll(() => t.events().length).toBe(3)
     await expect(toSleep(t)).rejects.toThrow('program it started'); await free(t)
     execFileSync('sh', ['-c', `kill $(pgrep -n -f '${dir}/bin/[m]cp-docs')`]); await wait(200)
-    const server = () => execFileSync('sh', ['-c', `pgrep -f '${dir}/bin/[m]cp-docs' || :`], { encoding: 'utf8' })
-    expect(server()).not.toBe('')
-    await toSleep(t); await expect.poll(server).toBe('')
+    if (process.platform === 'linux') { fs.rmSync(path.join(dir, '.claude/remote-settings.json')); settings(one({ command: 'mcp-docs' })) }
+    expect(servers()).toBeGreaterThan(0)
+    await toSleep(t)
+    // Its server ends by itself, its input closed.
+    await expect.poll(() => execFileSync('sh', ['-c', `pgrep -f '${dir}/bin/[m]cp-docs' || :`], { encoding: 'utf8' })).toBe('')
     for (const [n, m] of ['piped', 'child'].entries()) {
       if (n) await toSleep(t)
-      await t.send('hi'); await t.up(n + 2)
+      await send(t, 'hi'); await t.up(n + 2)
       const got = t.events().length
       await t.send(m); await expect.poll(() => t.events().length).toBe(got + 1); await t.up(n + 2)
       await expect(toSleep(t)).rejects.toThrow('program it started')
@@ -351,39 +363,89 @@ describe('put to sleep', { timeout: 120_000 }, () => {
 
   it('reads the conversation of the frozen agent, whichever it is now', async () => {
     const t = await start()
-    onRest = p => p.asleep ? { last: { text: 'first', at: Date.now(), images: 0 }, said: [{ text: 'Which one do you want?', at: 1 }] } : undefined
+    onRest = p => p.asleep ? { given: [{ text: 'first', at: Date.now(), images: 0 }], said: [{ text: 'Which one do you want?', at: 1 }] } : undefined
     await expect(toSleep(t)).rejects.toThrow('asks you something')
     expect(reads.at(-1)).toMatchObject({ agentSession: SESSION, asleep: 'asleep' })
     await t.send('hi'); await expect.poll(() => t.events().length).toBe(2)
   })
 
-  it('sleeps once its record is written, though its script is killed right then', async () => {
-    const t = await start()
-    perl('*CORE::GLOBAL::rename = sub { CORE::rename($_[0], $_[1]); CORE::kill("KILL", $$) }')
-    await toSleep(t)
-    await expect.poll(() => asleepOf(t.get())).toBe('asleep')
-    await t.send('hi'); await t.up(2)
-    expect(t.events().slice(1)).toEqual([resumed('hi')])
-  })
-
-  it('never lets it go on under its end, however late that is', async () => {
-    const t = await start()
-    perl('*CORE::GLOBAL::rename = sub { sleep 13; CORE::rename($_[0], $_[1]) }')
-    await toSleep(t)
-    await expect.poll(() => asleepOf(t.get())).toBe('asleep')
-    await t.send('hi'); await t.up(2)
-    expect(t.events().slice(1)).toEqual([resumed('hi')])
-  })
-
-  it('is asleep when only the answer to its end was lost', async () => {
+  it.each([['its script is killed once it left the record', true], ['only the answer was lost', false]])('sleeps though %s', async (_, killed) => {
     const t = await start(), real = deps(t).call
-    await toSleep(t, { call: async (method: string, p: object, ...rest: unknown[]) => {
+    if (killed) perl('*CORE::GLOBAL::rename = sub { CORE::rename($_[0], $_[1]); CORE::kill("KILL", $$) }')
+    await toSleep(t, killed ? {} : { call: async (method: string, p: object, ...rest: unknown[]) => {
       const done = await (real as (...a: unknown[]) => Promise<never>)(method, p, ...rest)
       if ((p as { argv?: string[] }).argv?.[4] === 'end') throw new Error('lost')
       return done
     } } as Partial<SleepDeps>)
     await expect.poll(() => asleepOf(t.get())).toBe('asleep')
-    await t.send('hi'); await t.up(2)
+    await send(t, 'hi'); await t.up(2)
+    expect(t.events().slice(1)).toEqual([resumed('hi')])
+  })
+
+  it('wakes it with a message sent before its terminal says that it sleeps', async () => {
+    const t = await start(); t.lag = 1500
+    const attempt = toSleep(t); await send(t, 'hi'); await attempt
+    await t.up(2)
+    expect(t.events().slice(1)).toEqual([resumed('hi')])
+  })
+
+  it('goes on when wherdr took too long, and is not ended after that', async () => {
+    const t = await start()
+    onExec = what => what === 'end' ? wait(16_000) : undefined
+    const attempt = expect(toSleep(t)).rejects.toMatchObject({ code: 'awake' })
+    await wait(1000); await t.send('hi')
+    await attempt
+    await expect.poll(() => t.events().length).toBe(2)
+    expect(t.events()[1]).toEqual(['got', '\x1b[200~hi\x1b[201~'])
+  })
+
+  describe('awake again', () => {
+    const wake = (t: Terminal, kept?: string, user = true) => wakeAgent({ ...deps(t), delivered }, { pane_id: 'p', ...(kept !== undefined ? { kept } : {}) }, user)
+    const delivered = { forget: vi.fn() }
+    beforeEach(() => { delivered.forget.mockClear() })
+
+    it('with the Wake button and no message, for the user only', async () => {
+      const t = await start(); await toSleep(t)
+      await expect(wake(t, undefined, false)).rejects.toMatchObject({ code: 'forbidden' })
+      expect(await wake(t)).toEqual({ ok: true })
+      await t.up(2)
+      expect(t.events().slice(1)).toEqual([['start', ['--model', 'opus', '--resume', SESSION]]])
+      // Awake: nothing to do.
+      expect(await wake(t)).toEqual({ ok: true })
+      await send(t, 'hi'); await expect.poll(() => t.events().length).toBe(3)
+      await toSleep(t)
+    })
+
+    it('without a message that did not wake it: kept, refused to others, given back, never sent again', async () => {
+      const t = await start(); await toSleep(t)
+      fs.renameSync(path.join(dir, 'bin/claude'), path.join(dir, 'bin/gone'))
+      await send(t, 'one\ntwo'); await expect.poll(() => asleepOf(t.get())).toBe('failed')
+      await expect(send(t, 'three')).rejects.toThrow('press Wake first')
+      fs.renameSync(path.join(dir, 'bin/gone'), path.join(dir, 'bin/claude'))
+      expect(await wake(t)).toEqual({ ok: true, kept: 'one\ntwo' })
+      expect(await wake(t, 'other')).toEqual({ ok: true, kept: 'one\ntwo' })
+      expect(asleepOf(t.get())).toBe('failed')
+      expect(await wake(t, 'one\ntwo')).toEqual({ ok: true })
+      expect(delivered.forget).toHaveBeenCalledExactlyOnceWith(t.id, 'one\ntwo')
+      await t.up(2)
+      expect(t.events().slice(1)).toEqual([['start', ['--model', 'opus', '--resume', SESSION]]])
+      expect(fs.readdirSync(path.join(dir, SLEEP_DIR))).toEqual([])
+    })
+
+    it('not when its keeper does not answer: the message is taken back, and nothing was sent', async () => {
+      const t = await start(); await toSleep(t)
+      process.kill(t.pid, 'SIGSTOP')
+      await expect(send(t, 'hi')).rejects.toThrow('nothing was sent')
+      process.kill(t.pid, 'SIGCONT'); await wait(800)
+      expect(asleepOf(t.get())).toBe('asleep')
+      expect(fs.readdirSync(path.join(dir, SLEEP_DIR))).toEqual([path.basename(t.record())])
+    })
+
+    it('leaves one of an earlier version to its own keeper: the message is typed', async () => {
+      const call = vi.fn(async () => ({ labels: { [KEEPER_LABEL]: 'y1' }, status: { state: 'idle', msg: 'Asleep' } })) as unknown as SleepDeps['call']
+      expect(await wakeWith(call, 't1', 'hi')).toBe(false)
+      expect(call).toHaveBeenCalledOnce()
+    })
   })
 
   describe('through its route', () => {
@@ -417,7 +479,7 @@ describe('put to sleep', { timeout: 120_000 }, () => {
       const later = Math.max(born, (started || 0) + 0.05)
       fs.utimesSync(note, later, later)
       expect(await post(t)).toEqual({ ok: true })
-      await t.send('hi'); await t.up(2)
+      await send(t, 'hi'); await t.up(2)
       expect(t.events().slice(1)).toEqual([['start', ['--model', 'opus', `--resume=${session}`, 'hi']]])
     })
   })

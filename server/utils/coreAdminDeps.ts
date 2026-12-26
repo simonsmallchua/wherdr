@@ -1,5 +1,6 @@
 import { coreInputDeps } from './coreInput'
 import { takingTurns } from './terminalTurns'
+import { waking } from './wake'
 import { getState, heldMessages, poll, transcripts } from './state'
 import { staleCoreDocs } from './readCoreState'
 import { recentDirs, rememberDir } from './actions'
@@ -10,8 +11,8 @@ import { chatSince } from './chatSince'
 export function coreAdminDeps(): CoreAdminDeps {
   const d = coreInputDeps()
   return {
-    // The engine's messages (wakes, reports…) wait for the user's, and the reverse.
-    call: takingTurns(d.call),
+    // The engine's messages (wakes, reports…) wait for the user's, and the reverse; one wakes a sleeping agent.
+    call: takingTurns(waking(d.call)),
     machines: () => getState().machines ?? [],
     panes: () => getState().panes,
     workspaces: () => getState().workspaces,
