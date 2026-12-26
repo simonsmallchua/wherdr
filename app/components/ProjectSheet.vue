@@ -545,7 +545,7 @@ async function remove() {
             <span class="pm-help muted" data-testid="pm-setup-help">
               <small>{{ tl('Prepared before a task\'s first worker.') }}</small>
               <small>{{ tl('Files to copy: ignored files taken from the project\'s clone (a tracked or missing one is skipped).') }}</small>
-              <small>{{ tl('Folders to share: taken from the clone while the lockfile is the same in both; otherwise the setup command runs, at most 10m. Empty: node_modules.') }}</small>
+              <small>{{ tl('Folders to share: taken from wherdr\'s own copy or the clone while the lockfile is the same in both; otherwise the setup command runs, at most 10m. Empty: node_modules.') }}</small>
             </span>
             <div class="pm-setup">
               <span class="pm-col pm-agent">

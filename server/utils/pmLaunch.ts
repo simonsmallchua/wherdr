@@ -21,7 +21,7 @@ import { doneSection, runFiles } from '../../shared/pm/advance'
 import { isPublic } from '../../shared/pm/visibility'
 import { cloneOn, taskMachine } from '../../shared/pm/project'
 import { ensureVisibility, readLeakCheck } from './pmVisibility'
-import { prepareWorktree } from './pmDeps'
+import { prepareWorktree, storeDir } from './pmDeps'
 import { ensureReady } from './pmReady'
 import { startingOn } from './pmMemory'
 import { besideAttempt } from './pmPlace'
@@ -570,7 +570,8 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   const skills = await linkSkills(deps, store, on, p, machine, paths.worktree, home)
   if (skills) task = await store.logTask(task, 'engine', skills)
   // The project's worktree setup (files copied, folders shared, its command); a failed command: the user's turn.
-  const setup = await prepareWorktree(own ? withEnv(deps, own.env) : deps, on, repo, paths.worktree, t)
+  const setup = await prepareWorktree(own ? withEnv(deps, own.env) : deps, on, repo, paths.worktree, t, {
+    dir: storeDir(home, p.key), base: startBase(t, { type: task.type }, p).base ?? '', fresh: !task.run, projects: (await store.projects()).map(x => x.key) })
   if (setup.log) task = await store.logTask(task, 'engine', setup.log)
   if (setup.failed) return wait(store, task, setup.failed)
   const depsLine = setup.note

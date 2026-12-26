@@ -171,7 +171,7 @@ export function readContext(v: unknown): ContextSpec | undefined | { error: stri
 
 // Worktree setup (pmDeps.ts), before a task's first worker: copy, ignored
 // files from the project's clone (literal paths: a tracked or missing one is
-// skipped); share, ignored folders taken from the clone while `lockfile`
+// skipped); share, ignored folders taken from wherdr's copy or the clone while `lockfile`
 // (default package-lock.json) is the same in both (default node_modules, []
 // none); command, run in the worktree when a folder could not be shared (or
 // when none is listed), within `timeout` (default and at most 10m).

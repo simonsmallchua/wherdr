@@ -340,10 +340,20 @@ its message under the field and keeps what you typed.
     or a local config, one path per line. Literal paths only; a file git tracks
     (it is already there) or the clone does not have is skipped, and the log says so.
   - *Folders to share*: big folders that can be rebuilt, such as
-    `node_modules` or a cache, copied from the clone (copy-on-write where the
-    disk allows it, so the task's own changes never reach the clone) only when
-    the *Lockfile* (default `package-lock.json`) is the same in the worktree
-    and the clone, and the clone's install is up to date with it. Empty:
+    `node_modules` or a cache, copied (copy-on-write where the disk allows it;
+    the task's own changes never reach the source) from wherdr's own copy, else
+    from the clone, only when the *Lockfile* (default `package-lock.json`) is
+    the same in the worktree and there, and the clone's install is up to date
+    with it. wherdr makes its copy, one per project and machine under
+    `~/.wherdr/pm/installs/`, from the base branch's lockfile: the first task
+    started on a new lockfile runs the *Setup command*, and what it made is kept
+    before its agent starts; tasks started meanwhile wait for it. So your
+    clone may be on any branch, behind or have changes: it is never touched. No
+    setup command or no origin: no copy. The copy takes the folders' size (next
+    to nothing with copy-on-write), is made only if 5 GB stay free after it,
+    replaces the one before, and goes when you remove the project. A change
+    that leaves the lockfile, the command and Node's version alone (a patch the
+    install applies) does not renew it. Empty:
     `node_modules`. *Share no folder* shares none (`"share": []`): the setup
     command then runs for every new task.
   - *Setup command*: run in the worktree, such as `npm ci --prefer-offline`,
