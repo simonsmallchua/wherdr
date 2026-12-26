@@ -27,8 +27,8 @@ import { HerdrError } from './herdr'
 import { startAction } from './pmBoard'
 import { cleanTask } from './pmCleanup'
 import { tickPlanFile } from './pmPlan'
-import { readLeakCheck } from './pmVisibility'
-import { isPublic, leakText, scanDiff } from '../../shared/pm/visibility'
+import { branchLeaks } from './pmVisibility'
+import { isPublic, leakText } from '../../shared/pm/visibility'
 import type { Project } from '../../shared/pm/project'
 import { agentBack, retriesAction, wasReleased } from '../../shared/pm/release'
 import { reviveWorker } from './pmRelease'
@@ -153,7 +153,7 @@ export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
     // One of several attempts: it ends there, the task's step stays (a failure leaves the signal for the next tick).
     if (run.variant && said && (said === 'done' || isNoChange(said) || isBlockedOn(said))) {
       const task = await store.task(run.task)
-      if (task && racing(task)) { if (!task.stopped) await endAttempt(deps, run, said).catch(() => {}); continue }
+      if (task && racing(task)) { if (!task.stopped && await endAttempt(deps, run, said).then(() => true, () => false)) await clearSignal(deps, run.terminal!); continue }
     }
     // Blocked on another task or repository: parked (park.ts), its signal cleared once handled.
     if (isBlockedOn(said)) { if (await blockedOn(deps, run, said!, now).then(() => true, () => false)) await clearSignal(deps, run.terminal!); continue }
@@ -198,8 +198,7 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number, noChange?: stri
   if ('fix' in ev) return void await tell(ev.fix)
   // A public repository with no leak check of its own: the engine scans the diff first.
   if (run.role === 'worker' && isPublic(c.p)) {
-    const own = await readLeakCheck(deps, c.on, run, true)
-    const leaks = own.check === undefined ? scanDiff(own.diff) : []
+    const leaks = await branchLeaks(deps, c.on, run)
     if (leaks.length) return void await Promise.all([tell(`${leakText(leaks)}\n\nWhen done: ${DONE_CMD}`), deps.store.logTask(c.task, 'engine', `${step!.id}: leak scan, ${leaks.length} finding(s)`)])
   }
   const res = onEvent(c.plan, c.task.step!, ev, now)

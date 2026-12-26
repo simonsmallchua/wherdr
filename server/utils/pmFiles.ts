@@ -15,7 +15,7 @@
 import { beyond, fileConflict, parseFiles } from '../../shared/pm/files'
 import { runFiles } from '../../shared/pm/advance'
 import { startBase, type Task } from '../../shared/pm/run'
-import { taskWorker } from '../../shared/pm/attempts'
+import { attemptRuns, taskWorker } from '../../shared/pm/attempts'
 import type { Template } from '../../shared/pm/workflow'
 import { HerdrError } from './herdr'
 import { exec, mergingOf, noteWorkflowBase, runOn, startTask, type PmLaunchDeps } from './pmLaunch'
@@ -65,11 +65,9 @@ export async function syncFiles(deps: PmLaunchDeps, now = Date.now()) {
   const workflow = (key: string) => workflows.get(key) ?? workflows.set(key, store.workflow(key).catch(() => null)).get(key)!
   for (const task of await store.tasks()) {
     if (!task.step?.started || task.step.done || now - (readAt.get(task.id) ?? 0) < READ_EVERY_MS) continue
-    const run = taskWorker(runs, task)
-    if (!run) continue
+    const worker = taskWorker(runs, task), mine = task.attempts ? attemptRuns(runs, task) : worker ? [worker] : []
+    if (!mine.length) continue
     readAt.set(task.id, now)
-    let on: string | undefined
-    try { on = runOn(deps, run) } catch { continue }
     // A task started with no base (none set then): its workflow's PR base, as a new start would take.
     let base = task.base
     if (!base) {
@@ -77,15 +75,20 @@ export async function syncFiles(deps: PmLaunchDeps, now = Date.now()) {
       if (b.fromWorkflow) await noteWorkflowBase(store, task.project, b.base!).catch(() => {})
       base = b.base
     }
-    const r = await exec(deps, on, FILES_SCRIPT, [run.worktree, run.branch, runFiles(run.instructions).files, base ?? '']).catch(() => null)
-    if (r?.code !== 0) continue
-    const read = parseFilesRead(r.out)
-    const files = read.files.length ? read.files : task.files
-    if (same(files, task.files) && same(read.changed, task.changed)) continue
-    const next: Task = { ...task, files, changed: read.changed }
-    const was = beyond(task), added = beyond(next).filter(f => !was.includes(f))
-    if (added.length) await store.logTask(next, 'engine', `changed files beyond the declared ones: ${added.slice(0, 5).join(', ')}${added.length > 5 ? '…' : ''}`)
-    else await store.saveTask(next)
+    const reads = await Promise.all(mine.map(async (run) => {
+      const r = await exec(deps, runOn(deps, run), FILES_SCRIPT, [run.worktree, run.branch, runFiles(run.instructions).files, base ?? '']).catch(() => null)
+      return r?.code === 0 ? parseFilesRead(r.out) : undefined
+    }).map(r => r.catch(() => undefined)))
+    const read = reads.filter(r => !!r)
+    if (!read.length) continue
+    // Its attempts' files together; one not read, or that declared none, keeps those the task had.
+    const all = (lists: string[][], kept: boolean, had: string[] = []) => [...new Set([...(kept ? had : []), ...lists.flat()])]
+    const declared = read.map(r => r.files), files = declared.some(f => f.length) ? all(declared, mine.length > 1 && (read.length < mine.length || declared.some(f => !f.length)), task.files) : task.files
+    const changed = all(read.map(r => r.changed), read.length < mine.length, task.changed)
+    if (same(files, task.files) && same(changed, task.changed)) continue
+    const was = beyond(task), added = beyond({ files, changed }).filter(f => !was.includes(f))
+    // On the task as it is now: a stop, or anything else written while git was read, stays.
+    await store.updateTask(task.id, x => (x.step?.done ? null : { ...x, files, changed }), added.length ? { by: 'engine', text: `changed files beyond the declared ones: ${added.slice(0, 5).join(', ')}${added.length > 5 ? '…' : ''}` } : undefined)
   }
 }
 

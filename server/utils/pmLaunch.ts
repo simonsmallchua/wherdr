@@ -23,6 +23,7 @@ import { cloneOn, taskMachine } from '../../shared/pm/project'
 import { ensureVisibility, readLeakCheck } from './pmVisibility'
 import { prepareWorktree } from './pmDeps'
 import { ensureReady } from './pmReady'
+import { startingOn } from './pmMemory'
 import { refreshGit } from './pmFolder'
 import { fileConflict, filesSection, pastAgents } from '../../shared/pm/files'
 import { branchFor } from '../../shared/pm/branchName'
@@ -261,6 +262,12 @@ export async function exec(deps: Pick<CoreAdminDeps, 'call'>, on: string | undef
   return { code: r.timed_out ? null : r.code, out: text(r.stdout), err: text(r.stderr), ...(r.timed_out ? { timedOut: true } : {}) }
 }
 
+// The same, each command run there with this env too.
+export const withEnv = <D extends Pick<CoreAdminDeps, 'call'>>(deps: D, env: Record<string, string>): D => ({
+  ...deps,
+  call: (method: string, params: Record<string, unknown>, timeout: number) => deps.call(method, method === 'machine.exec' ? { ...params, argv: ['env', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...params.argv as string[]] } : params, timeout),
+})
+
 // A member task's workspace instructions files, read again at each use (a
 // worker's start or step, each review round), so an edit reaches the next one.
 // What they gave is kept on the task (Task.wsFiles), a change logged once with
@@ -356,7 +363,7 @@ async function liveWorker(deps: PmLaunchDeps, id: string, variant?: AttemptKey) 
 
 // Tasks that only wait for their merge (past their work and review), from each
 // one's plan: their files no longer hold others (shared/pm/files.ts).
-export async function mergingOf(store: PmStore): Promise<(t: Task) => boolean> {
+export async function mergingOf(store: Pick<PmStore, 'readWorkflowSnapshot'>): Promise<(t: Task) => boolean> {
   const { projects, flows, types } = await store.readWorkflowSnapshot(async (read) => {
     const projects = await read.projects()
     const [flows, tasks] = await Promise.all([Promise.all(projects.map(async p => [p.key, await read.workflow(p.key).catch(() => null)] as const)), read.tasks()])
@@ -418,8 +425,8 @@ async function machineHold(deps: PmLaunchDeps, task: Task, machine: string, now 
 // only: that conversation or nothing: when it cannot be taken up, the task waits, no new one starts.
 // moving: the move's own start (pmMove.ts); any other is refused while a task moves.
 // attempt: one of the task's attempts (pmAttemptStart.ts), whose `deps` show it as the task's only
-// worker: its letter, what makes its worktree and gives its env, and its part of the instructions.
-export type StartOpts = { attempt?: { key: AttemptKey, place: (on: string | undefined, repo: string, paths: ReturnType<typeof taskPaths>) => Promise<{ env: Record<string, string> } | { why: string }>, text: (instructions: string) => string[] }, handover?: string, revive?: true, moving?: true, on?: string, startOn?: string, by?: string, anyway?: true, resume?: { session: string, text?: string, program?: string, agent?: string, model?: string, only?: true } }
+// worker: its letter, whether it still has to work, what makes its worktree and gives its env, and its part of the instructions.
+export type StartOpts = { attempt?: { key: AttemptKey, atWork: () => Promise<boolean>, place: (on: string | undefined, repo: string, paths: ReturnType<typeof taskPaths>) => Promise<{ env: Record<string, string> } | { why: string }>, text: (instructions: string) => string[] }, handover?: string, revive?: true, moving?: true, on?: string, startOn?: string, by?: string, anyway?: true, resume?: { session: string, text?: string, program?: string, agent?: string, model?: string, only?: true } }
 export const AGENT_CHANGED = 'the task\'s agent or model was changed'
 export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts = {}): Promise<Task> {
   return oneStart(String(id), 'worker', async () => {
@@ -429,7 +436,8 @@ export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts
     return store.withWorkflowPlan(task.project, async () => {
       const before = await store.task(task.id)
       if (!before) throw new HerdrError('not_found', 'Unknown task')
-      try { return await startOnce(deps, before, opts) } catch (e) {
+      let started: (() => void) | undefined
+      try { return await startOnce(deps, before, opts, (machine, agent) => { started = startingOn({ task: before.id, machine, agent }) }) } catch (e) {
         // The engine's first start, its machine out of reach: the task as it was before, held for it.
         if (!outOfReach(e) || opts.attempt || (opts.by ?? 'engine') !== 'engine' || opts.revive || before.step?.started || before.state === 'working') throw e
         const p = (await store.projects()).find(x => x.key === before.project)
@@ -437,12 +445,12 @@ export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts
         if (!placed || 'refused' in placed) throw e
         const now = (await store.task(before.id)) ?? before
         return machineHold(deps, { ...now, step: before.step, run: before.run, state: before.state, startOn: now.machine === undefined ? opts.startOn ?? now.startOn : undefined }, placed.machine)
-      }
+      } finally { started?.() }
     })
   })
 }
 
-async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, moving, on: asked, startOn, by = 'engine', anyway, resume, attempt }: StartOpts): Promise<Task> {
+async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, moving, on: asked, startOn, by = 'engine', anyway, resume, attempt }: StartOpts, goesOn: (machine: string, agent: string) => void): Promise<Task> {
   const { store } = deps
   const race = racingRefusal(asRead)
   if (race) throw new HerdrError('refused', race)
@@ -487,6 +495,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   const live = await liveWorker(deps, task.id, attempt?.key)
   if (live) throw new HerdrError('busy', `This task's worker is still running (${live.program} ${live.model}): stop the task first`)
   const { machine } = placed
+  if (!attempt) goesOn(machine, plan.agent ?? plan.program) // an attempt's place is taken already, where it was placed
   let on: string | undefined, label = ''
   try { ({ on, m: { label } } = machineOn(deps, machine)) } catch (e) {
     if (by === 'engine' && !revive && !asRead.step?.started && outOfReach(e)) throw e // startTask holds it
@@ -538,7 +547,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   const skills = await linkSkills(deps, store, on, p, machine, paths.worktree, home)
   if (skills) task = await store.logTask(task, 'engine', skills)
   // The project's worktree setup (files copied, folders shared, its command); a failed command: the user's turn.
-  const setup = await prepareWorktree(deps, on, repo, paths.worktree, t)
+  const setup = await prepareWorktree(own ? withEnv(deps, own.env) : deps, on, repo, paths.worktree, t)
   if (setup.log) task = await store.logTask(task, 'engine', setup.log)
   if (setup.failed) return wait(store, task, setup.failed)
   const depsLine = setup.note
@@ -608,6 +617,8 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
       const now = (await store.task(task.id))!
       return task.step?.started ? noteBack(store, now, taskPlan(t, now, p), by, `started again by the ${by}`) : now
     }
+    // It reported, or its task was stopped, while it was watched: ended on purpose.
+    if (attempt && !await attempt.atWork()) return (await store.task(task.id))!
     await store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
     // An agent that exits at once gets one more attempt, never a loop.
     if (run.attempt > 1 || failed.code === NOT_FOUND || (resume?.only && !(plan.program === 'omp' && failed.killed)))

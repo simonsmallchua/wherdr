@@ -60,8 +60,16 @@ export interface Attempts { from: string, at: number, by: string, list: Attempt[
 export const racing = (t: Pick<Task, 'attempts' | 'step'>) => !!t.attempts && !t.step?.done
 export const openAttempts = (t: Pick<Task, 'attempts'>) => t.attempts?.list.filter(a => a.state === 'held' || a.state === 'working') ?? []
 export const attemptsText = (t: Pick<Task, 'attempts'>) => (t.attempts?.list ?? []).map(a => `${a.key.toUpperCase()} ${a.state}${a.why ? ` (${a.why})` : ''}`).join(', ')
+// Archived too, none was chosen: an agent started then would be an ordinary worker, its pushes not refused.
 export const racingRefusal = (t: Pick<Task, 'id' | 'attempts' | 'step'>) =>
-  racing(t) ? `${t.id} runs ${t.attempts!.list.length} attempts, and this wherdr cannot choose one yet: stop it, then archive it` : undefined
+  racing(t) ? `${t.id} runs ${t.attempts!.list.length} attempts, and this wherdr cannot choose one yet: stop it, then archive it`
+    : t.attempts ? `${t.id} ended with none of its ${t.attempts.list.length} attempts chosen: no agent starts on it again` : undefined
+// The attempt while it may still start or work: never one that ended, or whose task was stopped or archived.
+export const attemptAtWork = (t: Task | null | undefined, key: AttemptKey) =>
+  t && racing(t) && !t.stopped ? openAttempts(t).find(a => a.key === key) : undefined
+// The run of each attempt: the one it records, and any that still runs.
+export const attemptRuns = <R extends RunFacts>(runs: readonly R[], t: Pick<Task, 'id' | 'attempts'>) =>
+  runs.filter(r => r.task === t.id && r.variant && (r.state !== 'ended' || !!t.attempts?.list.some(a => a.run === r.id)))
 
 // The task as if that attempt were its only worker, not started or at work: what places and starts it.
 export function attemptTask(task: Task, key: AttemptKey): Task {

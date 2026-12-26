@@ -14,6 +14,7 @@ import type { PmStore } from './pmStore'
 import { DATA_DIR } from './env'
 import { readJsonOrMissing } from './atomicWrite'
 import { agentsAtWork } from '../../shared/pm/release'
+import type { AttemptKey } from '../../shared/pm/attempts'
 import { taskPlan } from '../../shared/pm/run'
 import { weightOf, type Weight } from '../../shared/pm/weight'
 import { learnedEstimates } from '../../shared/pm/peaks'
@@ -73,21 +74,34 @@ export async function machineCapacity(deps: CoreAdminDeps, machine: string, now 
 
 export interface MemoryState { key: string, label: string, online: boolean, mem: MachineCapacity | null, settings: MemorySettings, agents: number, cap?: number, autoReserve?: number, line: string, short?: string }
 
+// Agents being started, from the moment they are placed until their run is recorded or the start is over
+// (its worktree's setup may take minutes). key: an attempt's (attempts.ts); none: a task's one worker.
+interface Starting { task: string, machine: string, agent: string, key?: AttemptKey }
+const starting = new Set<Starting>()
+export function startingOn(s: Starting) {
+  starting.add(s)
+  return () => { starting.delete(s) }
+}
+
 // The agents at work on a machine, every project: those that hold their task's
 // step under way (agentsAtWork), not those of a task that waits for the user.
 // Each one's estimate comes from its task's weight, learned in its project (peaks.ts);
-// agent: its named agent (Settings › Agents), else its program.
-export async function atWork(store: PmStore, machine: string): Promise<(Estimate & { weight: Weight, task: string, agent: string })[]> {
+// agent: its named agent (Settings › Agents), else its program. Attempts being started count too; all: so does
+// a task's one worker, as an attempt is placed (another task's own start is placed as before attempts).
+export async function atWork(store: PmStore, machine: string, all = false): Promise<(Estimate & { weight: Weight, task: string, agent: string })[]> {
+  const soon = [...starting].filter(s => s.machine === machine && (all || s.key)) // before the runs: one recorded meanwhile is not missed
   const runs = await store.runs()
+  const coming = soon.filter(s => !runs.some(r => r.task === s.task && r.role === 'worker' && r.variant === s.key && r.machine === machine && r.state !== 'ended'))
   return store.readWorkflowSnapshot(async read => {
     const [tasks, projects] = await Promise.all([read.tasks(), read.projects()])
     const known = new Map<string, { holder?: string, estimate: Estimate & { weight: Weight } }>()
-    for (const t of tasks.filter(x => runs.some(r => r.task === x.id && r.machine === machine && r.state !== 'ended'))) {
+    for (const t of tasks.filter(x => coming.some(s => s.task === x.id) || runs.some(r => r.task === x.id && r.machine === machine && r.state !== 'ended'))) {
       const p = projects.find(x => x.key === t.project), tpl = p ? await read.workflow(p.key) : null
       const w = weightOf(tpl, t).weight, { mb, cores } = learnedEstimates(tpl, tasks.filter(x => x.project === t.project), runs)[w]
       known.set(t.id, { holder: tpl && t.step ? taskPlan(tpl, t, p)[t.step.at]?.holder : undefined, estimate: { mb, cores, weight: w } })
     }
-    return agentsAtWork(runs, tasks, machine, t => known.get(t.id)?.holder).map(r => ({ ...known.get(r.task)!.estimate, task: r.task, agent: r.agent ?? r.program }))
+    return [...agentsAtWork(runs, tasks, machine, t => known.get(t.id)?.holder).map(r => ({ task: r.task, agent: r.agent ?? r.program })), ...coming.filter(s => known.has(s.task))]
+      .map(({ task, agent }) => ({ ...known.get(task)!.estimate, task, agent }))
   })
 }
 

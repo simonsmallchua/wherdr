@@ -8,7 +8,7 @@ import { exec } from './pmLaunch'
 import { refreshGit } from './pmFolder'
 import type { PmStore } from './pmStore'
 import type { Project } from '../../shared/pm/project'
-import { apiUrl, ownLeakCheck, parseRemote, visibilityFromApi, visibilityFromGh, type Visibility } from '../../shared/pm/visibility'
+import { apiUrl, ownLeakCheck, parseRemote, scanDiff, visibilityFromApi, visibilityFromGh, type Visibility } from '../../shared/pm/visibility'
 
 type Deps = CoreAdminDeps & { store: PmStore }
 const SEP = '--wherdr-leak--'
@@ -73,4 +73,10 @@ export async function readLeakCheck(deps: CoreAdminDeps, on: string | undefined,
   if (r.code !== 0) throw new HerdrError('core', 'Could not read the task\'s worktree for the leak scan')
   const [pkg = '', names = '', d = ''] = r.out.split(new RegExp(`${SEP}\\n?`))
   return { check: ownLeakCheck(pkg, names.split('\n').map(n => n.trim())), diff: d }
+}
+
+// What the engine's own scan finds in the branch; nothing in a repository with a check of its own.
+export async function branchLeaks(deps: CoreAdminDeps, on: string | undefined, run: { worktree: string, branch: string }) {
+  const own = await readLeakCheck(deps, on, run, true)
+  return own.check === undefined ? scanDiff(own.diff) : []
 }

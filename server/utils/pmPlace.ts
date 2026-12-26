@@ -45,7 +45,8 @@ const anywayLogged = new Set<string>()
 // Machines where a task paused for room waits to go on (pmPark.ts resumeParked): a new task starts elsewhere or waits.
 export interface RoomWait { task: string, text: string }
 export const roomWaits = new Map<string, RoomWait[]>()
-type PlaceOptions = { asked?: string, waits?: Record<string, string>, weight?: Weight }
+// starting: tasks' workers being started count as at work (an attempt's placement).
+type PlaceOptions = { asked?: string, waits?: Record<string, string>, weight?: Weight, starting?: boolean }
 
 // The live inventory can be newer than the UI's (e.g. a machine just disconnected).
 async function inventory(deps: PmLaunchDeps): Promise<Inventory> {
@@ -61,7 +62,7 @@ function machineState({ known, listed }: Inventory, key: string) {
 
 // The same selection policy for a launch and Next; the read-only preview
 // won't promise offline fallback to a clone without an exact, fresh check.
-async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, waits = {}, weight }: PlaceOptions,
+async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, waits = {}, weight, starting }: PlaceOptions,
   read?: { machines: Inventory, template: Template | null, estimates: Record<Weight, Estimate>, now: Date }): Promise<Placement> {
   const fresh = task.machine === undefined && !task.run
   const prefer = fresh ? asked ?? task.startOn : undefined
@@ -92,7 +93,7 @@ async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, 
         notReady = await readiness(deps, p, t, task, key).catch(e => e instanceof Error && e.message ? e.message : 'the check could not run')
       }
     }
-    const [capacity, running] = online ? await Promise.all([machineCapacity(deps, key), atWork(deps.store, key).catch(() => null)]) : [null, undefined] as const
+    const [capacity, running] = online ? await Promise.all([machineCapacity(deps, key), atWork(deps.store, key, starting).catch(() => null)]) : [null, undefined] as const
     return {
       key, label, online, wait: wait ?? (notReady ? `not ready (${notReady})` : running === null ? 'could not read agents at work' : undefined),
       settings: settings[key] ?? DEFAULT_MEMORY, capacity, running: running ?? [], unchecked,

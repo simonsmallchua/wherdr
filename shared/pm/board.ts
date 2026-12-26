@@ -162,7 +162,7 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
     holder,
     ...(run?.terminal ? { terminal: run.terminal } : {}),
     ...(worker || reviewer ? { agents: { ...(worker ? { worker } : {}), ...(reviewer ? { reviewer } : {}) } } : {}),
-    ...(!s?.done && wasReleased(lastWorker) ? { released: lastWorker!.endedAt ?? 0 } : {}),
+    ...(!s?.done && !task.attempts && wasReleased(lastWorker) ? { released: lastWorker!.endedAt ?? 0 } : {}),
     ...(branch ? { branch } : {}),
     ...(task.prBase ? { pr: task.prBase } : {}),
     ...(yourTurn ? { yourTurn } : {}),

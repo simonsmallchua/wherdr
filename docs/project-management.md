@@ -572,17 +572,18 @@ task's own agent). It stays one task on the board:
 - **One commit.** They all start from the base's commit read at that moment,
   one that starts later too. Attempt A has the task's own worktree and branch;
   the others have theirs beside it (`WEB-3.b`, `task/WEB-3.b`). Their pushes are
-  refused.
+  refused, those of the worktree's setup command too.
 - **Room.** Each is placed on its own. One without room waits, the card says
   why, and starts by itself. Each one still open counts in the autopilot's
   *tasks at once*.
 - **The end.** An attempt that reports is *ready*: its agent ends, its work
   stays. One whose agent is gone, or is blocked on something else, has *failed*;
-  the others go on. The task's step does not move: no review, PR or merge.
+  the others go on. The task's step does not move: no review, PR or merge, and a
+  workflow without that step is refused until the task is archived.
 
 Choosing an attempt is not possible yet: once all are over the task waits for
-you, and you stop it, then archive it. An attempt's branch with work found
-nowhere else stays.
+you, and you stop it, then archive it: no agent starts on it again. An attempt's
+branch with work found nowhere else stays.
 
 <a id="promotion-branches"></a>**Promotion branches.** A task type may set
 `start` to a branch (`"start": "develop"`): its tasks start from that branch's

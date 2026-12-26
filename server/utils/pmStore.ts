@@ -448,12 +448,17 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     return { id: `${p.key}-${n}`, project: p.key, title, description: str('description').slice(0, 20000), type, state: 'todo', origin, createdAt: Date.now(), ...(isWorkspace(p) ? { kind: 'feature' as const } : {}), ...(feature ? { feature } : {}), ...(refs.length ? { refs } : {}), ...(after ? { after } : {}), ...(mergeAfter ? { mergeAfter } : {}), ...(auto ? { auto } : {}), ...(addedBy ? { addedBy } : {}), ...(weight ? { weight } : {}), ...(planned.length ? { files: planned } : {}), ...(fromBranch ? { fromBranch } : {}), ...(checked ? { context: checked.context } : {}), ...(prefs ? { prefs } : {}) }
   }
 
-  async function replanTasks(key: string, before: Template, after: Template) {
+  // check: only refuses, before anything is saved: a task whose attempts have its step keeps that step.
+  async function replanTasks(key: string, before: Template, after: Template, check = false) {
     const { list, i } = await findProject(key)
     const p = list[i]!
     for (const task of (await tasks()).filter(x => x.project === p.key && x.step)) {
       const moved = replan(taskPlan(before, task, p), taskPlan(after, task, p), task.step!, Date.now())
       if (!moved) continue
+      if (check) {
+        if (racing(task) && moved.from !== moved.to) throw new HerdrError('refused', `This workflow has no step "${moved.from}" any more, where ${task.id} runs its attempts: stop and archive ${task.id} first`)
+        continue
+      }
       const text = moved.from === moved.to ? `workflow changed: still at ${moved.to}` : `workflow changed: ${moved.from} is gone, on to ${moved.to}`
       await writeTask({ ...task, step: moved.state, log: [...(task.log ?? []), { at: Date.now(), by: 'engine', text }].slice(-200) })
     }
@@ -524,16 +529,19 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   async function writeWorkflow(edit: WorkflowEdit, next: Template, by: string, said = '') {
     const { list, i, p, ws, old, shared } = edit
     const key = p.key, id = key.toLowerCase()
-    const version = await saveVersioned(workflowFile(key), workflowLogFile(key), { ...next, id }, old, by, said)
-    await keepOverrides(i, p => workflowOverrides(p, ws, next, shared), list)
-    // Before the first one, the tasks followed the workspace's or the default workflow.
-    await replanTasks(key, old ?? (shared && { ...shared, id }) ?? defaultWorkflow(key), next)
-    // A workspace's: the tasks of its members without their own follow it too.
-    if (isWorkspace(p)) {
+    const replanAll = async (check?: boolean) => {
+      // Before the first one, the tasks followed the workspace's or the default workflow.
+      await replanTasks(key, old ?? (shared && { ...shared, id }) ?? defaultWorkflow(key), next, check)
+      // A workspace's: the tasks of its members without their own follow it too.
+      if (!isWorkspace(p)) return
       for (const m of list.filter(x => x.workspace === key)) {
-        if (!await readJson(workflowFile(m.key))) await replanTasks(m.key, { ...(old ?? defaultWorkflow(m.key)), id: m.key.toLowerCase() }, { ...next, id: m.key.toLowerCase() })
+        if (!await readJson(workflowFile(m.key))) await replanTasks(m.key, { ...(old ?? defaultWorkflow(m.key)), id: m.key.toLowerCase() }, { ...next, id: m.key.toLowerCase() }, check)
       }
     }
+    await replanAll(true)
+    const version = await saveVersioned(workflowFile(key), workflowLogFile(key), { ...next, id }, old, by, said)
+    await keepOverrides(i, p => workflowOverrides(p, ws, next, shared), list)
+    await replanAll()
     return { id, version }
   }
   const readAutomations = async (key: string): Promise<AutomationsFile> =>
@@ -547,12 +555,14 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     for (const x of task ? runEnded(all, task, r) : [r]) await writeJson(file(x), x)
   }
   // A task whose attempts have it: its step moves only once one is chosen (an archive ends it), and a
-  // caller's older copy of the task (`change`: not one) never undoes what its attempts did since.
+  // caller's older copy of the task (`change`: not one) never undoes what its attempts did since, nor its stop or archive.
   const raced = async (t: Task, change = false): Promise<Task> => {
     const disk = await readTask(t.id)
     if (!disk?.attempts) return t
     if (racing(disk) && (t.step?.at !== disk.step!.at || (t.step.done && !t.step.abandoned))) throw new HerdrError('refused', racingRefusal(disk)!)
-    return change ? t : { ...t, attempts: disk.attempts }
+    if (change) return t
+    const ended = disk.step?.done || (disk.stopped && !t.step?.done)
+    return { ...t, attempts: disk.attempts, ...(ended ? { step: disk.step, state: disk.state, stopped: disk.stopped, waiting: disk.waiting, waitKind: disk.waitKind } : {}) }
   }
   const readTaskWorkflow = async (id: unknown) => {
     const task = await readTask(id)
@@ -741,11 +751,11 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     // when given): a caller's older copy never undoes what another wrote since
     // (an engine action that ended meanwhile). null: no such task, or the
     // change gave null (nothing to write on the task as it is now). all: every
-    // task as it is now, for a check that must hold at the write (a cycle in after).
-    updateTask: (id: string, change: (t: Task, all: () => Promise<Task[]>) => Task | null | Promise<Task | null>, log?: { by: string, text: string }) => write(async () => {
+    // task as it is now, for a check that must hold at the write (a cycle in after); now: the projects and workflows too.
+    updateTask: (id: string, change: (t: Task, all: () => Promise<Task[]>, now: typeof snapshot) => Task | null | Promise<Task | null>, log?: { by: string, text: string }) => write(async () => {
       const task = TASK_ID_RE.test(id) ? await readJson<Task>(path.join(files.tasks, `${id}.json`)) : null
       if (!task) return null
-      const next = await change(task, tasks)
+      const next = await change(task, tasks, snapshot)
       if (!next) return null
       await raced(next, true)
       return writeTask(log ? { ...next, log: [...(next.log ?? []), { at: Date.now(), by: log.by, text: showIds(await readProjects(), log.text) }].slice(-200) } : next)
@@ -947,6 +957,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       // No workflow yet: nothing to keep, the template's guards come with it.
       if (source && keepGuards) source = startOverFrom(source, await readJson<Template>(workflowFile(rest.key)))
       const ws = workspaceOf(rest, list), old = !source && ws ? await readJson<Template>(workflowFile(rest.key)) : null
+      if (old && ws) await replanTasks(rest.key, old, effectiveWorkflow(rest.key, null, backToWorkspace(rest), ws, await readJson<Template>(workflowFile(ws.key))), true)
       if (source) list[i] = { ...rest, from: (await copyTemplate(rest.key, source, by)).from }
       else { await fs.rm(workflowFile(rest.key), { force: true }); list[i] = ws ? backToWorkspace(rest) : rest }
       await saveProjects(list)

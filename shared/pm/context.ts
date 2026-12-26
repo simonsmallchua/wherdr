@@ -4,7 +4,7 @@
 // snapshots may go. server/utils/pmLaunch.ts makes them, pmCleanup.ts removes them.
 import type { Project } from './project'
 import type { Run, Task } from './run'
-import { taskRun } from './attempts'
+import { attemptRuns, taskRun } from './attempts'
 import type { ContextSpec, Template } from './workflow'
 import { projectOf, shownKey } from './projectKey'
 import { membersOf, repoPath, workspaceOf } from './workspace'
@@ -87,10 +87,8 @@ export function staleSnapshots(found: string[], root: string, machine: string, t
   const used = new Set<string>()
   for (const t of tasks) {
     if (cleanupOf(t)) continue
-    for (const role of ['worker', 'reviewer'] as const) {
-      const r = taskRun(runs, t, role)
+    for (const r of [taskRun(runs, t, 'worker'), taskRun(runs, t, 'reviewer'), ...attemptRuns(runs, t)])
       if (r?.machine === machine) for (const f of r.context ?? []) used.add(f.dir)
-    }
   }
   return found.filter(d => underRoot(d, root) && !used.has(d))
 }
