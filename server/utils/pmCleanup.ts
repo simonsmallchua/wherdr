@@ -20,11 +20,11 @@ import { pmDir, shortTmp } from './pmHome'
 // link (a linked home, a linked TMPDIR), is compared as that one. Only its parent
 // is resolved: a task's folder that is itself a link leads to a checkout that is
 // not the task's, and both scripts refuse it before anything else.
-const REAL_DIR = `up=$(cd "$(dirname "$dir")" && pwd -P) && dir=$up/$(basename "$dir") || exit 1`
+export const REAL_DIR = `up=$(cd "$(dirname "$dir")" && pwd -P) && dir=$up/$(basename "$dir") || exit 1`
 
 // $admin: the worktree's folder in the repository's git dir, found from the
 // repository (its own .git file may be gone when a removal stopped halfway).
-const ADMIN_OF = `admin=
+export const ADMIN_OF = `admin=
 common=$(cd "$repo" && cd "$(git rev-parse --git-common-dir)" && pwd) || exit 1
 for f in "$common"/worktrees/*/gitdir; do [ "$(cat "$f" 2>/dev/null)" = "$dir/.git" ] && admin=\${f%/gitdir}; done
 wt() { if [ -n "$admin" ]; then git --git-dir="$admin" --work-tree="$dir" "$@"; else git -C "$dir" "$@"; fi; }`
@@ -58,7 +58,7 @@ echo "$e $l $d $u"`
 // is measured first within DU_TIMEOUT (timeout, or gtimeout on macOS), or not
 // said: with neither, never measured (an unbounded du could eat the timeout).
 export const WORKTREE_REMOVE_TIMEOUT = 600
-const DU_TIMEOUT = 30
+export const DU_TIMEOUT = 30
 
 // The lock a removal puts on the worktree first, so that \`git worktree prune\`
 // (here or in any start's snapshot) never forgets one a timeout stopped halfway
@@ -72,7 +72,8 @@ export const REMOVING = 'wherdr: removing it'
 // tracked files only deleted are what an earlier removal stopped halfway left,
 // finished. Locked, git removes it only with -f -f, which this check stands for
 // (ignored files go either way); one locked by someone else stays. Kept, it
-// stays locked: still usable, never pruned.
+// stays locked: still usable, never pruned. A branch another worktree uses stays
+// (\`in use <its folder>\`, as git names it): the worktree is gone all the same.
 export const WORKTREE_REMOVE_SCRIPT = `repo=$1 dir=$2 branch=$3
 [ -L "$dir" ] && { echo "its folder is a link"; exit 3; }
 ${KILL_UNDER}
@@ -98,7 +99,10 @@ git -C "$repo" worktree prune 2>&1
 if [ -L "$5" ]; then rm -f "$5"; case $5 in /tmp/*) rmdir "$(dirname "$5")" 2>/dev/null;; esac; fi
 [ "$4" = 1 ] || exit 0
 git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null || exit 0
-git -C "$repo" branch -D "$branch" 2>&1`
+o=$(LC_ALL=C git -C "$repo" branch -D "$branch" 2>&1) && { echo "$o"; exit 0; }
+used=$(printf '%s\\n' "$o" | sed -n -e "s/.* checked out at '\\(.*\\)'.*/\\1/p" -e "s/.* used by worktree at '\\(.*\\)'.*/\\1/p")
+[ -n "$used" ] || { echo "$o"; exit 1; }
+echo "in use $used"`
 
 // The context snapshots (shared/pm/context.ts) under $1, one folder per member and
 // commit (with its .ok marker and a .lock while one is made), not touched for an
@@ -198,6 +202,7 @@ async function removeOf(deps: Deps, task: Task, p: Project, t: Template | null |
   if (!facts) return
   const why = factsRefusal(facts)
   if (why) return keep(why)
+  if (!facts.exists && facts.unique) return { text: `its worktree was already gone; its branch ${run.branch} stays` }
   // Its local branch follows Delete the task's branch after its merge.
   const branch = merges && p.deleteBranch !== false
   const r = await exec(deps, on, WORKTREE_REMOVE_SCRIPT, [repo, run.worktree, run.branch, branch ? '1' : '0', shortTmp(run.worktree)], undefined, WORKTREE_REMOVE_TIMEOUT)
@@ -209,6 +214,8 @@ async function removeOf(deps: Deps, task: Task, p: Project, t: Template | null |
   const freed = kb ? ` (${kb >= 1024 * 1024 ? `${(kb / 1024 / 1024).toFixed(1)} GB` : `${Math.ceil(kb / 1024)} MB`} freed)` : ''
   const what = (n ? `killed ${n} process${n === 1 ? '' : 'es'} working in it, then ` : '') + (facts.exists ? `removed its worktree${freed}` : 'its worktree was already gone')
   console.log(`[pm] ${task.id}: ${what}`)
+  const used = /^in use (.+)$/m.exec(r.out)?.[1]
+  if (used) return { text: `${what}; its branch ${run.branch} stays, in use in ${used}` }
   return { text: branch ? `${what} and its local branch ${run.branch}` : `${what}; its branch ${run.branch} stays` }
 }
 

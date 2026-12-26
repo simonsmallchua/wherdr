@@ -41,11 +41,12 @@ export function cleanupRefusal(task: Task, runs: Run[], dir: string, root: strin
 // its merge step proved merged has (a squash merge leaves them on no branch).
 export interface Facts { exists: boolean, listed: boolean, dirty: number, unique: number }
 
-// Why the worktree stays (or, already gone, its branch), or undefined: it may go.
+// Why the worktree stays, or undefined: it may go, or is already gone (removed by hand:
+// the commits left on its branch keep that one, there is nothing else to keep).
 export function factsRefusal(f: Facts): string | undefined {
   if (f.exists && !f.listed) return 'the folder is not a worktree of the project'
   if (f.exists && f.dirty) return `${f.dirty} uncommitted change${f.dirty > 1 ? 's' : ''}`
-  if (f.unique) return `${f.unique} commit${f.unique > 1 ? 's' : ''} neither pushed nor merged`
+  if (f.exists && f.unique) return `${f.unique} commit${f.unique > 1 ? 's' : ''} neither pushed nor merged`
 }
 
 // The probe's output: one line, `exists listed dirty unique` as 0/1 and counts.

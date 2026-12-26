@@ -2296,6 +2296,11 @@ worktree first, so no `git worktree prune` forgets it: one a removal left
 halfway, its tracked files only deleted, is finished by the next sweep; one
 with a file changed or added stays, as one locked by you does.
 
+A worktree you removed yourself is done too: with commits left on its branch,
+the log says *its worktree was already gone; its branch task/WHR-9 stays*. A
+branch another worktree uses stays as well (*removed its worktree (612 MB
+freed); its branch task/WHR-9 stays, in use in* that folder).
+
 ### Processes an agent leaves behind
 
 When wherdr ends an agent (the task is done, stopped, released or restarted),
