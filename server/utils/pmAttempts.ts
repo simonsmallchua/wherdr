@@ -28,21 +28,25 @@ export async function startCommit(deps: Deps, on: string | undefined, repo: stri
 
 // $3 on $4, a commit fetched by its id when the clone lacks it: gone, exit 5, never the
 // base's instead. $5: its hooks folder (HOLD_SCRIPT), in force here already: the repository's
-// own post-checkout may push. A worktree already there is taken again only on this attempt's
-// branch, from this commit, else exit 6. Its agent may have renamed that branch: only git's log of
-// it proves that (a copy gets the config and log too, plus `copied`). In a rebase git keeps the name.
+// own post-checkout may push. A worktree already there is taken again only on this attempt's own
+// branch, from this commit, else exit 6. One that git's log shows as renamed or copied, or that has
+// no log, may lack the work: refused, with the way back. In a rebase git keeps the name.
 export const ATTEMPT_SCRIPT = `repo=$1 dir=$2 branch=$3 from=$4 k="branch.$3.wherdrstart"
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$5"
 [ -n "$from" ] || { echo "no commit to start from"; exit 1; }
 [ -L "$dir" ] && { echo "its folder is a link"; exit 6; }
+lost="its branch was renamed or copied, or git has no log of it; to go on, with its work checked out: git switch --detach; git branch -D $branch; git switch -c $branch; git config $k $from"
 made() { git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null; }
+own() { log=$(git -C "$repo" log -g --format=%gs "refs/heads/$branch" --); [ -n "$log" ] && ! printf '%s\\n' "$log" | grep -qE '^Branch: (renamed|copied) '; }
+made && ! own && { echo "$lost"; exit 6; }
 if [ -e "$dir/.git" ]; then
   at=$(git -C "$dir" rev-parse --absolute-git-dir) || exit 1
   common() { cd "$1" && cd "$(git rev-parse --git-common-dir)" && pwd -P; }
   [ "$(common "$dir")" = "$(common "$repo")" ] || { echo "its folder is another repository's"; exit 6; }
   on=$(git -C "$dir" symbolic-ref -q --short HEAD || cat "$at"/rebase-*/head-name 2>/dev/null); on=\${on#refs/heads/}
-  [ "$on" = "$branch" ] || case $(git -C "$repo" log -g --format=%gs "refs/heads/$on" -- 2>/dev/null) in *"Branch: copied "*) false ;; *"Branch: renamed refs/heads/$branch to "*) ! made ;; *) false ;; esac || { echo "its folder holds another branch's work"; exit 6; }
-  [ "$(git -C "$repo" config "branch.$on.wherdrstart")" = "$from" ] || { echo "its folder was made from another commit"; exit 6; }
+  made || { echo "$lost"; exit 6; }
+  [ "$on" = "$branch" ] || { echo "its folder is on another branch; there: git switch $branch"; exit 6; }
+  [ "$(git -C "$repo" config "$k")" = "$from" ] || { echo "its folder was made from another commit"; exit 6; }
   exit 0
 fi
 has() { git -C "$repo" cat-file -e "$from^{commit}" 2>/dev/null; }
@@ -53,7 +57,7 @@ made && [ "$(git -C "$repo" config "$k")" != "$from" ] && { echo "branch $branch
 # Before the branch: stopped halfway, the next try knows it. Attempts starting together share the config's lock.
 for t in 1 2 3 4 5; do git -C "$repo" config "$k" "$from" && break; [ $t = 5 ] && exit 1; sleep 1; done
 if made; then git -C "$repo" worktree add "$dir" "$branch" 2>&1
-else git -C "$repo" worktree add --no-track -b "$branch" "$dir" "$from" 2>&1; fi`
+else git -C "$repo" -c core.logAllRefUpdates=true worktree add --no-track -b "$branch" "$dir" "$from" 2>&1; fi`
 
 // The hooks folder ($1, see GATE_SCRIPT), then the proof that it holds: a pre-push git may
 // run (it skips one it may not), and git in the repository ($3) reading the folder from the
