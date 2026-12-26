@@ -38,24 +38,32 @@ export const lastReadiness = (project: string, machine: string) => {
 }
 
 // Runs READY_SCRIPT for a task of the project (none: a task of its workflow's
-// first type, without the visual checks) and keeps the result.
-async function runCheck(deps: PmLaunchDeps, p: Project, t: Template | null, task: Task | undefined, machine: string, clone: string) {
+// first type, without the visual checks). wherdr: its address, for a visual task.
+async function probe(deps: Pick<PmLaunchDeps, 'call'>, p: Project, t: Template | null, task: Task | undefined, on: string | undefined, clone: string, origin: string, wherdr = '') {
   const visual = !!task && !!t && !!shotStep(t, task.type)
-  const relay = needsRelay(t, task)
-  const on = machineOn(deps, machine).on
-  const origin = await exec(deps, machineOn(deps, p.machine).on, 'git -C "$1" remote get-url origin', [p.path]).catch(() => ({ out: '' }))
   const type = task?.type ?? Object.keys(t?.taskTypes ?? {})[0]
   const as = task ?? (type ? { type } as Task : undefined)
   const named = await namedAgents()
   const programs = t && as ? [...new Set([workerPlan(t, as, named), reviewerPlan(t, as, undefined, named)].flatMap(x => ('program' in x ? [x.program] : [])))] : []
   const gh = !!t && !!as && taskPlan(t, as, p).some(s => s.action?.kind.startsWith('github.'))
   const base = as ? taskBase(as, p) ?? '' : p.base ?? ''
-  const args = [clone, base, visual ? wherdrBase(machine, deps.origin) : '', gh ? '1' : '0', visual ? '1' : '0', relay ? '1' : '0', ...programs]
+  const args = [clone, base, visual ? wherdr : '', gh ? '1' : '0', visual ? '1' : '0', needsRelay(t, task) ? '1' : '0', ...programs]
   const r = await exec(deps, on, `${PATH_SETUP}\nWHERDR_PM_DIR=${shq(pmDir())}\n${READY_SCRIPT}`, args, undefined, 90).catch(() => ({ out: '' }))
-  const ready = readyOf(r.out, origin.out.trim())
+  const ready = readyOf(r.out, origin)
   const refused = readyRefusal(ready)
-  last.set(keyOf(p.key, machine, visual, relay), { ...ready, ...(refused ? { refused } : {}) })
   return { ...ready, ...(refused ? { refused } : {}) }
+}
+
+// A project's environment, just made (pmEnvLink.ts). Nothing is kept: it goes at once.
+export const envReady = (deps: Pick<PmLaunchDeps, 'call'>, p: Project, t: Template | null, on: string, clone: string, origin: string) => probe(deps, p, t, undefined, on, clone, origin)
+
+// A machine's check: its result is kept.
+async function runCheck(deps: PmLaunchDeps, p: Project, t: Template | null, task: Task | undefined, machine: string, clone: string) {
+  const on = machineOn(deps, machine).on
+  const origin = await exec(deps, machineOn(deps, p.machine).on, 'git -C "$1" remote get-url origin', [p.path]).catch(() => ({ out: '' }))
+  const result = await probe(deps, p, t, task, on, clone, origin.out.trim(), wherdrBase(machine, deps.origin))
+  last.set(keyOf(p.key, machine, !!task && !!t && !!shotStep(t, task.type), needsRelay(t, task)), result)
+  return result
 }
 
 // Throws 'refused' when the machine cannot take the task: what fails there. now: never from the cache.

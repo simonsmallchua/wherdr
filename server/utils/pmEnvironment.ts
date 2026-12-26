@@ -1,10 +1,12 @@
 // Runs an approved environment recipe, and never loses track of what it made. Only Check
-// recipe does, on the user's click: list, create, list, destroy, list. The record is on disk
+// recipe does, on the user's click: list, create, list, a try as a machine (pmEnvLink.ts),
+// destroy, list, and herdr-core forgets the machine. The record is on disk
 // before anything runs and holds the approved files, the computer and this install's id. It
 // says gone only once list ran well on that very computer without its id:
 //   checking    the first list; cut there, nothing was made: closed, nothing is removed
 //   creating    create may have run: cut there, it is removed
-//   destroying  destroy, then list; whatever goes wrong is `stuck`, tried again by envTick
+//   linking, cloning, testing   the try: cut or failed there, it is removed
+//   destroying  destroy, then list, then the machine is forgotten; whatever goes wrong is `stuck`, tried again by envTick
 //   gone        the end
 import { randomBytes } from 'node:crypto'
 import { checkEnvRecipe, type EnvFile } from '../../shared/pm/envRecipe'
@@ -12,6 +14,7 @@ import { ENV_LIMITS, MAX_ENVS, readEnvMachine, type EnvCheck } from '../../share
 import { USER_PATH_SETUP } from './agentAvailability'
 import { machineOn, type CoreAdminDeps } from './coreCreate'
 import { HerdrError } from './herdr'
+import { forgetEnv, tryEnv, type EnvLink } from './pmEnvLink'
 import { approvedFiles, envHash, envRecipesView } from './pmEnvTrust'
 import { exec } from './pmLaunch'
 import type { PmStore } from './pmStore'
@@ -27,7 +30,8 @@ const LIMIT_S: Record<Script, number> = { create: 600, destroy: 120, list: 120 }
 const MAX_OUT = 64 * 1024
 const HOME_DIR = '.local/state/wherdr-env'
 // $1 the environment's id, $2 the check's mark, $3 the script, $4 '1' on the first run and
-// 'hand' for the user's own, then NAME=value; stdin: this script, then a line per file, its
+// 'hand' for the user's own, then NAME=value ("link": the recipe's command and the shell line
+// for it, both in base64: herdr-core's way in, which takes no lock); stdin: this script, then a line per file, its
 // mode, path and base64. It answers "ran <exit code> <computer>", the script's output and
 // "end", its last errors on stderr. The first run makes the folder $d, with the mark and the
 // computer's own id: any later one answers "other" without them, on another computer of the
@@ -46,6 +50,9 @@ fi
 h="$(cat "$c" 2>/dev/null)-$({ cat /etc/machine-id 2>/dev/null || ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | grep IOPlatformUUID; } | tr -cd 'A-Za-z0-9-')"
 if [ "$how" = 1 ]; then printf '%s\\n' "$mark $h" >"$d/host" || exit 1
 elif [ "$(cat "$d/host" 2>/dev/null)" != "$mark $h" ]; then echo other; exit 0; fi
+x=-d; printf '' | base64 -d >/dev/null 2>&1 || x=-D
+clean() { env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 \${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} "$@"; }
+if [ "$s" = link ]; then clean sh -c "$(printf %s "$1" | base64 $x) \\"\\$1\\"" sh "$(printf %s "$2" | base64 $x)"; exit; fi
 l="$d/lock"; echo $$ >"$l.$$" || exit 1
 trap 'rm -f "$l.$$"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -62,7 +69,6 @@ case $s in create) [ ! -e "$d/stop" ] || exit 1;; destroy) : >"$d/stop" || exit 
 r="$d/recipe"; rm -f "$d/code"
 if [ "$how" != hand ]; then
 rm -rf "$r" && mkdir "$r" || exit 1
-x=-d; printf '' | base64 -d >/dev/null 2>&1 || x=-D
 read -r c && { [ "$how" != 1 ] || printf %s "$c" | base64 $x >"$d/run"; } || exit 1
 while read -r m p c; do
   case $p in */*) mkdir -p "$r/\${p%/*}" || exit 1;; esac
@@ -72,7 +78,7 @@ while read -r m p c; do
 done
 fi
 cd "$r" || exit 1
-{ { { env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 \${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} "$@" "./$s" </dev/null; echo $? >"$d/code"; } 2>&1 >&3 3>&- | tail -c 2000 >"$d/err"; } 3>&1 | head -c ${MAX_OUT + 1} >"$d/out"; } || exit 1
+{ { { clean "$@" "./$s" </dev/null; echo $? >"$d/code"; } 2>&1 >&3 3>&- | tail -c 2000 >"$d/err"; } 3>&1 | head -c ${MAX_OUT + 1} >"$d/out"; } || exit 1
 if [ "$(wc -c <"$d/out")" -gt ${MAX_OUT} ]; then echo big; else echo "ran $(cat "$d/code") $h"; cat "$d/out"; printf '\\nend\\n'; fi
 cat "$d/err" >&2`
 
@@ -94,6 +100,7 @@ async function runScript(deps: Deps, r: EnvRecord, s: Script, first = false): Pr
   if (code !== '0') throw new Error(`${s} failed (exit ${code})${out.err ? `: ${out.err.slice(-400)}` : ''}`)
   return { text, computer }
 }
+const linkOf = (r: EnvRecord): EnvLink => ({ id: r.id, machine: r.machine, run: `~/${HOME_DIR}/${r.id}/run ${r.id} ${markOf(r)}` })
 const recipeOf = (name: string, files: EnvFile[]) => checkEnvRecipe(name, files.map(f => ({ ...f, sha: f.path })), new Map(files.map(f => [f.path, f.text!])))
 const openEnvs = async (deps: Deps) => (await deps.store.envs()).filter(x => x.state !== 'gone')
 // there: its id is listed. strays: the ids no open record of that computer and install names, before or after
@@ -108,13 +115,13 @@ async function look(deps: Deps, r: EnvRecord, first = false) {
   return { there: ids.includes(r.id), strays, computer }
 }
 
-// What create printed: the limits it does not apply.
-function unlimitedOf(text: string): string[] {
+// What create printed: the way in, and the limits it does not apply.
+function madeOf(text: string): { via: string, unlimited: string[] } {
   let o: { via?: unknown, limits?: unknown } | null = null
   try { o = JSON.parse(text) } catch { /* said below */ }
   if (typeof o?.via !== 'string' || !/^[^\p{C}]{1,500}$/u.test(o.via) || !Array.isArray(o.limits)) throw new Error('create did not print one JSON object with via and limits')
   const applied = o.limits
-  return Object.keys(ENV_LIMITS).filter(l => !applied.includes(l))
+  return { via: o.via, unlimited: Object.keys(ENV_LIMITS).filter(l => !applied.includes(l)) }
 }
 
 const active = new Set<string>() // the environments this process is on: one action at a time on each
@@ -140,14 +147,19 @@ async function work(deps: Deps, r: EnvRecord) {
     } catch (e) { return close({ error: said(e) }) } // nothing was made
     await save({ state: 'creating' })
     try {
-      const unlimited = unlimitedOf((await runScript(deps, r, 'create')).text)
+      const { via, unlimited } = madeOf((await runScript(deps, r, 'create')).text)
       if (!await find()) throw new Error('create ended well, but list does not show the environment')
-      await save({ state: 'destroying', unlimited })
+      await save({ unlimited })
+      const p = await deps.store.project(r.project)
+      if (p?.addedAt !== r.addedAt) throw new Error('its project was removed')
+      if (!r.error) await tryEnv(deps, linkOf(r), via, p, save)
+      await save({ state: 'destroying' })
     } catch (e) { await save({ state: 'destroying', error: said(e) }) }
   }
   try {
     await runScript(deps, r, 'destroy')
     if (await find()) throw new Error(`destroy ended well, but list still shows ${r.id}`)
+    await forgetEnv(deps, linkOf(r)) // once nothing answers there, so that no late link can come
     await close()
   } catch (e) {
     const tries = (r.tries ?? 0) + 1
@@ -160,7 +172,7 @@ async function run(deps: Deps, id: string, now?: number) {
     const r = (await deps.store.envs()).find(x => x.id === id)
     if (!r || r.state === 'gone' || (now && r.next && r.next > now)) return
     const cut = now && r.state !== 'destroying'
-    await work(deps, cut ? { ...r, state: r.state === 'creating' ? 'destroying' : r.state, error: 'wherdr restarted during the check' } : r)
+    await work(deps, cut ? { ...r, state: r.state === 'checking' ? r.state : 'destroying', error: 'wherdr restarted during the check' } : r)
   } catch (e) { console.warn(`[pm] environment ${id}: ${said(e)}`) } // its record stays open: envTick goes on
   finally { active.delete(id) }
 }

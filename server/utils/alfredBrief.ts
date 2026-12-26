@@ -19,7 +19,7 @@ export type BriefDeps = CoreAdminDeps & { store: PmStore, settingsFile?: string,
 
 // The tabs, the projects each one shows, and the tab the user has open.
 async function scopes(deps: BriefDeps) {
-  const machines = deps.machines(), { s, groups, label, tabs } = await homeTabs(deps.settingsFile, machines)
+  const machines = deps.machines().filter(m => !m.temporary), { s, groups, label, tabs } = await homeTabs(deps.settingsFile, machines)
   const projects = await deps.store.projects(), overrides = readProjectTabs(s.projectTabs)
   const on = new Map(projects.map(p => [p.key, projectScopes(p, overrides[p.key], groups, tabs)]))
   const saved = (await deps.store.coordinator(MAIN))?.openTab

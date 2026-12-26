@@ -126,7 +126,7 @@ export interface NotesWriter { by: string, project?: Pick<Project, 'key' | 'mach
 export async function homeTabs(settingsFile?: string, machines: readonly MachineInfo[] = [], read = readSettings) {
   const s = await read(settingsFile)
   const groups = readMachineGroups(s.machineGroups ?? null)
-  const bases = [...new Set(machines.map(m => m.baseKey ?? m.key))]
+  const bases = [...new Set(machines.filter(m => !m.temporary).map(m => m.baseKey ?? m.key))]
   const label = (key: string) => machines.find(m => m.key === key)?.label || key || 'this machine'
   const hidden = readBarList(s.machineBarHidden)
   const tabs = noteTabs(groupedBarItems(readBarList(s.machineBarOrder), bases, groups).filter(id => !hidden.includes(id)), groups, label)

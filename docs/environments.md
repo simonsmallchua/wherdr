@@ -54,7 +54,16 @@ you approved a recipe of the project.
 
 First choose the computer: Settings › Projects › **Environments run on** (none by default; one that
 cannot be reached says so). Then **Check recipe**, on an approved recipe, runs on that computer
-`list`, `create`, `list`, `destroy` and `list` again, and says what failed. A computer that cannot run
+`list`, `create` and `list`, tries the environment as a machine, then runs `destroy` and `list` again,
+and says what failed. The try, each step shown on the card:
+
+1. herdr-core links it as a [temporary machine](machines.md#temporary-machines), `env-<id>`, through
+   the recipe's `via` (over SSH when the environment is on another computer, which must log in with a key).
+2. wherdr sends it your files (below), then it clones the project's origin into `~/repo`.
+3. The project's usual [readiness check](project-management.md#general) runs in it: fetch, push rights,
+   the agents' logins, free disk.
+
+Once `list` no longer shows the environment, herdr-core forgets the machine. A computer that cannot run
 the recipe fails at the first `list`, with its reason, before anything is made.
 
 - Only your click runs it, signed in: the [passkey lock](security.md) must be on. An agent's token is
@@ -73,6 +82,20 @@ the recipe fails at the first `list`, with its reason, before anything is made.
   `projects/envs/<id>.json` in wherdr's data folder.
 - Two environments at most exist at once, over all projects, until each is proven gone.
 
+## Your files for it
+
+An environment has none of your logins, so cloning a private repository, push rights and the agents'
+logins fail until you give it some. Put files for it in `projects/env-files/<KEY>/` of wherdr's data
+folder, on the computer wherdr runs on: a file's path there is its path in the environment's home
+(`env-files/WEB/.config/gh/hosts.yml` becomes `~/.config/gh/hosts.yml`).
+
+- Putting a file there is your yes: every environment of that project gets it, and its agents can read
+  it. Use tokens made only for this, limited to the repository; never copy your own login files.
+  An SSH key needs `openssh-client` in the recipe's image, and the host in `.ssh/known_hosts`.
+- They go through the link's input, never in an argument, the record or a log, and are written with
+  owner-only rights. The card gives their names. The address the environment clones has no login in it.
+- Plain files only (a link is refused), 50 and 1 MB at most. They are removed with the project.
+
 ## What the scripts get and answer
 
 They run in a copy of the approved folder, with a clean environment: `HOME`, `PATH`, `LANG`,
@@ -86,9 +109,11 @@ your user, so they can read your files.
 | `WHERDR_TASK_ID` | Its task; empty for a check |
 | `WHERDR_ENV_MEMORY_MB`, `WHERDR_ENV_CPUS`, `WHERDR_ENV_DISK_GB` | Its limits: 6144, 2 and 20 |
 
-- `create` has 10 minutes and prints one JSON object: `via`, the command that reaches the environment
-  from that computer, and `limits`, those it really applies (`memory`, `cpus`, `disk`); the card names
-  the others. Never a secret in `via`: it will be saved in plain text.
+- `create` has 10 minutes and prints one JSON object: `via`, the command that runs a shell line, given as
+  its last argument, in the environment from that computer (`docker exec -i <name> sh -c`; bytes pass both ways untouched, no
+  question asked), and `limits`, those it really applies (`memory`, `cpus`, `disk`); the card names
+  the others. Never a secret in `via`: herdr-core saves it in plain text.
+  The environment needs herdr-core's program, but not its state (every copy would be the same machine), git and curl.
 - `destroy` has 2 minutes, gets only `WHERDR_INSTALL_ID` and `WHERDR_ENV_ID`, and succeeds when the
   environment is already gone.
 - `list` has 2 minutes, gets only `WHERDR_INSTALL_ID`, and prints the ids of this wherdr's

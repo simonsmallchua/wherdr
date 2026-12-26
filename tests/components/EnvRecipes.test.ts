@@ -82,7 +82,7 @@ it('Check recipe waits for a computer, sends what it showed, and follows it to t
     envMachine.value = undefined
     settingsLoaded.value = false
     const c = { id: 'ab', recipe: 'docker', machine: '', at: 1, state: 'creating', hash: 'h1' }
-    const { w, calls, press } = await mount([[200, view({ approved: 1 })], [200, [c]]], {}, [[200, []], [200, [{ ...c, state: 'destroying', stuck: 'no link', next: 2, byHand: 'cd x && ./destroy' }]], [200, [{ ...c, state: 'gone', error: 'create failed', unlimited: ['disk'] }]]])
+    const { w, calls, press } = await mount([[200, view({ approved: 1 })], [200, [c]]], {}, [[200, []], [200, [{ ...c, state: 'destroying', stuck: 'no link', next: 2, byHand: 'cd x && ./destroy' }]], [200, [{ ...c, state: 'cloning', sent: ['.netrc'] }]], [200, [{ ...c, state: 'gone', error: 'create failed', unlimited: ['disk'], sent: [] }]]])
     const button = () => w.get('[data-testid="env-check"]'), said = () => w.get('[data-testid="env-check-state"]').text()
     await press('env-read')
     expect(button().attributes('disabled')).toBeDefined()
@@ -97,7 +97,9 @@ it('Check recipe waits for a computer, sends what it showed, and follows it to t
     await vi.advanceTimersByTimeAsync(2000)
     expect(said()).toMatch(/ab is not removed.*no link.*cd x && .\/destroy/)
     await vi.advanceTimersByTimeAsync(2000)
-    expect(said()).toMatch(/Check failed.*Nothing is left there.*create failed.*Not limited by this recipe: disk/)
+    expect(said()).toMatch(/cloning the project into the environment.*Your files sent into it: \.netrc\./)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(said()).toMatch(/Check failed.*Nothing is left there.*create failed.*None of your files was sent.*Not limited by this recipe: disk/)
     expect(button().attributes('disabled')).toBeUndefined()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(calls).toHaveLength(2)

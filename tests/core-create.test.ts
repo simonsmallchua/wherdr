@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CoreError } from '../server/utils/core'
-import { coreAddMachine, coreForgetMachine, coreRenameMachine, coreStatus, coreCreate, sendFirstMessage, sendAfterDialog, coreIsGit, coreListDirs, type CoreAdminDeps } from '../server/utils/coreCreate'
+import { coreAddMachine, coreMachineConfigs, coreForgetMachine, coreRenameMachine, coreStatus, coreCreate, sendFirstMessage, sendAfterDialog, coreIsGit, coreListDirs, type CoreAdminDeps } from '../server/utils/coreCreate'
 import type { MachineInfo, Pane, Workspace } from '../shared/types'
 import core16 from './fixtures/core-0.1.16.json'
 import core17 from './fixtures/core-0.1.17.json'
@@ -41,6 +41,13 @@ function setup(reply: (method: string, params: any) => unknown = () => ({})) {
 }
 
 describe('core creation', () => {
+  it('offers no temporary machine in New, and does not reach it', async () => {
+    const t = setup(() => ({}))
+    const all = t.deps.machines()
+    t.deps.machines = () => [...all, { key: '656e76', label: 'env-1a2b3c4d', local: false, status: 'online', error: null, temporary: true }]
+    expect((await coreMachineConfigs(t.deps))!.map(m => m.label)).toEqual(all.map(m => m.label))
+    expect(JSON.stringify(t.calls)).not.toContain('env-1a2b3c4d')
+  })
   it('labels a new terminal for herdr-app: a new tab of the space holding the folder', async () => {
     workspaces = [{ id: 'ws1', label: 'App', coreSpace: 'spapp', path: '/home/u/app', number: 1, status: null, worktree: false },
       { id: 'ws2', label: 'x', path: '/home/u/app/deep', number: 2, status: null, worktree: false }]

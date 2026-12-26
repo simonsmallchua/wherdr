@@ -100,7 +100,8 @@ only the routes listed in `shared/coreRoutes.ts` answer.
 - wherdr never changes your agents' global settings.
 - **[Environment recipes](environments.md#check-and-approve-a-projects-recipes)** need your approval of
   every file, never given with an agent's token. Only your click on *Check recipe*, with the passkey lock on, runs one, from the
-  approved copy, with no login passed on, on the computer you chose (none by default). It runs as your
+  approved copy, on the computer you chose (none by default). No login is passed on but the files you put in
+  [the project's folder for it](environments.md#your-files-for-it). It runs as your
   user there, so read it before you approve. An agent running as your user on the wherdr host is
   not contained by this: it can write wherdr's data folder.
 - <a id="dictation"></a>**Dictation, online** (Settings › Conversation › Dictation, off by

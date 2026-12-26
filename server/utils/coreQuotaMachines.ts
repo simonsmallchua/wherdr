@@ -11,12 +11,12 @@ const homes = new Map<string, string>()
 
 // Keys of the quota machines, from core's state alone: no machine is reached.
 export function coreQuotaMachineKeys(deps: Pick<CoreAdminDeps, 'machines'>): string[] {
-  return deps.machines().map(m => m.key)
+  return deps.machines().filter(m => !m.temporary).map(m => m.key)
 }
 
 // This machine, then the core's remote machines (offline ones are listed with no home: skipped by the reader).
 export async function coreQuotaMachines(deps: CoreAdminDeps): Promise<QuotaMachine[]> {
-  return Promise.all(deps.machines().map(async (m): Promise<QuotaMachine> => {
+  return Promise.all(deps.machines().filter(m => !m.temporary).map(async (m): Promise<QuotaMachine> => {
     if (m.local) return { key: m.key, label: m.label, local: true, status: 'online', home: HOME, fs: localFs, exec: null }
     const base = { key: m.key, label: m.label, local: false, status: m.status }
     if (m.status !== 'online') return { ...base, home: '', fs: localFs, exec: null }

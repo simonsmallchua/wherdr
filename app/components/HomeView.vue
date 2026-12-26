@@ -153,7 +153,7 @@ const machineApi = (key: string) => showQuotas.value && claudeApiShown(homeQuota
 const STATE_LABEL: Record<MachineInfo['status'], string> = { online: 'online', connecting: 'reconnecting…', offline: 'offline' }
 // The list merges the online machines the bar selects. The bar's selected base
 // keys also cover named sessions; iterating them preserves the selected group order.
-const stateShown = computed(() => stateMachines(machines.value.length ? machines.value : [soloMachine.value], machineBarSelection.value))
+const stateShown = computed(() => stateMachines(lastingMachines.value.length ? lastingMachines.value : [soloMachine.value], machineBarSelection.value))
 // Each online machine's own quotas (a Claude account specific to it). No chip
 // for them: the New sheet picks the machine, Settings › Machines the rest.
 // Offline or reconnecting machines keep their state, last known agent count

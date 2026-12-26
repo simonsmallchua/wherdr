@@ -9,7 +9,7 @@ import { CODEX_UPDATED_LABEL, codexInstalling } from './codexLaunch'
 import { canonicalCmdAgent, cmdProgramFromArgv } from './cmdAliases'
 import { SESSION_LABEL, asleepOf, canSleep, kept } from './sleepKeeper'
 
-export interface CoreMachine { name: string; state: string; why?: string }
+export interface CoreMachine { name: string; state: string; why?: string; temporary?: boolean }
 // Lossless encoding keeps IDs stable across inventory order and core restarts.
 const key = (value: string) => Array.from(new TextEncoder().encode(value), b => b.toString(16).padStart(2, '0')).join('')
 const KNOWN_AGENTS = ['claude', 'codex', 'omp', 'devin', 'opencode', 'gemini', 'aider', 'agy', 'hermes']
@@ -40,7 +40,7 @@ export function coreState(terminals: CoreTerminal[], machines: CoreMachine[], do
   const result: HerdrState = { ok: true, ready: true, workspaces: [], tabs: [], panes: [], machines: [
     { key: '', label: host, local: true, status: 'online', error: null },
     ...machines.map((m): MachineInfo => ({ key: key(m.name), label: m.name, local: false,
-      status: m.state === 'connected' ? 'online' : m.state === 'connecting' ? 'connecting' : 'offline', error: m.why ?? null })),
+      status: m.state === 'connected' ? 'online' : m.state === 'connecting' ? 'connecting' : 'offline', error: m.why ?? null, ...(m.temporary ? { temporary: true as const } : {}) })),
   ] }
   const held = new Map<string, { space: string; tab: string }>()
   for (const [machineName, doc] of Object.entries(docs)) {

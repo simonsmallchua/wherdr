@@ -479,7 +479,7 @@ uses the selected machine's Codex app-server, through the same `machine.exec` pa
 Settings › Machines lists core's machines with their state, reconnects one
 (`machine.connect`), renames (`machine.rename`) or forgets (`machine.rm`) one, and adds one over
 SSH (`machine.add` with a target and an optional name, like `hc machine add`). The target must already accept this host's SSH login: wherdr never
-asks for a password, installs core on the machine, or accepts a `via` command.
+asks for a password, installs core on the machine, or accepts a `via` command from you (only the environment of a [recipe you approved](environments.md#check-recipe) is linked by one).
 
 ### The keeper
 

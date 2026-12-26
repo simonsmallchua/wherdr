@@ -3,7 +3,7 @@ import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-uti
 import { UApp } from '#components'
 import HomeView from '~/components/HomeView.vue'
 import MachineBarSettings from '~/components/MachineBarSettings.vue'
-import { desk, eventsOpen, herdrState, hostLabel } from '~/composables/useHerdr'
+import { desk, eventsOpen, herdrState, hostLabel, machineChoices, multiMachine } from '~/composables/useHerdr'
 import { machineBarHidden, machineBarOn, machineBarOrder, machineBarSaved, machineGroups } from '~/composables/useMachineBar'
 import { BAR_ALL } from '~/utils/machineBar'
 import type { MachineInfo, Pane } from '#shared/types'
@@ -177,6 +177,16 @@ describe('the machine bar on the home list', () => {
     // No section per machine: the offline one sits on the bottom line.
     expect(w.findAll('.state-group .card')).toHaveLength(3)
     expect(w.findAll('.state-away-item').map(a => a.attributes('data-machine'))).toEqual(['devbox'])
+  })
+
+  it('gives a temporary machine no tab, no offline line and no place in New', async () => {
+    const temporary = { ...machine('env', 'env-1a2b3c4d', 'offline'), temporary: true }
+    herdrState.value = { ok: true, workspaces, panes, machines: [machine('', 'acme-syd-alice'), machine('laptop', 'Laptop'), temporary] } as never
+    const w = await mountHome()
+    expect(w.findAll('[data-bar-id]').map(b => b.attributes('data-bar-id'))).toEqual(['*', '', 'laptop'])
+    expect(w.findAll('.state-away-item')).toHaveLength(0)
+    herdrState.value = { ok: true, workspaces, panes, machines: [machine('', 'acme-syd-alice'), temporary] } as never
+    expect([multiMachine.value, machineChoices.value]).toEqual([false, null])
   })
 
   it('shows a machine\'s full name, then its state, in the app\'s tooltip, never in a native one', async () => {

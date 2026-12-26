@@ -31,6 +31,13 @@ On the machine to add:
 - This host logs in with an SSH key, without a password prompt (`ssh laptop true` answers at once
   and the host key is already accepted). wherdr never asks for a password.
 
+## Temporary machines
+
+A machine herdr-core lists as `temporary` (`hc machine add --temp`, or the environment that
+[Check recipe](environments.md#check-recipe) links by its recipe's own command) is on no machine tab
+and is not offered in **New**, for a project's machines or for quotas. **Settings › Machines** still
+shows its card, so one left over can be seen. Its terminals, if any, show under **All**.
+
 ## Manage machines
 
 **Settings › Machines** shows the core's version and uptime and one card per machine, this
@@ -48,7 +55,7 @@ and the machine's memory settings (side by side on a computer, stacked on a phon
   then shows what will happen (the target and name; wherdr connects over SSH and checks hc) and
   **Confirm** adds it: on success the window closes and the new machine's card is highlighted; on
   an error the window stays open with the message and what to check (**Back** edits the target).
-  wherdr never accepts a `via` command. Adding can fail with: the name is taken, the machine is
+  **Add machine** never accepts a `via` command. Adding can fail with: the name is taken, the machine is
   already added, it cannot be reached over SSH, herdr-core is not installed there, or its
   herdr-core version is incompatible.
 - **Reconnect** an offline machine (`machine.connect`).

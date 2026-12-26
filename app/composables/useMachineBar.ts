@@ -27,7 +27,7 @@ watch(machineBarSaved, (v) => { store.set('machineBarPick', JSON.stringify(v)) }
 export const machineGroups = syncedRef('machineGroups', readMachineGroups, v => JSON.stringify(v), { deep: true })
 
 // Base keys of the machines (a named session counts as its machine).
-export const machineBaseKeys = computed(() => [...new Set(machines.value.map(m => m.baseKey ?? m.key))])
+export const machineBaseKeys = computed(() => [...new Set(lastingMachines.value.map(m => m.baseKey ?? m.key))])
 // The machines the bar offers: with a single machine Herdr's state may list
 // none, and that machine is the local one ('').
 const barMachines = computed(() => (machineBaseKeys.value.length ? machineBaseKeys.value : ['']))

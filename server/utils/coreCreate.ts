@@ -114,9 +114,9 @@ export async function coreIsGit(deps: CoreAdminDeps, path: string | null, machin
   return { git: (await exec(deps, on, 'test -e "$1/.git"', [dir])).code === 0 }
 }
 
-// Machines of the "New" sheet (only with several).
+// Machines of the "New" sheet (only with several), never a temporary one.
 export async function coreMachineConfigs(deps: CoreAdminDeps): Promise<MachineConfig[] | undefined> {
-  const ms = deps.machines()
+  const ms = deps.machines().filter(m => !m.temporary)
   if (ms.length < 2) return undefined
   return Promise.all(ms.map(async (m) => {
     const online = m.local || m.status === 'online'
@@ -309,7 +309,8 @@ export async function coreCreate(deps: CoreAdminDeps, body: CreateBody) {
   return { pane_id: pane.id, workspace_id: pane.workspace, tab_id: pane.tab, address, name: kind === 'shell' ? null : name || kind, first_message: sent, ...(queued ? { queued } : {}) }
 }
 
-// Adds a machine over SSH (like `hc machine add <target>`): no command (`via`) and no
+// Adds a machine over SSH (like `hc machine add <target>`): no command (`via`; only an approved
+// recipe's environment is linked by one: pmEnvLink.ts) and no
 // installation from here; the target is checked so that it can never be read as an ssh option.
 export async function coreAddMachine(deps: CoreAdminDeps, body: { target?: unknown, name?: unknown }) {
   const target = typeof body.target === 'string' ? body.target.trim() : ''

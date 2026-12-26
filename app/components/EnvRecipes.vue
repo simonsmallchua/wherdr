@@ -40,10 +40,13 @@ function checkText(c: EnvCheck) {
   const on = machineName(c.machine) || c.machine || t('This machine')
   if (c.state === 'checking') return { dot: 'working', text: tl(`Asking ${on} for its environments`) }
   if (c.state === 'creating') return { dot: 'working', text: tl(`Making an environment on ${on}`) }
+  if (c.state === 'linking') return { dot: 'working', text: tl(`Linking the environment on ${on} as a temporary machine`) }
+  if (c.state === 'cloning') return { dot: 'working', text: tl(`Sending your files and cloning the project into the environment on ${on}`) }
+  if (c.state === 'testing') return { dot: 'working', text: tl(`Checking that the environment on ${on} is ready for the project`) }
   if (c.state === 'destroying' && !c.stuck) return { dot: 'working', text: tl(`Removing the environment from ${on}`) }
   if (c.stuck) return { dot: 'blocked', text: tl(`Environment ${c.id} is not removed from ${on} yet. Next try at ${time(c.next ?? c.at)}.`) }
   const when = `${new Date(c.at).toLocaleDateString()} ${time(c.at)}`
-  return c.error ? { dot: 'blocked', text: c.strays?.length ? tl(`Check failed on ${on}, ${when}.`) : tl(`Check failed on ${on}, ${when}. Nothing is left there.`) } : { dot: 'done', text: tl(`Works on ${on}, ${when}: made, listed, removed, gone.`) }
+  return c.error ? { dot: 'blocked', text: c.strays?.length ? tl(`Check failed on ${on}, ${when}.`) : tl(`Check failed on ${on}, ${when}. Nothing is left there.`) } : { dot: 'done', text: tl(`Works on ${on}, ${when}: made, linked, ready for the project, removed, gone.`) }
 }
 const read = () => run('read', () => api<View>(`/api/pm/env-recipes?key=${encodeURIComponent(props.project)}`))
 const approve = (r: EnvRecipeView) => run(r.name, () => api<View>('/api/pm/env-approve', { key: props.project, name: r.name, hash: r.hash }))
@@ -99,7 +102,7 @@ const rows = computed(() => { const left = envBudget(); return view.value?.recip
       <UButton v-if="r.hash && !r.approved" color="primary" size="lg" class="min-h-[44px] justify-self-start" :loading="busy === r.name" :disabled="busy !== ''" data-testid="env-approve" @click="approve(r)">{{ r.was ? tl('Approve these changes') : tl('Approve these files') }}</UButton>
       <template v-if="r.approved">
         <UButton color="neutral" variant="outline" size="lg" class="min-h-[44px] justify-self-start" icon="i-lucide-flask-conical" :loading="busy === r.name || (!!c && c.state !== 'gone')" :disabled="busy !== '' || lockOff || envMachine === undefined || !settingsLoaded || (!!c && c.state !== 'gone')" data-testid="env-check" @click="check(r)">{{ tl('Check recipe') }}</UButton>
-        <small class="muted" data-testid="env-check-hint">{{ lockOff ? tl('Turn on the passkey lock first: Settings › Security. Only a signed-in user runs a recipe.') : envMachine === undefined ? tl('Choose the computer first: Settings › Projects › Environments run on.') : tl('Makes an environment, lists it, removes it and checks that it is gone. Can take several minutes.') }}</small>
+        <small class="muted" data-testid="env-check-hint">{{ lockOff ? tl('Turn on the passkey lock first: Settings › Security. Only a signed-in user runs a recipe.') : envMachine === undefined ? tl('Choose the computer first: Settings › Projects › Environments run on.') : tl(`Makes an environment, links it as a temporary machine, sends it your files of projects/env-files/${project} (wherdr's data folder), clones the project, checks that it is ready, removes it and checks that it is gone. Can take several minutes.`) }}</small>
       </template>
       <EnvCheckState v-if="c" :check="c" />
     </section>

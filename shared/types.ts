@@ -257,6 +257,7 @@ export interface MachineInfo {
   local: boolean
   status: 'online' | 'connecting' | 'offline'
   error: string | null
+  temporary?: true // made for one task (docs/environments.md): on no tab, not in New
   target?: string
   version?: string
   os?: string // `uname -s`: 'Darwin' (macOS), 'Linux'…

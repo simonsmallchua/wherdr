@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CoreError } from '../server/utils/core'
-import { coreQuotaMachines } from '../server/utils/coreQuotaMachines'
+import { coreQuotaMachineKeys, coreQuotaMachines } from '../server/utils/coreQuotaMachines'
 import type { CoreAdminDeps } from '../server/utils/coreCreate'
 import type { MachineInfo } from '../shared/types'
 
@@ -25,6 +25,11 @@ function deps(reply: (params: any) => unknown) {
 }
 
 describe('coreQuotaMachines', () => {
+  it('leaves a temporary machine alone', async () => {
+    const { d, calls } = deps(() => ({ code: 0, stdout: b64('/home/u') }))
+    d.machines = () => machines.map(m => (m.label === 'vps' ? { ...m, temporary: true as const } : m))
+    expect([(await coreQuotaMachines(d)).map(m => m.label), coreQuotaMachineKeys(d), calls]).toEqual([['Local', 'off'], ['', '6f66'], []])
+  })
   it('lists the local disk, online core machines with their home, and offline ones with none', async () => {
     const { d, calls } = deps(() => ({ code: 0, stdout: b64('/home/u') }))
     const [local, vps, off] = await coreQuotaMachines(d)

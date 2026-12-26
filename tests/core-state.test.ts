@@ -14,6 +14,9 @@ describe('core state for the existing interface', () => {
     expect(coreState([...terminals].reverse(), []).panes.map(p => p.id).reverse()).toEqual(state.panes.map(p => p.id))
     expect(state.machines?.[1]?.status).toBe('online')
   })
+  it('marks a temporary machine', () => {
+    expect(coreState([], [{ name: 'env-1a2b3c4d', state: 'connected', temporary: true }, { name: 'vps', state: 'connected', temporary: false }]).machines?.map(m => m.temporary)).toEqual([undefined, true, undefined])
+  })
   it('keeps a disconnected machine distinct from an agent status', () => {
     const state = coreState([terminal('host-a/t1', { status: { state: 'error', app: 'claude-code' } })], [{ name: 'host-a', state: 'unreachable' }])
     expect(state.panes[0]).toMatchObject({ agent: 'claude', status: 'blocked' })

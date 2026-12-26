@@ -9,6 +9,7 @@
 // incidents.json (why agents were gone, newest last: shared/pm/incident.ts),
 // maps/<WS>.json (a workspace's map: shared/pm/workspaceMap.ts),
 // env-trust/<KEY>/<recipe>.json, envs/<id>.json, env-strays.json (approved recipes, environments made, unknown ones: pmEnvTrust.ts, pmEnvironment.ts).
+// env-files/<KEY>/ (what the user puts there for the project's environments: pmEnvLink.ts).
 // Atomic writes (temp file + rename), one at a time. Accepted type renames
 // additionally use a redo journal and a reader barrier. Switched off, every
 // write is refused except turning it back on.
@@ -174,7 +175,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     tasks: path.join(dir, 'tasks'), runs: path.join(dir, 'runs'), receipts: path.join(dir, 'receipts'), shots: path.join(dir, 'shots'),
     workflows: path.join(dir, 'workflows'), workflowLog: path.join(dir, 'workflow-log'),
     coordinators: path.join(dir, 'coordinators'), replies: path.join(dir, 'replies'), wakes: path.join(dir, 'wakes.jsonl'), automations: path.join(dir, 'automations'),
-    incidents: path.join(dir, 'incidents.json'), maps: path.join(dir, 'maps'), envTrust: path.join(dir, 'env-trust'), envs: path.join(dir, 'envs'), envStrays: path.join(dir, 'env-strays.json'),
+    incidents: path.join(dir, 'incidents.json'), maps: path.join(dir, 'maps'), envTrust: path.join(dir, 'env-trust'), envs: path.join(dir, 'envs'), envStrays: path.join(dir, 'env-strays.json'), envFiles: path.join(dir, 'env-files'),
   }
   const renameTransaction = createWorkflowRenameTransaction(dir)
   const read = renameTransaction.read
@@ -1121,6 +1122,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       const [gone] = list.splice(i, 1)
       await saveProjects(list)
       await dropEnvApprovals(gone!.key)
+      await fs.rm(path.join(files.envFiles, gone!.key), { recursive: true, force: true }) // never for another project under this key
     }),
 
     // name: a valid recipe's (envRecipe.ts). As it is on disk, null when it cannot be read: pmEnvTrust.ts checks it.
