@@ -6,8 +6,7 @@ import type { ChatItem, Pane, QueuedMessage } from '#shared/types'
 import { type OutboxItem, type RecentSend, SendTimeout, TAB_BEAT_MS, addSending, adoptHeld, beat, chainSend, dropLanded, failLocal, fromSaved, isRepeat, mergeSaved, newOutboxId, prune, recentSends, removedElsewhere, resend, returnHeld, settle, tabOwns, toSave } from '~/utils/outbox'
 import { tl } from '~/utils/i18n'
 import { sendMessage } from './useActions'
-import { ApiError, connecting, herdrState, toast, untilLive } from './useHerdr'
-import { viaPrompt } from '#shared/sendRoute'
+import { ApiError, herdrState, toast } from './useHerdr'
 import { useDraft } from './useDraft'
 import { restoreDraft } from '~/utils/queuedCancel'
 import { landedIn } from '~/utils/pendingQueue'
@@ -161,29 +160,12 @@ export function outboxLanded(paneId: string, items: ChatItem[]) {
 // request fails, "Not confirmed" if its answer was lost (the network, no
 // answer in time), "Already sent at HH:MM" if the server refused it as a
 // repeat (error rethrown).
-// Sent while the app is still connecting, it leaves once the live state is in, and
-// only as a message to that agent; otherwise it goes back to the field, never sent.
-class NotSent extends Error {}
 function deliver(p: Pane | undefined, paneId: string, id: string, text: string, force = false): Promise<QueuedMessage | null> {
-  let live = true
-  const held = connecting.value
-  const before = chains.get(paneId)
-  const run = chainSend(held ? Promise.allSettled([before, untilLive().then((v) => { live = v })]) : before, async (signal) => {
-    if (!live) throw new NotSent(tl('No connection: your message was not sent, it is back in the field', 'Pas de connexion : ton message n’est pas parti, il est de retour dans le champ'))
-    const now = held ? herdrState.value.panes.find(x => x.id === paneId) : p
-    if (held && !viaPrompt(now)) throw new NotSent(tl('The agent changed meanwhile: your message was not sent, it is back in the field', 'L’agent a changé entre-temps : ton message n’est pas parti, il est de retour dans le champ'))
-    return sendMessage(now, paneId, text, id, signal, force)
-  })
+  const run = chainSend(chains.get(paneId), signal => sendMessage(p, paneId, text, id, signal, force))
   chains.set(paneId, run)
   return run.then(
     (q) => { update(paneId, l => settle(l, id, q, Date.now())); return q },
     (err) => {
-      if (err instanceof NotSent) {
-        update(paneId, l => l.filter(q => q.id !== id))
-        releaseSend(paneId, text)
-        restoreDraft(useDraft(paneId), text)
-        throw err
-      }
       // Typed, its Enter lost (or no answer from core): never "Not sent" with a
       // Retry that would type it again; it stays as sent, the toast says to check.
       if (err instanceof ApiError && (err.unconfirmed || err.code === 'timeout')) update(paneId, l => settle(l, id, null, Date.now()))

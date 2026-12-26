@@ -94,9 +94,7 @@ const skeleton = useDelayedFlag(computed(() => !rendered.value && !unavailable.v
 // title, status, preview or working directory alone changes none of it
 // (a `cd` in the pane keeps its transcript), so the identity is compared
 // by value (like the status/preview watcher below).
-const identityOf = (p: Pane) => JSON.stringify([
-  herdrState.value.session, p.id, p.agent, p.coreAddress, p.agentSession, p.machine, p.bornAt,
-])
+const identityOf = (p: Pane) => paneIdentity(p, herdrState.value.session)
 // Everything shown and every request in flight belongs to this generation.
 // A reset turns the old work's success, error and cleanup into no-ops, even
 // when file, start and cursor happen to coincide with the new conversation's.
@@ -1353,14 +1351,14 @@ function syncChoices() {
     if (gone) group.dataset.elsewhere = elsewhereNote()
     else delete group.dataset.elsewhere
     for (const b of buttons) {
-      b.disabled = !live
+      b.disabled = !live || connecting.value
       b.setAttribute('aria-pressed', String(given !== null && given === (b.dataset.a || '').toLowerCase()))
     }
   }
 }
 function choose(btn: HTMLButtonElement) {
   const ref = choiceRef(btn)
-  if (!ref || btn.disabled || !btn.dataset.a) return
+  if (!ref || btn.disabled || connecting.value || !btn.dataset.a) return
   // Locked at once, before the bubble of the answer shows (syncChoices then keeps it so).
   for (const b of btn.parentElement?.querySelectorAll<HTMLButtonElement>('.q-choice') || []) {
     b.disabled = true
@@ -1765,7 +1763,7 @@ function queuedNow() {
 }
 const queuedBubbles = computed(() => queuedList.value.filter(q => !q.note))
 // An answer of a `choices` card on its way, or cancelled: the card follows (syncChoices).
-watch(() => queuedBubbles.value.map(q => q.raw).join('\0'), () => nextTick(syncChoices), { flush: 'post' })
+watch([() => queuedBubbles.value.map(q => q.raw).join('\0'), connecting], () => nextTick(syncChoices), { flush: 'post' })
 // wherdr's own notes in Claude's queue (a card's outcome, a wake), tagged like
 // their row in the conversation: Claude's Send now has the message it sends (WHR-550).
 const queuedNotes = computed(() => queuedList.value.filter(q => q.note))
@@ -1781,7 +1779,7 @@ function cancelQueued(q: { id: string, raw: string }) {
 const retrying = ref<string | null>(null)
 // "Send anyway" for a message refused as already sent (its `repeatAt`).
 async function retryQueued(q: { id: string, repeatAt?: number }) {
-  if (retrying.value) return
+  if (retrying.value || connecting.value) return
   retrying.value = q.id
   haptic()
   try {
@@ -2606,7 +2604,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
             </UChatMessage>
             <div v-if="q.state === 'failed' && !q.inInput" class="queued-tag failed" role="alert">
               <UIcon name="i-lucide-circle-alert" /><span>{{ failedLabel(q) }}</span>
-              <button type="button" class="queued-cancel" :disabled="Boolean(retrying)" @click="retryQueued(q)">
+              <button type="button" class="queued-cancel" :disabled="Boolean(retrying) || connecting" @click="retryQueued(q)">
                 <UIcon :name="retrying === q.id ? 'i-lucide-loader-circle' : q.repeatAt ? 'i-lucide-send' : 'i-lucide-rotate-cw'" :class="{ spin: retrying === q.id }" />{{ q.repeatAt ? tl('Send anyway') : t('Retry') }}
               </button>
               <button type="button" class="queued-cancel" @click="cancelQueued(q)">

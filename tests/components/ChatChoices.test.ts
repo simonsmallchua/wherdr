@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import ChatView from '~/components/ChatView.vue'
-import { cachedAt, herdrState } from '~/composables/useHerdr'
+import { cachedAt, connecting, herdrState } from '~/composables/useHerdr'
 import type { ChatItem, Pane } from '#shared/types'
 
 const pane: Pane = { id: 'w1:p1', workspace: 'w1', tab: 'w1:t1', tabLabel: null, agent: 'claude', name: null, label: null, status: 'idle', title: null, cwd: '/tmp/demo', agentSession: null }
@@ -60,6 +60,20 @@ describe('choice buttons in the conversation', () => {
       await expect.poll(() => w.findAll('.w-choices').length).toBe(2)
       await expect.poll(() => w.findAll('.w-choices').every(g => g.classes().includes('done'))).toBe(true)
     } finally { w.unmount() }
+  })
+
+  it('while connecting the options are disabled, the card not closed', async () => {
+    herdrState.value = { ok: true, workspaces: [], panes: [pane] }
+    connecting.value = true
+    const w = await mount()
+    try {
+      const last = () => w.findAll('.w-choices').at(-1)!
+      await expect.poll(() => w.findAll('.w-choices').length).toBe(2)
+      await expect.poll(() => last().findAll('button').every(b => b.element.hasAttribute('disabled'))).toBe(true)
+      expect(last().classes()).not.toContain('done')
+      connecting.value = false
+      await expect.poll(() => live(last())).toBe(true)
+    } finally { connecting.value = false; w.unmount() }
   })
 
   // WHR-283: a single option is a one-click confirm.

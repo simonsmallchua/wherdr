@@ -17,6 +17,8 @@ const emit = defineEmits<{ send: [text: string] }>()
 // Sent from here: no second Send while the reply reaches the conversation.
 const sent = ref(false)
 const live = computed(() => props.live && !sent.value)
+// Still connecting: the card keeps its shape and picks, nothing changes nor goes until the live state.
+const open = computed(() => live.value && !connecting.value)
 const root = ref<HTMLElement | null>(null)
 const mine = ref<QuestionPick[]>(props.items.map(() => null))
 const other = ref<boolean[]>(props.items.map(() => false))
@@ -27,16 +29,16 @@ const chosen = (i: number, k: number) => { const p = picks.value[i]; return !!p 
 const left = computed(() => picks.value.filter(p => !answered(p)).length)
 const note = ref('')
 const givenNote = computed(() => (props.given !== null ? splitNote(props.given).note : ''))
-const canSend = computed(() => live.value && (left.value < props.items.length || !!note.value.trim()))
+const canSend = computed(() => open.value && (left.value < props.items.length || !!note.value.trim()))
 
 function pick(i: number, option: number) {
-  if (!live.value) return
+  if (!open.value) return
   const was = mine.value[i]
   mine.value[i] = was && 'option' in was && was.option === option ? null : { option }
   other.value[i] = false
 }
 async function typeOther(i: number) {
-  if (!live.value) return
+  if (!open.value) return
   other.value[i] = !other.value[i]
   mine.value[i] = other.value[i] ? { text: '' } : null
   await nextTick()
@@ -51,7 +53,7 @@ function send() {
 
 const focusQuestion = (i: number) => root.value?.querySelector<HTMLElement>(`[data-q="${i}"] button`)?.focus()
 function onKey(e: KeyboardEvent) {
-  if (!live.value || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).tagName === 'INPUT') return
+  if (!open.value || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).tagName === 'INPUT') return
   const at = Number((e.target as HTMLElement).closest<HTMLElement>('[data-q]')?.dataset.q ?? 0)
   const digit = /^[1-9]$/.test(e.key) ? Number(e.key) - 1 : -1
   const letter = /^[a-d]$/i.test(e.key) ? e.key.toUpperCase().charCodeAt(0) - 65 : -1
@@ -70,11 +72,11 @@ function onKey(e: KeyboardEvent) {
     <div v-for="(q, i) in items" :key="i" class="qs-item" :data-q="i">
       <p class="qs-q"><span class="qs-n">{{ i + 1 }}</span>{{ q.q }}</p>
       <div class="qs-opts">
-        <button v-for="(o, k) in q.options" :key="o" type="button" class="qs-opt" :disabled="!live"
+        <button v-for="(o, k) in q.options" :key="o" type="button" class="qs-opt" :disabled="!open"
           :aria-pressed="chosen(i, k)" :data-testid="`questions-opt-${i}-${k}`" @click="pick(i, k)">
           <span class="qs-key" aria-hidden="true">{{ optionLetter(k) }}</span>{{ o }}
         </button>
-        <button v-if="live" type="button" class="qs-opt qs-other-btn" :aria-pressed="!!other[i]" :data-testid="`questions-other-${i}`" @click="typeOther(i)">{{ tl('Other…') }}</button>
+        <button v-if="live" type="button" class="qs-opt qs-other-btn" :disabled="!open" :aria-pressed="!!other[i]" :data-testid="`questions-other-${i}`" @click="typeOther(i)">{{ tl('Other…') }}</button>
       </div>
       <input v-if="live && other[i]" class="qs-input" :data-other="i" maxlength="400" :placeholder="tl('Your answer')" :aria-label="tl('Your answer')"
         :value="isText(mine[i]) ? (mine[i] as { text: string }).text : ''" @input="setText(i, ($event.target as HTMLInputElement).value)" @keydown.enter="!imeComposing($event) && ($event.preventDefault(), send())">
@@ -113,7 +115,7 @@ function onKey(e: KeyboardEvent) {
 .qs-opt[aria-pressed="true"] .qs-key { color: var(--accent); }
 .qs-opt:disabled { color: var(--dim); cursor: default; }
 .qs-opt:disabled[aria-pressed="true"] { color: var(--text-2); }
-.qs-opt:disabled[aria-pressed="true"]::before { content: "✓"; color: var(--accent); }
+.done .qs-opt:disabled[aria-pressed="true"]::before { content: "✓"; color: var(--accent); }
 .qs-other-btn { color: var(--muted); }
 .qs-input { width: min(100%, 420px); min-height: 36px; padding: 6px 10px; font: inherit; font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 0; outline: 0; }
 .qs-input:focus { border-color: var(--accent); }

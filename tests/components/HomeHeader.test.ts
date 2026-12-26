@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import HomeView from '~/components/HomeView.vue'
-import { eventsOpen, herdrState } from '~/composables/useHerdr'
+import { connecting, eventsOpen, herdrState, netDown } from '~/composables/useHerdr'
 import { machineBarOn } from '~/composables/useMachineBar'
 import { newAgentMachine, newAgentOpen } from '~/composables/useUi'
 import type { MachineInfo, Pane } from '#shared/types'
@@ -57,6 +57,23 @@ describe('home list header', () => {
     expect(w.find('.state-machines').exists()).toBe(false)
     expect(w.find('.state-away').exists()).toBe(false)
     w.unmount()
+  })
+
+  it('before any state neither offline nor connecting is said; a failure then says offline', async () => {
+    herdrState.value = { ok: false, workspaces: [], panes: [] }
+    eventsOpen.value = false
+    connecting.value = true
+    const w = await mountHome()
+    try {
+      expect(w.find('.home-top').text()).not.toMatch(/connecting|offline/i)
+      expect(w.find('.state-away').exists()).toBe(false)
+      await vi.waitFor(() => expect(w.find('.home-top').text()).toMatch(/connecting/i))
+      expect(w.find('.state-away').exists()).toBe(false)
+      connecting.value = false
+      netDown.value = true
+      await vi.waitFor(() => expect(w.find('.home-top').text()).toMatch(/offline/i))
+      expect(w.find('.state-away').text()).toMatch(/offline/i)
+    } finally { connecting.value = false; netDown.value = false; w.unmount() }
   })
 
   it('an offline machine gets one line with Reconnect', async () => {

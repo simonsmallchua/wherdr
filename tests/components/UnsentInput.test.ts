@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { readBody, setResponseStatus } from 'h3'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import ChatView from '~/components/ChatView.vue'
-import { herdrState } from '~/composables/useHerdr'
+import { connecting, herdrState } from '~/composables/useHerdr'
 import type { Pane } from '#shared/types'
 
 // Claude's own queue, set by a test.
@@ -32,6 +32,20 @@ async function mount(pane: Pane) {
 
 describe('text left unsent in Claude’s input', () => {
   afterEach(() => { queue = []; calls.length = 0; started = true; answer = null; herdrState.value = { ok: false, workspaces: [], panes: [] } })
+
+  it.each([{ queueSendNow: 'Next' }, { draft: { text: 'Left there', lines: 1 } }] as Partial<Pane>[])('while connecting its actions wait for the live state: %o', async (over) => {
+    connecting.value = true
+    const w = await mount({ ...base, ...over })
+    try {
+      const buttons = () => w.findAll('.unsent-actions button')
+      expect(buttons().length).toBeGreaterThan(0)
+      expect(buttons().every(b => b.attributes('disabled') !== undefined)).toBe(true)
+      connecting.value = false
+      await nextTick()
+      expect(buttons().every(b => b.attributes('disabled') === undefined)).toBe(true)
+      expect(calls).toHaveLength(0)
+    } finally { connecting.value = false; w.unmount() }
+  })
 
   it('shows the text as not sent, and sends or clears it', async () => {
     const w = await mount({ ...base, draft: { text: 'Summarise the README.\nKeep it short.', lines: 2 } })

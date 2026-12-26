@@ -3,6 +3,7 @@
 import { expect, it } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import QuestionsCard from '~/components/QuestionsCard.vue'
+import { connecting } from '~/composables/useHerdr'
 
 const items = [
   { q: 'Which database?', options: ['Postgres', 'SQLite'] },
@@ -36,4 +37,22 @@ it('shows the reply given, greyed, with what was skipped', async () => {
   expect(w.text()).toContain('skip')
   expect(w.text()).toContain('↳ kernel')
   expect(w.find('[data-testid="questions-send"]').exists()).toBe(false)
+})
+
+it('while connecting nothing can be picked nor sent; the picks and Send are still there once live', async () => {
+  const w = await mountSuspended(QuestionsCard, { props: { items, live: true, given: null } })
+  try {
+    await w.find('[data-testid="questions-opt-0-1"]').trigger('click')
+    connecting.value = true
+    await nextTick()
+    const send = w.find<HTMLButtonElement>('[data-testid="questions-send"]')
+    expect(send.element.disabled).toBe(true)
+    await w.find('[data-testid="questions-note"]').trigger('keydown', { key: 'Enter' })
+    await w.find('[data-testid="questions-opt-0-0"]').trigger('keydown', { key: 'a' })
+    expect(w.emitted('send')).toBeUndefined()
+    connecting.value = false
+    await nextTick()
+    await send.trigger('click')
+    expect(w.emitted('send')).toEqual([['1B SQLite\n2 skip\n3 skip']])
+  } finally { connecting.value = false; w.unmount() }
 })

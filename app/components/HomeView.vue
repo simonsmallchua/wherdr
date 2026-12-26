@@ -91,10 +91,13 @@ function retryHomeLoad() {
 const homeSkeleton = useDelayedFlag(computed(() => !listShown.value && !homeLoadError.value && !(linkShown.value && !st.value.ok && !!st.value.error)))
 const counts = computed(() => tabCounts(countedRows.value, countedCoordinators.value, machineBarSelection.value))
 
+// No state yet and no failure either: neither offline nor unavailable is said.
+const stateUnknown = computed(() => !st.value.ok && !st.value.error && !netDown.value)
 const conn = computed(() => {
   if (offlineView.value) return { ok: false, text: t('offline'), idle: false }
-  if (connectingShown.value || (connecting.value && !everOpen.value)) return { ok: false, text: t('connecting…'), idle: true }
-  if (!linkShown.value) return { ok: false, text: everOpen.value ? t('offline — reconnecting…') : t('connecting…'), idle: !everOpen.value }
+  if (connectingShown.value) return { ok: false, text: t('connecting…'), idle: true }
+  if (stateUnknown.value) return { ok: false, text: 'wherdr v3', idle: true }
+  if (!linkShown.value) return { ok: false, text: t('offline — reconnecting…'), idle: false }
   if (!st.value.ok) return { ok: false, text: t('herdr-core unavailable'), idle: false }
   return { ok: true, text: 'wherdr v3', idle: false }
 })
@@ -156,7 +159,7 @@ const onlineMachines = computed(() => stateShown.value.online.map(m => ({
   quotas: showQuotas.value ? machineQuotaRows(homeQuotas.value, baseKeyOf(m), hiddenAgents.value) : [],
   api: machineApi(baseKeyOf(m)),
 })))
-const stateAway = computed(() => stateShown.value.away.map(m => ({
+const stateAway = computed(() => (stateUnknown.value ? [] : stateShown.value.away).map(m => ({
   m, name: machineName(m.key) || m.label || t('This machine'), state: t(STATE_LABEL[m.status]),
   known: agents.value.filter(p => (p.machine || '') === m.key && !isCoordinatorPane(p)).length,
 })))
@@ -229,6 +232,7 @@ const barEntries = computed(() => machineBarShown.value.map((id) => {
   const mine = listed.length ? listed : id === soloMachine.value.key ? [soloMachine.value] : []
   const status: MachineInfo['status'] = mine.some(m => m.status === 'online') ? 'online' : mine.some(m => m.status === 'connecting') ? 'connecting' : 'offline'
   const label = (listed.length ? machineName(listed[0]!.key) : mine[0]?.label) || id || t('This machine')
+  if (stateUnknown.value) return { id, label, code: barCodes.value.get(id), status: null, title: label, n }
   return { id, label, code: barCodes.value.get(id), status, title: `${label} · ${t(STATE_LABEL[status])}`, n }
 }))
 // The machine a bar item stands for (a named session counts as its machine):
@@ -580,7 +584,7 @@ function resetListWidth() {
     <Transition :name="swipeDirection < 0 ? 'home-next' : 'home-prev'" @before-leave="retireHomeContent">
     <div :key="machineBarPick ?? BAR_ALL" ref="homeScroll" class="scroll">
       <OfflineNote v-if="(offlineView && cachedAt) || netDown" class="home-offline" :label="offlineView && cachedAt ? t('Last known state') : undefined" :at="cachedAt" date-style="medium" />
-      <div v-if="linkShown && !st.ok" class="notice">
+      <div v-if="linkShown && !st.ok && !stateUnknown" class="notice">
         {{ t('herdr-core is not responding') }}{{ st.error ? tl(`: ${t(st.error)}`, ` : ${t(st.error)}`) : '' }}.<br>
         {{ t('Run hc server start for the configured core session.') }}
       </div>

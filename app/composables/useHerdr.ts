@@ -476,6 +476,10 @@ export async function loadConfig() {
 let evWs: WebSocket | null = null
 // This socket brought a state.
 let evFed = false
+// Open since before the return: what it still delivers may be old until it answers the ping.
+let evOld = false
+// The browser had no network: its return starts a new wait, however soon.
+let lostNet = false
 let evRetry = 0
 // Reconnection after a cut: the server may have restarted (see settleState).
 let everOpen = false
@@ -513,6 +517,7 @@ function setNetDown(down: boolean) {
     netDown.value = false
     linkGrace.value = false
     connecting.value = false
+    lostNet = false
     restartUntil = 0
     return
   }
@@ -535,6 +540,7 @@ function armNetTimer(grace: number) {
   }, wait)
 }
 function goOffline() {
+  lostNet = !navigator.onLine
   clearTimeout(netTimer)
   netTimer = undefined
   netDown.value = true
@@ -550,17 +556,6 @@ function awaitLive() {
   if (herdrState.value.ok) linkGrace.value = true
   armNetTimer(CONNECT_GRACE_MS)
 }
-// Resolves when the wait is over: true with a live state, false offline or locked.
-export async function untilLive() {
-  while (connecting.value) {
-    const { promise, resolve } = Promise.withResolvers<unknown>()
-    const stop = watch(connecting, resolve, { flush: 'sync' })
-    await promise
-    stop()
-  }
-  return !netDown.value && !locked.value
-}
-
 function normalize(s: HerdrState): HerdrState {
   // A question on screen (e.g. Codex's folder trust, which Herdr
   // sees as "idle"): for the user, the agent is waiting for their answer.
@@ -616,13 +611,15 @@ export function leaveEvents() {
 }
 export async function recoverEvents() {
   if (document.hidden || locked.value) return
-  if (away || Date.now() - returnedAt >= RETURN_MS) {
+  const netBack = lostNet && navigator.onLine
+  if (away || netBack || Date.now() - returnedAt >= RETURN_MS) {
     returnedAt = Date.now()
     evRetry = 0
     // A socket still open after a mere focus is only checked (probe), so a click
     // that focuses the window finds its button enabled.
-    if (away || evWs?.readyState !== 1) awaitLive()
-    away = false
+    if (away || netBack || evWs?.readyState !== 1) awaitLive()
+    evOld ||= (away || netBack) && evWs?.readyState === 1
+    away = lostNet = false
     // Started before the return: it may hang until its deadline.
     if (evWs?.readyState === 0) return reconnectEvents()
   }
@@ -644,6 +641,7 @@ const probeEvents = () => eventProbe.recover(() => {
 // The open socket answered: what it brought before is still live.
 function proved() {
   eventProbe.pong(evWs!)
+  evOld = false
   if (!evFed || !(connecting.value || netDown.value)) return
   const until = restartUntil
   setNetDown(false)
@@ -671,7 +669,7 @@ export function connectEvents() {
   eventProbe.cancel()
   const ws = new WebSocket(`${wsBase()}/ws/events`)
   evWs = ws
-  evFed = false
+  evFed = evOld = false
   // A CONNECTING socket fires nothing: no open, no close, no retry. If the
   // network is not actually back yet, the handshake hangs and the app would
   // sit offline forever -- close it on a deadline so onclose retries.
@@ -718,10 +716,11 @@ export function connectEvents() {
       const got = paneReuse.reuse(normalize(data) as HerdrState)
       // Server just restarted, state still partial: we keep the whole
       // display, the "reconnecting" banner stays in place.
-      const state = settleState(lastStateAt ? fullState : null, got, Date.now() < settleUntil)
+      // Its very first answer, before it read anything, is no state either.
+      const state = got.ready === false && !got.ok ? null : settleState(lastStateAt ? fullState : null, got, Date.now() < settleUntil)
       if (!state) { if (got.ready === false) noteRestart(); return }
       evFed = true
-      setNetDown(false)
+      if (!evOld) setNetDown(false)
       fullState = state
       allSessionsState.value = fullState
       herdrState.value = state

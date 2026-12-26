@@ -6,7 +6,7 @@ const props = defineProps<{ paneId: string }>()
 const busy = ref<'resume' | 'fresh' | null>(null)
 
 async function restart(how: 'resume' | 'fresh') {
-  if (busy.value) return
+  if (busy.value || connecting.value) return
   busy.value = how
   try {
     await api('/api/codex-restart', { pane_id: props.paneId, how })
@@ -23,10 +23,10 @@ async function restart(how: 'resume' | 'fresh') {
     <p class="eyebrow choices-eyebrow"><i />{{ t('Your turn') }}</p>
     <p class="choices-q">{{ tl('Codex updated itself and exited. Restart it to go on.') }}</p>
     <div class="codex-restart-actions">
-      <UButton color="primary" icon="i-lucide-history" :loading="busy === 'resume'" :disabled="Boolean(busy)" data-testid="codex-restart-resume" @click="restart('resume')">
+      <UButton color="primary" icon="i-lucide-history" :loading="busy === 'resume'" :disabled="Boolean(busy) || connecting" data-testid="codex-restart-resume" @click="restart('resume')">
         {{ tl('Resume conversation') }}
       </UButton>
-      <UButton color="neutral" variant="outline" icon="i-lucide-plus" :loading="busy === 'fresh'" :disabled="Boolean(busy)" data-testid="codex-restart-fresh" @click="restart('fresh')">
+      <UButton color="neutral" variant="outline" icon="i-lucide-plus" :loading="busy === 'fresh'" :disabled="Boolean(busy) || connecting" data-testid="codex-restart-fresh" @click="restart('fresh')">
         {{ tl('Start fresh') }}
       </UButton>
     </div>

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
+import { defineComponent, h, ref, watch } from 'vue'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import ChoicesPanel from '~/components/ChoicesPanel.vue'
 import Composer from '~/components/Composer.vue'
@@ -155,6 +156,31 @@ describe('back in the foreground', () => {
     expect(offline()).toEqual(CONNECTING)
   })
 
+  it('the network back at once starts a new wait, on a silent open socket too', async () => {
+    onLine = false
+    noteNoNetwork()
+    await wait(700)
+    expect(offline()).toEqual(OFFLINE)
+    onLine = true
+    void recoverEvents()
+    expect(offline()).toEqual(CONNECTING)
+    await wait(1700)
+    expect(sockets).toHaveLength(2)
+    last().live()
+    expect(offline()).toEqual(LIVE)
+  })
+
+  it('an open socket delivering what waited since before the return is not live until it answers', async () => {
+    const ws = last()
+    hide()
+    await wait(60_000)
+    comeBack()
+    ws.push(state({ title: 'Old' }))
+    expect(offline()).toEqual(CONNECTING)
+    ws.push({ type: 'pong' })
+    expect(offline()).toEqual(LIVE)
+  })
+
   it('a server restart announced before the return keeps its longer hold', async () => {
     last().push({ type: 'restarting' })
     last().close()
@@ -194,6 +220,16 @@ describe('cold start', () => {
     w.unmount()
   })
 
+  it('the server\'s empty startup frame is not the live state', async () => {
+    await start({ resume: true })
+    last().live({ ok: false, ready: false, error: 'starting…', workspaces: [], panes: [] })
+    last().push({ type: 'pong' })
+    expect(offline()).toEqual(CONNECTING)
+    expect(herdrState.value.panes).toHaveLength(1)
+    last().push(state())
+    expect(offline()).toEqual(LIVE)
+  })
+
   it('unreachable: offline after the wait, with the state kept on this device', async () => {
     status = () => Promise.reject(new TypeError('Failed to fetch'))
     await start({ resume: true })
@@ -215,62 +251,96 @@ describe('cold start', () => {
 
 describe('while connecting', () => {
   const compose = async (p = pane()) => {
-    await open()
+    await start({ resume: true })
+    last().live(state(p))
+    await wait(2000)
     hide()
     last().close()
     comeBack()
-    const w = await mountSuspended(Composer, { props: { pane: p, paneId: p.id, sendKeys: async () => {} } })
-    const send = async (text: string) => {
-      await w.find('textarea').setValue(text)
+    const live = ref(p)
+    const Host = defineComponent(() => {
+      watch(herdrState, (s) => { const now = s.panes.find(x => x.id === p.id); if (now) live.value = now })
+      return () => h(Composer, { pane: live.value, paneId: p.id, sendKeys: async () => {} })
+    })
+    const w = await mountSuspended(Host)
+    const send = async (text?: string) => {
+      if (text !== undefined) await w.find('textarea').setValue(text)
       await w.find('button.prompt-send').trigger('click')
     }
-    return { w, send, draft: useDraft(p.id) }
+    const marked = () => w.find('[data-testid="sends-once-connected"]').exists()
+    return { w, send, marked, draft: useDraft(p.id) }
   }
 
-  it('one message leaves once connected, exactly once; a second one stays in the field', async () => {
-    const { w, send, draft } = await compose()
+  it('the message stays in the field, marked, with no record, then leaves exactly once', async () => {
+    const { w, send, marked, draft } = await compose()
     await send('First')
-    await send('First') // the same tap twice
-    await send('Second')
+    await send() // the same tap twice
     await wait(3000)
-    expect(prompts).toHaveLength(0)
-    expect(draft.text).toBe('Second')
+    expect([draft.text, marked(), prompts.length, outboxFor('w1:p1').length]).toEqual(['First', true, 0, 0])
     last().live()
     await wait(100)
     last().live()
     await wait(5000)
     expect(prompts.map(p => p.text)).toEqual(['First'])
-    expect(prompts[0]!.client_id).toMatch(/^w-/)
-    draft.text = ''
+    expect([draft.text, marked()]).toEqual(['', false])
     w.unmount()
   })
 
   it.each([
+    ['a later tap', async (c: Awaited<ReturnType<typeof compose>>) => { await wait(700); await c.send() }, 'Fix the cache'],
+    ['the mark', async (c: Awaited<ReturnType<typeof compose>>) => { await c.w.find('[data-testid="sends-once-connected"]').trigger('click') }, 'Fix the cache'],
+    ['an edit', async (c: Awaited<ReturnType<typeof compose>>) => { await c.w.find('textarea').setValue('Fix the cache and') }, 'Fix the cache and'],
+  ])('%s cancels it', async (_, cancel, left) => {
+    const c = await compose()
+    await c.send('Fix the cache')
+    await cancel(c)
+    expect(c.marked()).toBe(false)
+    last().live()
+    await wait(2000)
+    expect(prompts).toHaveLength(0)
+    expect(c.draft.text).toBe(left)
+    c.draft.text = ''
+    c.w.unmount()
+  })
+
+  it.each([
     ['offline', async () => { await wait(5100); expect(netDown.value).toBe(true) }],
-    ['an agent now waiting for an answer', async () => { last().live(state({ status: 'blocked', prompt: { question: 'Go?', options: [{ label: 'Yes' }] } as never })) }],
-  ])('then %s: not sent, the text is back in the field', async (_, then) => {
-    const { w, send, draft } = await compose()
+    ['an agent now waiting for an answer', async () => last().live(state({ status: 'blocked', prompt: { question: 'Go?', options: [{ label: 'Yes' }] } as never }))],
+    ['another agent there', async () => last().live(state({ agent: 'claude' }))],
+    ['another session there', async () => last().live(state({ agentSession: 'other' }))],
+    ['herdr-core unreadable', async () => last().live({ ...state(), ok: false, error: 'down' })],
+  ])('then %s: not sent, the text is still in the field', async (_, then) => {
+    const { w, send, marked, draft } = await compose()
     await send('Fix the cache')
-    expect(draft.text).toBe('')
     await then()
     await wait(100)
-    expect(draft.text).toBe('Fix the cache')
-    expect(outboxFor('w1:p1').map(q => q.text)).not.toContain('Fix the cache')
-    if (netDown.value) last().live()
+    expect([draft.text, marked()]).toEqual(['Fix the cache', false])
+    last().live()
     await wait(5000)
     expect(prompts).toHaveLength(0)
     draft.text = ''
     w.unmount()
   })
 
+  it('leaving the conversation drops the mark and keeps the draft', async () => {
+    const { w, send, draft } = await compose()
+    await send('Fix the cache')
+    w.unmount()
+    last().live()
+    await wait(5000)
+    expect(prompts).toHaveLength(0)
+    expect(draft.text).toBe('Fix the cache')
+    draft.text = ''
+  })
+
   it('a typed answer is refused and the choices are disabled until the live state', async () => {
     const prompt = { question: 'Go?', options: [{ label: 'Yes' }, { label: 'No' }] } as never
-    const { w, send, draft } = await compose(pane({ status: 'blocked', prompt }))
+    const { w, send, marked, draft } = await compose(pane({ status: 'blocked', prompt }))
     const c = await mountSuspended(ChoicesPanel, { props: { paneId: 'w1:p1', prompt } })
     await send('Yes')
-    expect(draft.text).toBe('Yes')
+    expect([draft.text, marked()]).toEqual(['Yes', false])
     expect(c.find('.choices-list button').attributes('disabled')).toBeDefined()
-    last().live()
+    last().live(state({ status: 'blocked', prompt }))
     await wait(100)
     expect(c.find('.choices-list button').attributes('disabled')).toBeUndefined()
     expect(prompts).toHaveLength(0)

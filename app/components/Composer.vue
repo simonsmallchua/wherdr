@@ -281,6 +281,24 @@ const hint = computed(() => desk.value && !stopMode.value)
 // A task's agent told something: if it waited on a question, its task leaves Tasks to review at once (POST /api/pm/answer).
 const answered = (p?: Pane) => { if (p?.task && p.coreAddress) api('/api/pm/answer', { id: p.task, terminal: p.coreAddress }).then(taskChanged, () => {}) }
 const CONNECTING_WAIT = 'Still connecting: try again in a moment'
+// Send while connecting: the text stays in the field, marked, and goes by the ordinary
+// send, once, when the live state shows the same agent (paneIdentity). Another tap or an
+// edit cancels it; offline, or another agent there, it stays as a draft.
+const waitingFor = ref<string | null>(null)
+let waitingSince = 0
+const DOUBLE_TAP_MS = 600
+watch([text, attachments], () => { waitingFor.value = null }, { deep: true, flush: 'sync' })
+// After the render: `pane` is then the live one.
+watch([connecting, readOnly, () => props.pane], () => {
+  if (!waitingFor.value || connecting.value) return
+  const p = props.pane
+  const same = p && waitingFor.value === paneIdentity(p, herdrState.value.session) && p.status !== 'blocked' && viaPrompt(p)
+  waitingFor.value = null
+  if (same && !readOnly.value && herdrState.value.ok) void submit()
+  else toast(readOnly.value || !herdrState.value.ok
+    ? tl('No connection: your message was not sent, it is still in the field', 'Pas de connexion : ton message n’est pas parti, il est toujours dans le champ')
+    : tl('The agent changed meanwhile: your message was not sent, it is still in the field', 'L’agent a changé entre-temps : ton message n’est pas parti, il est toujours dans le champ'), true)
+}, { flush: 'post' })
 async function submit() {
   if (readOnly.value) return toast(t('Sending unavailable offline'), true)
   if (stopMode.value) return interrupt()
@@ -294,12 +312,20 @@ async function submit() {
   const typed = typedText.value
   const body = messageBody(typed, pastes, paths)
   if (!body || sending.value) return
-  // Still connecting: one message to the agent may wait for the live state (useOutbox.ts).
-  // An answer, a command or a second message stays in the field: the screen may be old.
-  if (connecting.value && (isSlashCommand(body) || props.pane?.status === 'blocked' || !viaPrompt(props.pane) || outboxFor(props.paneId).some(q => q.state === 'sending'))) return toast(t(CONNECTING_WAIT), true)
-  // The ticks since the last message go after it, never after a slash command
-  // nor a message that may come back to the field.
-  const block = isSlashCommand(body) || connecting.value ? null : checklist.takeBlock()
+  if (waitingFor.value) {
+    if (Date.now() - waitingSince > DOUBLE_TAP_MS) waitingFor.value = null
+    return
+  }
+  if (connecting.value) {
+    // Only a message waits, never an answer nor a command: the screen may be old.
+    if (isSlashCommand(body) || props.pane?.status === 'blocked' || !viaPrompt(props.pane)) return toast(t(CONNECTING_WAIT), true)
+    waitingFor.value = paneIdentity(props.pane!, herdrState.value.session)
+    waitingSince = Date.now()
+    haptic()
+    return
+  }
+  // The ticks since the last message go after it, never after a slash command.
+  const block = isSlashCommand(body) ? null : checklist.takeBlock()
   const msg = block ? `${body}\n\n${block.text}` : body
   // The same text sent here a moment ago: an echo (a dictation app pressing
   // Enter again while the page lags), not a new message. Its copy goes.
@@ -775,7 +801,12 @@ defineExpose({
     <!-- Questions of the agent's last message the draft does not answer yet
          (ChatView.vue): a tab on the top edge, out of the flow, so that it
          comes and goes without moving the field or the conversation. -->
-    <div v-if="unanswered && !readOnly" class="composer-ask-anchor">
+    <div v-if="waitingFor" class="composer-ask-anchor">
+      <button type="button" class="composer-ask" data-testid="sends-once-connected" @mousedown.prevent @click="waitingFor = null">
+        <UIcon name="i-lucide-clock" /><span>{{ tl('Sends once connected · tap to cancel', 'Part une fois connecté · toucher pour annuler') }}</span>
+      </button>
+    </div>
+    <div v-else-if="unanswered && !readOnly" class="composer-ask-anchor">
       <button type="button" class="composer-ask" @mousedown.prevent @click="emit('showUnanswered')">
         <UIcon name="i-lucide-arrow-up" /><span>{{ unanswered > 1 ? tl(`${unanswered} questions unanswered`, `${unanswered} questions sans réponse`) : tl('1 question unanswered', '1 question sans réponse') }}</span>
       </button>
@@ -895,7 +926,7 @@ defineExpose({
         <UChatPromptSubmit
           :status="stopMode ? 'streaming' : 'ready'" :disabled="sendDisabled"
           color="primary" variant="solid" streaming-color="neutral" streaming-variant="solid" streaming-icon="i-herdr-stop" size="sm"
-          class="prompt-send" :class="{ stop: stopMode, pressed: sendPressed }" :aria-label="stopMode && shellRun ? tl('Cancel the command', 'Annuler la commande') : t(stopMode ? 'Stop the agent' : 'Send')"
+          class="prompt-send" :class="{ stop: stopMode, pressed: sendPressed }" :aria-label="stopMode && shellRun ? tl('Cancel the command', 'Annuler la commande') : waitingFor ? tl('Do not send', 'Ne pas envoyer') : t(stopMode ? 'Stop the agent' : 'Send')"
           @mousedown.prevent @click="onSubmitClick" @stop="interrupt"
           @touchstart="sendTap.start" @touchend="sendTap.end" @touchcancel="sendTap.cancel"
         />

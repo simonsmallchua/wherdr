@@ -7,6 +7,10 @@
 import type { Pane } from '../../shared/types'
 import { machineOf } from '../../shared/ids'
 
+// Who receives what is sent to a pane: the same id showing another agent, core address,
+// Herdr session, machine, agent session or process start is another conversation.
+export const paneIdentity = (p: Pane, session?: string) => JSON.stringify([session, p.id, p.agent, p.coreAddress, p.agentSession, p.machine, p.bornAt])
+
 type PaneLike = Pick<Pane, 'id' | 'agentSession'> & Partial<Pick<Pane, 'agent'>>
 
 export function agentKeys(pane: PaneLike): string[] {
