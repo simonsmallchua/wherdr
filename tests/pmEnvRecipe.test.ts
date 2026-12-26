@@ -94,14 +94,10 @@ describe('environment recipes', () => {
     recipe('bad-json', '{"version":1,')
     recipe('list-json', '[]')
     recipe('fields', '{"version":2,"description":5,"env":["A=b"],"scripts":{}}')
-    recipe('reserved', '{"version":1,"env":["WHERDR_TOKEN"]}')
-    recipe('login', '{"version":1,"env":["EDITOR","GH_HOST","NPM_TOKEN"]}')
     push()
     expect(await errorsOf('bad-json')).toEqual(['recipe.json: not valid JSON'])
     expect(await errorsOf('list-json')).toEqual(['recipe.json: a JSON object'])
-    expect((await errorsOf('fields')).map(e => e.split(': ')[1])).toEqual(['version', 'scripts', 'description', 'env'])
-    expect((await errorsOf('reserved'))[0]).toContain('none starting with WHERDR_')
-    expect((await errorsOf('login')).map(e => e.split(' ')[2])).toEqual(['GH_HOST', 'NPM_TOKEN'])
+    expect((await errorsOf('fields')).map(e => e.split(': ')[1])).toEqual(['version', 'env', 'scripts', 'description'])
   })
 
   it('refuses a missing or non-executable script, and suspend without resume', async () => {

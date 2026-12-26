@@ -15,7 +15,7 @@ const SCRIPTS = {
   destroy: 'env >"$HOME/env.destroy"; rm -f "$HOME/envs/$WHERDR_ENV_ID"', list: 'ls "$HOME/envs"',
 }
 const git = (...a: string[]) => execFileSync('git', ['-C', path.join(dir, 'repo'), '-c', 'user.name=t', '-c', 'user.email=user@example.com', '-c', 'commit.gpgsign=false', ...a], { stdio: 'pipe' })
-const push = async (scripts: Partial<typeof SCRIPTS> = {}, settings = '{"version":1,"env":["PLAIN"]}', name = 'box') => {
+const push = async (scripts: Partial<typeof SCRIPTS> = {}, settings = '{"version":1}', name = 'box') => {
   const at = path.join(dir, 'repo', ENV_DIR, name)
   fs.mkdirSync(at, { recursive: true })
   for (const [k, v] of Object.entries({ ...SCRIPTS, ...scripts })) fs.writeFileSync(path.join(at, k), `#!/bin/sh\n${v}\n`, { mode: 0o755 })
@@ -29,32 +29,33 @@ const approve = async (...a: Parameters<typeof push>) => {
   return hash
 }
 // machine.exec run here, in a home of its own, ended with all it started past its time as herdr-core does.
-let dead = false // the wherdr that asked has stopped: it never hears the answer
+let era = 0 // counts the restarts: a wherdr that stopped never hears an answer again
 let maxMs = 20_000, onExec: (script: string) => void
-const deps = () => ({
+const deps = (born = era) => ({
   store, machines: () => [{ key: '', label: 'host', local: true, status }, { key: 'aa', label: 'laptop', local: false, status }],
   call: (_m: string, p: { argv: string[], input?: string, on?: string }) => new Promise((resolve, reject) => {
     try { onExec(p.argv[5]!) } catch (e) { return reject(e) }
-    const c = execFile('setsid', ['-w', ...p.argv], { maxBuffer: 8e6, env: { PATH: process.env.PATH, HOME: dir, PLAIN: 'a "b" $c', GITHUB_TOKEN: 'leak', HC_SOCKET: 'leak' } }, (e, stdout, stderr) => {
-      clearTimeout(t); if (!dead) resolve({ code: e ? Number(e.code) : 0, timed_out: late, stdout: Buffer.from(stdout).toString('base64'), stderr: Buffer.from(stderr).toString('base64') })
+    const c = execFile('setsid', ['-w', ...p.argv], { maxBuffer: 8e6, env: { PATH: process.env.PATH, HOME: dir, CI_JOB_JWT: 'leak', KUBE_CONFIG_DATA: 'leak', GITHUB_TOKEN: 'leak', HC_SOCKET: 'leak' } }, (e, stdout, stderr) => {
+      clearTimeout(t); if (era === born) resolve({ code: e ? Number(e.code) : 0, timed_out: late, stdout: Buffer.from(stdout).toString('base64'), stderr: Buffer.from(stderr).toString('base64') })
     })
     let late = false
     const t = setTimeout(() => { late = true; execFile('pkill', ['-KILL', '-s', String(c.pid)]); execFile('pkill', ['-KILL', '-P', String(c.pid)]) }, maxMs)
     c.stdin!.end(Buffer.from(p.input ?? '', 'base64'))
   }),
 }) as unknown as Parameters<typeof checkRecipe>[0]
-const check = (hash: unknown, o: { name?: string, token?: string, on?: string | null } = {}) =>
-  checkRecipe(deps(), { key: 'WEB', name: o.name ?? 'box', hash }, o.token, async () => (o.on === null ? {} : { envMachine: o.on ?? 'm:' }))
+const check = (hash: unknown, o: { name?: string, user?: boolean, on?: string | null, machine?: string } = {}) =>
+  checkRecipe(deps(), { key: 'WEB', name: o.name ?? 'box', hash, machine: o.machine ?? o.on?.slice(2) ?? '' }, o.user ?? true, async () => (o.on === null ? {} : { envMachine: o.on ?? 'm:' }))
 const last = async () => (await envChecks(store, 'WEB'))[0]!
 const settled = () => vi.waitFor(async () => { const c = await last(); expect(c.state === 'gone' || !!c.stuck).toBe(true); return c }, 15_000)
 const left = () => fs.readdirSync(path.join(dir, 'envs'))
-const cache = () => fs.readdirSync(path.join(dir, '.cache/wherdr-env'))
+const marks = () => fs.readdirSync(path.join(dir, '.local/state/wherdr-env'))
+const mark = (id: string, f = '') => path.join(dir, '.local/state/wherdr-env', id, f)
 // The record as a wherdr that stopped would have left it.
 const cut = async (change: object) => { const [r] = await store.envs(); await store.saveEnv({ ...r!, ...change }) }
 
 beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-run-')); fs.mkdirSync(path.join(dir, 'envs'))
-  store = createPmStore(path.join(dir, 'projects')); status = 'online'; maxMs = 20_000; onExec = () => {}; dead = false
+  store = createPmStore(path.join(dir, 'projects')); status = 'online'; maxMs = 20_000; onExec = () => {}; era++
   execFileSync('git', ['init', '-q', '-b', 'main', path.join(dir, 'repo')]); git('remote', 'add', 'origin', path.join(dir, 'repo'))
   await store.setEnabled(true)
   fs.writeFileSync(store.files.projects, JSON.stringify({ v: 1, projects: [{ key: 'WEB', name: 'Web', machine: '', path: path.join(dir, 'repo'), addedAt: 1 }] }))
@@ -67,19 +68,19 @@ it('makes one, finds it, removes it and proves it gone, recorded before create, 
   fs.writeFileSync(path.join(dir, 'envs/other'), '')
   await check(await approve())
   expect(await settled()).toMatchObject({ state: 'gone', unlimited: ['cpus', 'disk'], strays: ['other'] })
-  expect([before, (await last()).error, left(), cache()]).toEqual(['creating', undefined, ['other'], []])
+  expect([before, (await last()).error, left(), marks()]).toEqual(['creating', undefined, ['other'], []])
   const names = (s: string) => fs.readFileSync(path.join(dir, `env.${s}`), 'utf8').split('\n').filter(l => /^\w+=/.test(l)).map(l => l.split('=')[0]).filter(n => !['PWD', '_', 'SHLVL', 'OLDPWD'].includes(n!)).sort()
-  expect(names('destroy')).toEqual(['HOME', 'LANG', 'PATH', 'PLAIN', 'WHERDR_ENV_ID', 'WHERDR_INSTALL_ID'])
+  expect(names('destroy')).toEqual(['HOME', 'LANG', 'PATH', 'WHERDR_ENV_ID', 'WHERDR_INSTALL_ID'])
   expect(names('create').filter(n => n!.startsWith('WHERDR_'))).toHaveLength(7)
-  expect(fs.readFileSync(path.join(dir, 'env.create'), 'utf8')).toContain('PLAIN=a "b" $c\n')
 })
 
 it('runs nothing without the user, their yes to these files, a computer, or projects on', async () => {
   onExec = (s) => { if (s) throw new Error('ran') }
   const hash = await approve()
-  await expect(check(hash, { token: 'Bearer x' })).rejects.toMatchObject({ code: 'forbidden' })
+  await expect(check(hash, { user: false })).rejects.toMatchObject({ code: 'forbidden' })
   for (const [h, name] of [['other', 'box'], [undefined, 'box'], [hash, 'gone'], [hash, '../WEB/box']] as const) await expect(check(h, { name })).rejects.toMatchObject({ code: 'changed' })
   await expect(check(hash, { on: null })).rejects.toThrow('Choose the computer')
+  await expect(check(hash, { on: 'm:aa', machine: '' })).rejects.toThrow('not the saved one')
   status = 'offline'
   await expect(check(hash, { on: 'm:aa' })).rejects.toMatchObject({ code: 'unreachable' })
   status = 'online'
@@ -113,7 +114,7 @@ it('ends a create past its time, with all it started, and removes what it made',
   maxMs = 1500
   await check(await approve({ create: 'touch "$HOME/envs/$WHERDR_ENV_ID"; sleep 60 & sleep 60' }))
   expect(await settled()).toMatchObject({ state: 'gone', error: 'create took more than 10 minutes and was ended' })
-  expect([left(), cache()]).toEqual([[], []])
+  expect([left(), marks()]).toEqual([[], []])
 })
 
 it('stays open while list still shows it or its computer is away, counted, tried again later', async () => {
@@ -138,40 +139,136 @@ it('stays open while list still shows it or its computer is away, counted, tried
   expect([(await last()).state, left()]).toEqual(['gone', []])
 })
 
-it('after a restart: waits for a create still running there, then removes what it made', async () => {
-  await check(await approve({ create: 'touch "$HOME/started"; while [ ! -e "$HOME/go" ]; do sleep .05; done; touch "$HOME/envs/$WHERDR_ENV_ID"' }))
-  await vi.waitFor(() => expect(fs.existsSync(path.join(dir, 'started'))).toBe(true), 5000)
-  dead = true
-  vi.resetModules() // a new wherdr, that knows of no action of its own
-  const next = await import('../server/utils/pmEnvironment')
-  onExec = () => { dead = false }
+// A new wherdr, that knows of no action of its own; the old one never hears another answer.
+const restart = () => { era++; vi.resetModules(); return import('../server/utils/pmEnvironment') }
+const LATER = 3_600_000
+const wait = (f: string) => vi.waitFor(() => expect(fs.existsSync(path.join(dir, f))).toBe(true), 5000)
+const HOLD = 'touch "$HOME/started"; while [ ! -e "$HOME/go" ]; do sleep .05; done;'
+
+it.each([
+  ['create', { create: `${HOLD} ${SCRIPTS.create}` }, 'wherdr restarted during the check'],
+  ['destroy', { destroy: `${HOLD} ${SCRIPTS.destroy}` }, undefined],
+])('after a restart: waits for a %s still running there, then goes on', async (_n, scripts, error) => {
+  await check(await approve(scripts))
+  await wait('started')
+  const next = await restart()
   await next.envTick(deps())
-  expect(await last()).toMatchObject({ state: 'destroying', stuck: 'its create is still running there', error: 'wherdr restarted during the check' })
-  dead = true
+  expect(await last()).toMatchObject({ state: 'destroying', stuck: 'one of its scripts is still running there' })
   fs.writeFileSync(path.join(dir, 'go'), '')
-  await vi.waitFor(() => { expect(left()).toHaveLength(1); expect(fs.existsSync(path.join(dir, '.cache/wherdr-env', left()[0]!, 'done'))).toBe(true) }, 5000)
-  await next.envTick(deps(), Date.now() + 3_600_000)
-  expect([(await last()).state, left(), cache()]).toEqual(['gone', [], []])
+  await vi.waitFor(() => expect(fs.existsSync(mark(marks()[0]!, 'lock'))).toBe(false), 5000)
+  await next.envTick(deps(), Date.now() + LATER)
+  expect([await last(), left(), marks()]).toEqual([expect.objectContaining({ state: 'gone' }), [], []])
+  expect((await last()).error).toBe(error)
 }, 15_000)
 
-it('a destroy that comes first keeps a late create from starting; two passes at once run it once', async () => {
-  await check(await approve())
+it('cut during the first list: closed, nothing is destroyed', async () => {
+  await check(await approve({ list: `${HOLD} ls "$HOME/envs"` }))
+  await wait('started')
+  const next = await restart(), ran: string[] = []
+  onExec = (s) => { ran.push(s) }
+  await next.envTick(deps())
+  expect([(await last()).state, (await last()).error, ran]).toEqual(['gone', 'wherdr restarted during the check', [undefined]])
+  fs.writeFileSync(path.join(dir, 'go'), '')
+}, 15_000)
+
+// An environment made, its destroy not run yet: what wherdr left when it stopped there.
+async function made(scripts: Partial<typeof SCRIPTS> = {}) {
+  onExec = (s) => { if (s === 'destroy') throw new Error('cut') }
+  await check(await approve(scripts))
+  const c = await settled()
+  await vi.waitFor(() => expect(fs.existsSync(mark(c.id, 'lock'))).toBe(false))
+  onExec = () => {}
+  return c
+}
+// Every pass over it saves its record; one that finds the last action still ending leaves it for the next.
+const later = () => vi.waitFor(async () => {
+  const was = JSON.stringify(await store.envs())
+  await envTick(deps(), Date.now() + LATER)
+  expect(JSON.stringify(await store.envs())).not.toBe(was)
+}, 5000)
+
+it('two passes at once run it once; destroy keeps a late create from starting; a lock is stale once its process ended or its time is over', async () => {
+  const c = await made(), ran: string[] = []
+  onExec = (s) => { ran.push(s) }
+  fs.writeFileSync(mark(c.id, 'lock'), String(process.pid))
+  await later()
+  expect((await last()).stuck).toContain('still running there')
+  const old = new Date(Date.now() - 780_000)
+  fs.utimesSync(mark(c.id, 'lock'), old, old)
+  onExec = (s) => { ran.push(s); if (s === 'list') throw new Error('cut') }
+  await Promise.all([1, 2].map(() => envTick(deps(), Date.now() + LATER)))
+  expect(ran).toEqual(['destroy', 'destroy', 'list'])
+  expect([fs.existsSync(mark(c.id, 'stop')), left()]).toEqual([true, []])
+  fs.writeFileSync(mark(c.id, 'lock'), '4194999') // no such process
+  onExec = () => {}
+  await later()
+  expect([(await last()).state, marks()]).toEqual(['gone', []])
+})
+
+it('says gone only from the computer that made it', async () => {
+  const c = await made()
+  fs.renameSync(mark(c.id), path.join(dir, 'kept')) // another computer under the same name
+  await later()
+  expect(await last()).toMatchObject({ state: 'destroying', stuck: expect.stringContaining('not the computer that made it') })
+  fs.renameSync(path.join(dir, 'kept'), mark(c.id))
+  const host = fs.readFileSync(mark(c.id, 'host'), 'utf8')
+  fs.writeFileSync(mark(c.id, 'host'), 'id other\n') // its files copied to another one
+  await later()
+  expect([(await last()).stuck, left()]).toEqual([expect.stringContaining('not the computer that made it'), [c.id]])
+  fs.writeFileSync(mark(c.id, 'host'), host)
+  await later()
+  expect([(await last()).state, left()]).toEqual(['gone', []])
+})
+
+it.each([
+  ['cut at the limit', 'head -c 65535 /dev/zero | tr "\\0" " "; echo; echo; ls "$HOME/envs"', 'printed more than 64 KB'],
+  ['not ids', 'echo "cannot reach the engine"', 'something else than ids'],
+])('a list %s is no proof', async (_n, list, why) => {
+  const c = await made({ list: `if [ -e "$HOME/bad" ]; then ${list}; else ls "$HOME/envs"; fi`, destroy: 'exit 0' })
+  fs.writeFileSync(path.join(dir, 'bad'), '')
+  await later()
+  expect(await last()).toMatchObject({ state: 'destroying', stuck: expect.stringContaining(why), byHand: expect.stringContaining(`${c.id}/recipe && WHERDR_INSTALL_ID=`) })
+})
+
+it('keeps the install id it began with, and the command by hand removes it', async () => {
+  const c = await made({ create: 'touch "$HOME/envs/$WHERDR_ENV_ID"; echo "$WHERDR_INSTALL_ID" >"$HOME/install"; echo \'{"via":"x","limits":[]}\'', list: '[ "$WHERDR_INSTALL_ID" = "$(cat "$HOME/install" 2>/dev/null)" ] || exit 0; ls "$HOME/envs"', destroy: '[ "$WHERDR_INSTALL_ID" = "$(cat "$HOME/install")" ] || exit 0; rm -f "$HOME/envs/$WHERDR_ENV_ID"' })
+  fs.writeFileSync(store.files.pm, '{"v":1,"enabled":true}')
+  const { byHand } = await last()
+  await envTick(deps(), 1) // not due yet
+  expect(left()).toEqual([c.id])
+  onExec = (s) => { if (s === 'destroy') execFileSync('sh', ['-c', byHand!], { env: { PATH: process.env.PATH, HOME: dir } }) }
+  await later()
+  expect([(await last()).state, left()]).toEqual(['gone', []])
+})
+
+it('an id that is there before create is never removed; unknown ones count, and new ones are said', async () => {
+  const hash = await approve({ create: `touch "$HOME/envs/extra"; ${SCRIPTS.create}` }), ran: string[] = []
+  onExec = (s) => { if (s === 'list' && !ran.includes(s)) fs.writeFileSync(path.join(dir, 'envs', fs.readdirSync(store.files.envs)[0]!.slice(0, 8)), ''); if (['list', 'create', 'destroy'].includes(s)) ran.push(s) }
+  await check(hash)
+  const c = await settled()
+  expect([c.state, c.error, left()]).toEqual(['gone', expect.stringContaining('before create'), [c.id]])
+  expect(ran).toEqual(['list'])
+  fs.rmSync(path.join(dir, 'envs', c.id))
+  onExec = () => {}
+  await check(hash)
+  expect(await settled()).toMatchObject({ state: 'gone', strays: ['extra'], error: expect.stringContaining('not there before: extra') })
+  fs.writeFileSync(path.join(dir, 'envs/two'), '')
+  await check(hash)
+  expect((await settled()).error).toContain('2 environments there are unknown')
+  expect(left()).toEqual(['extra', 'two'])
+})
+
+it('a pass that read the records before the check ended leaves its result alone', async () => {
+  const hash = await approve({ list: 'sleep .2; ls "$HOME/envs"' }), real = store.envs
+  await check(hash)
+  const stale = await real()
   await settled()
-  const [r] = await store.envs(), files = (await store.envApproval('WEB', 'box'))!.files
-  await cut({ state: 'creating', files, made: Date.now(), endedAt: undefined })
+  await vi.waitFor(() => expect(marks()).toEqual([]))
   const ran: string[] = []
   onExec = (s) => { ran.push(s) }
-  await Promise.all([envTick(deps()), envTick(deps())])
-  expect([ran, (await last()).state, cache()]).toEqual([['destroy', 'list'], 'gone', [r!.id]])
-  // Past create's time it is not waited for, even if another program has its process id now.
-  const d = path.join(dir, '.cache/wherdr-env', r!.id)
-  fs.rmSync(path.join(d, 'stop')); fs.writeFileSync(path.join(d, 'pid'), String(process.pid))
-  await cut({ state: 'creating', files, made: Date.now() - 600_000, endedAt: undefined })
-  await envTick(deps())
-  expect((await last()).stuck).toBe('its create is still running there')
-  await cut({ made: Date.now() - 661_000, next: undefined })
-  await envTick(deps())
-  expect([(await last()).state, cache()]).toEqual(['gone', []])
+  let n = 0
+  await envTick({ ...deps(), store: { ...store, envs: async () => (n++ ? real() : stale) } })
+  expect([ran, (await last()).error]).toEqual([[], undefined])
 })
 
 it('runs nothing from a damaged record', async () => {

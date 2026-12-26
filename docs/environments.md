@@ -32,9 +32,6 @@ together, a file that is there twice counted twice. A link must point directly t
 
 - `version`: `1`.
 - `description`: optional, 200 characters at most.
-- `env`: optional, the names of the variables the scripts need from the computer they run on. Names
-  only, never a value; none starts with `WHERDR_`, and one that may hold a login (`…TOKEN`, `AWS_…`,
-  `…_URL`) is refused.
 
 ## Check and approve a project's recipes
 
@@ -60,19 +57,24 @@ cannot be reached says so). Then **Check recipe**, on an approved recipe, runs o
 `list`, `create`, `list`, `destroy` and `list` again, and says what failed. A computer that cannot run
 the recipe fails at the first `list`, with its reason, before anything is made.
 
-- Only your click runs it: an agent's token is refused, and no wake, automation or task runs one.
-- A record is saved before `create`, with the approved files. It stays open until `list` no longer
-  shows the environment. `destroy` gets the id of a record, never another one: what `list` shows
-  without a record is named, and left alone.
+- Only your click runs it, signed in: the [passkey lock](security.md) must be on. An agent's token is
+  refused, and no wake, automation or task runs one. It runs on the computer you see, or not at all.
+- A record is saved before anything runs, with the approved files. It stays open until `list` ran well
+  on the computer that made the environment and no longer shows it. A new computer with the same name
+  is not taken for it: wherdr keeps a folder there, `~/.local/state/wherdr-env/<id>`, until then.
+- `destroy` gets the id of a record, never another one. What `list` shows without a record is named,
+  left alone, and counted below; if a check leaves a new one, it fails.
 - wherdr restarted, the link lost, or `destroy` failed: the environment is removed as soon as it can
   be, tried again after 30 seconds, then less often, up to every 10 minutes, and the card says why it
-  is still there. A `create` still running there is waited for, never raced.
+  is still there, with the command that removes it by hand. A script still running there is waited for.
+- A computer that never comes back keeps its record open. Once you know the environment is gone, delete
+  `projects/envs/<id>.json` in wherdr's data folder.
 - Two environments at most exist at once, over all projects, until each is proven gone.
 
 ## What the scripts get and answer
 
 They run in a copy of the approved folder, with a clean environment: `HOME`, `PATH`, `LANG`,
-`XDG_RUNTIME_DIR`, the variables `recipe.json` names, and these. No login is passed on, but they run as
+`XDG_RUNTIME_DIR` and these, no other variable of the computer. No login is passed on, but they run as
 your user, so they can read your files.
 
 | Variable | |
@@ -88,7 +90,7 @@ your user, so they can read your files.
 - `destroy` has 2 minutes, gets only `WHERDR_INSTALL_ID` and `WHERDR_ENV_ID`, and succeeds when the
   environment is already gone.
 - `list` has 2 minutes, gets only `WHERDR_INSTALL_ID`, and prints the ids of this wherdr's
-  environments, one per line.
+  environments, one per line, and nothing else (letters, digits, `_`, `.`, `-`).
 - Past its time, a script and all it started are ended. More than 64 KB printed is a failure; of its
   errors, the end is kept.
 

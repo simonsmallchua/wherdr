@@ -1130,6 +1130,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     openEnv: (r: EnvRecord) => write(async () => {
       const all = await readAll<EnvRecord>(files.envs), mine = all.filter(x => x.project === r.project && x.recipe === r.recipe)
       if ((await fs.readdir(files.envs).catch(() => [])).filter(n => n.endsWith('.json')).length !== all.length) throw new HerdrError('refused', 'The record of an environment cannot be read: no other is made')
+      if (all.some(x => x.id === r.id)) throw new HerdrError('refused', 'Try again')
       if (mine.some(x => x.state !== 'gone')) throw new HerdrError('refused', 'This recipe\'s last environment is not gone yet')
       if (all.filter(x => x.state !== 'gone').length >= MAX_ENVS) throw new HerdrError('refused', `${MAX_ENVS} environments exist already: no other is made until one is gone`)
       await writeJson(path.join(files.envs, `${r.id}.json`), r)

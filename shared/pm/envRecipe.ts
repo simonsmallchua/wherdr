@@ -18,7 +18,6 @@ export interface EnvFile { path: string, size: number, mode: string, text?: stri
 export interface EnvRecipe {
   name: string
   description?: string
-  env?: string[] // variables of the computer it runs on its scripts ask for, by name
   files: EnvFile[]
   errors: WorkflowError[] // none: the recipe is valid
 }
@@ -28,9 +27,6 @@ export interface EnvRecipeView extends EnvRecipe { hash?: string, approved?: num
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
 const PATH_RE = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/
-const VAR_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
-// Names that usually hold a login: a recipe never gets one.
-const SECRET_RE = /TOKEN|SECRET|PASS|KEY|CREDENTIAL|AUTH|COOKIE|SESSION|DSN|_URL$|^(HC|HERDR|CLAUDE|ANTHROPIC|OPENAI|CODEX|GEMINI|OMP|GIT|GH|GITHUB|GITLAB|AWS|AZURE|GOOGLE|GCP|CLOUDSDK|CLOUDFLARE|CF|HCLOUD)_/i
 const LINK = '120000', FILE = '100644', PROGRAM = '100755'
 const isLink = (e: EnvEntry) => e.mode === LINK
 const isFile = (e?: EnvEntry) => e?.mode === FILE || e?.mode === PROGRAM
@@ -57,21 +53,18 @@ function linkError(e: EnvEntry, target: string | undefined, files: Map<string, E
   return isFile(files.get(to)) ? undefined : 'a link must point to a file of the recipe\'s folder'
 }
 
-function readSettings(text: string, errors: WorkflowError[]): Pick<EnvRecipe, 'description' | 'env'> {
+function readSettings(text: string, errors: WorkflowError[]): Pick<EnvRecipe, 'description'> {
   const bad = (message: string, path = ENV_FILE) => { errors.push({ path, message }) }
   let raw: unknown
   try { raw = JSON.parse(text) }
   catch { bad('not valid JSON'); return {} }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { bad('a JSON object'); return {} }
-  const { version, description, env, ...others } = raw as Record<string, unknown>
+  const { version, description, ...others } = raw as Record<string, unknown>
   if (version !== 1) bad('must be 1', `${ENV_FILE}: version`)
   for (const k of Object.keys(others)) bad('unknown field', `${ENV_FILE}: ${k.slice(0, 40)}`)
   const text200 = typeof description === 'string' && description.length <= 200
   if (description !== undefined && !text200) bad('text, up to 200 characters', `${ENV_FILE}: description`)
-  const names = Array.isArray(env) && env.length <= 20 && env.every((v): v is string => typeof v === 'string' && VAR_RE.test(v) && !/^WHERDR_/i.test(v))
-  if (env !== undefined && !names) bad('up to 20 variable names, without a value, none starting with WHERDR_', `${ENV_FILE}: env`)
-  for (const v of names ? env as string[] : []) if (SECRET_RE.test(v)) bad(`${v} may hold a login: a recipe never gets one`, `${ENV_FILE}: env`)
-  return { ...(text200 ? { description: description as string } : {}), ...(names ? { env: [...new Set(env as string[])] } : {}) }
+  return text200 ? { description: description as string } : {}
 }
 
 // contents: the text of each file and each link's target, by sha; none for one that is not text.

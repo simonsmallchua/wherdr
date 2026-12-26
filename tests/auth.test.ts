@@ -17,6 +17,14 @@ const withKey = (a: ReturnType<typeof createAuth>) => {
   a._db().credentials.push({ id: 'k1', publicKey: 'x', counter: 0, transports: [], name: 'iPhone', createdAt: '2026-01-01T00:00:00.000Z' })
 }
 
+it('signed in: a session behind a passkey, never an open app or a token', () => {
+  const a = createAuth({ dataDir: dir() })
+  const cookie = cookieValue(a._sessionCookie({ headers: {} }))
+  expect([a.isUnlocked({ headers: {} }), a.signedIn({ headers: {} }), a.signedIn({ headers: { cookie } })]).toEqual([true, false, false])
+  withKey(a)
+  expect([a.signedIn({ headers: { cookie } }), a.signedIn({ headers: {} }), a.signedIn({ headers: { cookie, authorization: 'Bearer x' } })]).toEqual([true, false, false])
+})
+
 describe('syncDir', () => {
   const fakeFs = () => ({ openSync: vi.fn(() => 7), fsyncSync: vi.fn(), closeSync: vi.fn() })
   it('fsyncs the folder on Linux and macOS, never on Windows', () => {

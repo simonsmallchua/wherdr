@@ -2,10 +2,11 @@
 // Check recipe makes one: it is removed at once, and stays recorded until it is proven gone.
 export type EnvState = 'checking' | 'creating' | 'destroying' | 'gone'
 // error: what failed first. stuck: why it is not gone yet, tried again at `next`.
+// byHand: the command that removes it, there. hash: the files it ran.
 // unlimited: the limits its create does not apply. strays: ids the computer lists that no record names.
 export interface EnvCheck {
-  id: string, recipe: string, machine: string, at: number, state: EnvState
-  error?: string, stuck?: string, next?: number, endedAt?: number, unlimited?: string[], strays?: string[]
+  id: string, recipe: string, hash: string, machine: string, at: number, state: EnvState
+  error?: string, stuck?: string, byHand?: string, next?: number, endedAt?: number, unlimited?: string[], strays?: string[]
 }
 export const ENV_LIMITS = { memory: 6144, cpus: 2, disk: 20 } // MB, processors, GB
 export const MAX_ENVS = 2 // at once, over all projects, until each is proven gone
