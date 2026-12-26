@@ -42,11 +42,12 @@ export const pastAgents = (plan: Pick<PlannedStep, 'holder'>[], at: number) => p
 
 // The task a start of `task` waits behind: a started task of the same project
 // that touches what `task` declared, with the paths in common. None: it may start.
-export function fileConflict(task: Task, tasks: Task[], merging: (t: Task) => boolean = () => false): { task: string, files: string[] } | undefined {
+// starting: a task not started yet whose worker is on its way.
+export function fileConflict(task: Task, tasks: Task[], merging: (t: Task) => boolean = () => false, starting: (id: string) => boolean = () => false): { task: string, files: string[] } | undefined {
   const mine = counted(task.files ?? [])
   if (!mine.length) return
   for (const other of tasks) {
-    if (other.id === task.id || other.project !== task.project || !holds(other, merging)) continue
+    if (other.id === task.id || other.project !== task.project || !(other.step?.started ? holds(other, merging) : starting(other.id))) continue
     const files = shared(mine, footprint(other))
     if (files.length) return { task: other.id, files: files.slice(0, 5) }
   }

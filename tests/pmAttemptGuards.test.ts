@@ -4,7 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { issueToken, noteTurn, runCommand } from '../server/utils/pmCoordinator'
 import { syncFiles } from '../server/utils/pmFiles'
 import { startTask } from '../server/utils/pmLaunch'
-import { setMemorySettings } from '../server/utils/pmMemory'
+import { startAttempts } from '../server/utils/pmAttemptStart'
+import { automationTick } from '../server/utils/pmAutomations'
+import { startHeld } from '../server/utils/pmMechanic'
+import { forgetMemory, setMemorySettings } from '../server/utils/pmMemory'
 import { wakeReleased } from '../server/utils/pmRelease'
 import { resumeTask, stopTask } from '../server/utils/pmStop'
 import { staleSnapshots } from '../shared/pm/context'
@@ -69,6 +72,18 @@ it('in a public repository, a report is scanned for leaks first: that attempt is
   expect([await r.states(), r.live()]).toEqual([['ready', 'ready'], []])
 }, 60_000)
 
+it('an attempt that renamed its branch is scanned from the commit it started at', async () => {
+  await r.store.setVisibility('CO', { value: 'public', at: 1, by: 'user' })
+  await r.start()
+  r.git(r.terms.t2!.cwd, 'branch', '-m', 'mine')
+  for (const t of ['t1', 't2']) { commit(t, 'a.ts', `const dir = "/${'home'}/jdoe/src"\n`); r.says(t, 'done') }
+  await r.tick()
+  expect([await r.states(), r.live()]).toEqual([['working', 'working'], ['t1', 't2']])
+  r.git(r.terms.t2!.cwd, 'rm', '-q', 'a.ts'); r.git(r.terms.t2!.cwd, 'commit', '-qm', 'gone')
+  r.says('t2', 'done'); await r.tick()
+  expect(await r.states()).toEqual(['working', 'ready'])
+}, 60_000)
+
 it.each([
   ['the setting is taken away', 'does not allow attempts', () => r.edit((t) => { delete t.taskTypes.simple!.attempts })],
   ['another task starts on its files', 'same files (a.ts)', async () => { await r.store.updateTask('CO-1', t => ({ ...t, files: ['a.ts'] })); await r.add('Other', { files: ['a.ts'] }); await startTask(r.deps(), 'CO-2', { by: 'user' }) }],
@@ -77,6 +92,41 @@ it.each([
   once('machine.exec', 'no branch $2', then)
   await expect(r.start()).rejects.toThrow(why)
   expect([(await r.task()).attempts, (await r.store.runs()).filter(x => x.task === 'CO-1')]).toEqual([undefined, []])
+}, 60_000)
+
+it('while git is read a task on its files is still in its setup: refused, no attempt starts', async () => {
+  await setup('true'); await r.store.updateTask('CO-1', t => ({ ...t, files: ['a.ts'] })); await r.add('Other', { files: ['a.ts'] })
+  let go!: () => void, other!: Promise<unknown>
+  once('machine.exec', 'no branch $2', async () => { const p = paused(); go = p.go; other = startTask(r.deps(), 'CO-2', { by: 'user' }); await p.at })
+  await expect(r.start()).rejects.toThrow('CO-1 waits for CO-2: same files (a.ts)')
+  go(); await other
+  expect([(await r.task()).attempts, r.live()]).toEqual([undefined, ['t1']])
+}, 60_000)
+
+it('a task that starts as the attempts are written waits behind them for its files', async () => {
+  await r.store.updateTask('CO-1', t => ({ ...t, files: ['a.ts'] })); await r.add('Other', { files: ['a.ts'] })
+  const deps = r.deps(), { promise: reads, resolve } = Promise.withResolvers<void>()
+  const asks = { ...r.deps(), store: { ...r.store, settledTasks: () => { resolve(); return r.store.settledTasks() } } }
+  let other!: Promise<{ sameFiles?: string }>
+  // CO-2 asks for the tasks once CO-1's last check is made, before what it gave is written.
+  deps.store = { ...r.store, updateTask: (id, change, log) => r.store.updateTask(id, async (t, all, now) => {
+    const next = await change(t, all, now)
+    if (next?.attempts && !other) { other = startTask(asks, 'CO-2', { by: 'user' }); await reads }
+    return next
+  }, log) }
+  await startAttempts(deps, 'CO-1', user, 'user', 2)
+  expect([(await other).sameFiles, await r.states(), r.live()]).toEqual(['CO-1', ['working', 'working'], ['t1', 't2']])
+}, 60_000)
+
+it.each([
+  ['the user\'s', { holder: 'none', ends: 'user', userLabel: 'Go' } as const],
+  ['one of wherdr\'s own actions', { ends: 'action', action: { kind: 'git.land', target: 'dev' } } as const],
+])('a workflow that makes the step its attempts are at %s is refused, nothing saved', async (_what, as) => {
+  await r.start()
+  const before = (await r.store.savedWorkflow('CO'))!, simple = before.taskTypes.simple!, at = (await r.task()).step!.at
+  const steps = simple.steps.flatMap((s, i) => i === at ? [{ id: s.id, column: s.column, ...as }, { ...s, id: 'implement' }] : [s])
+  await expect(r.store.saveWorkflow('CO', { ...before, taskTypes: { ...before.taskTypes, simple: { ...simple, steps } } })).rejects.toThrow('ends with its report any more, where CO-1 runs its attempts')
+  expect(await r.store.savedWorkflow('CO')).toEqual(before)
 }, 60_000)
 
 it('a workflow without the step its attempts are at is refused, nothing saved; one that only moves it is taken', async () => {
@@ -118,6 +168,34 @@ it('an ordinary task still in its setup has its place too', async () => {
   expect(r.live()).toEqual(['t1'])
 }, 60_000)
 
+it('an attempt placed while the engine places a waiting task has the machine; that task waits on', async () => {
+  await setMemorySettings(r.machine, { maxAgents: 1 }); await r.add('Other')
+  await r.store.updateTask('CO-2', t => ({ ...t, held: 'Waits for room', machineWait: r.machine }))
+  forgetMemory(r.machine)
+  once('machine.exec', 'cat /proc/meminfo', () => r.start())
+  await startHeld(r.deps())
+  expect([await r.states(), r.live(), (await r.task('CO-2')).state]).toEqual([['working', 'held'], ['t1'], 'todo'])
+  await startHeld(r.deps())
+  expect([r.live(), (await r.task('CO-2')).held]).toEqual([['t1'], expect.stringContaining('cap 1')])
+}, 60_000)
+
+it('a scheduled task placed as an attempt takes the machine waits, and says so', async () => {
+  await setMemorySettings(r.machine, { maxAgents: 1 }); const now = Date.now()
+  await r.store.changeAutomations('CO', f => ({ file: { ...f, automations: [{ id: 'daily', name: 'Daily', prompt: 'x', on: true, schedule: '* * * * *', last: now - 120_000 }] }, out: 0 }))
+  forgetMemory(r.machine)
+  once('machine.exec', 'cat /proc/meminfo', () => r.start())
+  expect(await automationTick(r.deps(), now)).toEqual(['CO-2'])
+  expect([await r.states(), r.live(), (await r.task('CO-2')).held]).toEqual([['working', 'held'], ['t1'], expect.stringContaining('took its place')])
+}, 60_000)
+
+it('a task that starts while an attempt is placed has the machine; the attempt waits', async () => {
+  await setMemorySettings(r.machine, { maxAgents: 1 }); await r.add('Other')
+  forgetMemory(r.machine)
+  once('machine.exec', 'cat /proc/meminfo', () => startTask(r.deps(), 'CO-2', { by: 'user' }))
+  await r.start()
+  expect([await r.states(), r.live()]).toEqual([['held', 'held'], ['t1']])
+}, 60_000)
+
 it('stopped and archived while its worktree is set up: no agent starts', async () => {
   await setup('true')
   const { at, go } = paused(), one = r.start()
@@ -130,6 +208,16 @@ it('stopped as its terminal opens: the agent ends at once', async () => {
   once('terminal.run', '', () => stopTask(r.deps(), 'CO-1', user, 'enough', 'user'))
   await r.start()
   expect([Object.keys(r.terms), r.live(), (await r.store.runs()).map(x => x.state), (await r.task()).stopped?.why]).toEqual([['t1'], [], ['ended'], 'enough'])
+}, 60_000)
+
+it('stopped as its terminal opens, and where it runs never said: found by its label and ended, once its machine answers', async () => {
+  once('terminal.run', '', async () => { await stopTask(r.deps(), 'CO-1', user, 'enough', 'user'); r.mute = true })
+  await r.start()
+  r.mute = false
+  expect([r.live(), (await r.store.runs()).map(x => [x.state, x.terminal])]).toEqual([['t1'], [['ended', undefined]]])
+  r.online = false; await r.tick()
+  r.online = true; await r.tick()
+  expect(r.live()).toEqual([])
 }, 60_000)
 
 it('a stop while the changed files are read stays', async () => {

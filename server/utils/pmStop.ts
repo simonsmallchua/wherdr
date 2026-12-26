@@ -2,7 +2,7 @@
 // stay), takes a stopped one up again, and removes one never started. Never
 // merges, never deletes a branch; Archive removes the worktree (pmCleanup.ts).
 import { HerdrError } from './herdr'
-import { startTask, type PmLaunchDeps } from './pmLaunch'
+import { RoomTaken, startTask, type PmLaunchDeps } from './pmLaunch'
 import { cleanTask } from './pmCleanup'
 import { initialState, onEvent } from '../../shared/pm/steps'
 import { archivedStep, continueText, doneTurnRepair, stepShapeRepair, handoverText, removeRefusal, resumeRefusal, stopRefusal, stoppedTask, type Resume, type Stopper } from '../../shared/pm/stop'
@@ -86,7 +86,8 @@ export async function removeTask(deps: Pick<PmLaunchDeps, 'store'>, id: unknown,
   return { removed: task.id }
 }
 
-export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, by: Stopper, logBy: string, placed = false): Promise<Task> {
+// taken: startTask's `room`, when a placement gave it one.
+export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, by: Stopper, logBy: string, placed = false, taken?: number): Promise<Task> {
   const { store } = deps
   const { task, plan, project } = await load(deps, id)
   const s = task.step!
@@ -128,7 +129,10 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
   const resume = kept.session ? { resume: { session: kept.session, text: paused ? roomResumeText(room!) : continueText(task, worker!.instructions), program: worker!.program, agent: worker!.agent, model: worker!.model } } : {}
   // Paused, not stopped: still working, its worker started again (the same conversation when it can).
   if (paused) await store.saveTask(going)
-  let started = await startTask(deps, task.id, { handover, by: logBy, ...(paused ? { revive: true as const } : {}), ...resume })
+  let started = await startTask(deps, task.id, { handover, by: logBy, room: taken, ...(paused ? { revive: true as const } : {}), ...resume }).catch(async (e) => {
+    if (paused && e instanceof RoomTaken) await store.saveTask(task) // paused still
+    throw e
+  })
   if (paused) {
     if (started.state !== 'working') started = await store.saveTask({ ...started, parked: room })
     else clearRoomWait(task.id, room!.on)

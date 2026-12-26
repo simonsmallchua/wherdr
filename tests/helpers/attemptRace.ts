@@ -24,6 +24,7 @@ export class Race {
   store: PmStore = createPmStore(path.join(this.root, 'data'))
   online = true
   ram = 64
+  mute = false // herdr-core starts the terminal, and its answer never comes
   terms: Record<string, Term> = {}
   before?: (method: string, p: Record<string, unknown>, script: string) => unknown
   constructor(public machine: string) {}
@@ -38,7 +39,7 @@ export class Race {
     const argv = (p.argv ?? []) as string[]
     await this.before?.(method, p, argv[argv.indexOf('-c') + 1] ?? '')
     const { terms, ram } = this, t = terms[String(p.terminal)]
-    if (method === 'terminal.run') { const a = `t${Object.keys(terms).length + 1}`; terms[a] = { ...p, state: 'running' } as unknown as Term; return { address: a } }
+    if (method === 'terminal.run') { const a = `t${Object.keys(terms).length + 1}`; terms[a] = { ...p, state: 'running' } as unknown as Term; if (this.mute) throw new CoreError('timeout', 'no answer'); return { address: a } }
     if (method === 'terminal.get') { if (!t) throw new CoreError('not_found', 'gone'); return t }
     if (method === 'terminal.kill') { t!.state = 'finished'; return {} }
     if (method === 'terminal.send') { (t!.sent ??= []).push(String(p.text)); return {} }

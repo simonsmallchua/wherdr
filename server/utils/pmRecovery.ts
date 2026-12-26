@@ -19,11 +19,11 @@ import { machineOn } from './coreCreate'
 import { HerdrError } from './herdr'
 import { hearsWakes } from './pmCoordinatorRest'
 import { limitOf, readAccounts, type IncidentDeps } from './pmIncidents'
-import { exec, startTask, type PmLaunchDeps } from './pmLaunch'
+import { RoomTaken, exec, startTask, type PmLaunchDeps } from './pmLaunch'
 import { killTerminal } from './pmProcs'
 import { keptSession, lostNote } from './pmSession'
 import { holdStart, paceOf, placeFor } from './pmPlace'
-import { forgetMemory } from './pmMemory'
+import { forgetMemory, placesTaken } from './pmMemory'
 import { coordinatorKey } from '../../shared/pm/workspace'
 import { keptHolds, resumedByCore, type KeptTerminal } from '../../shared/pm/programResume'
 import { LABEL } from '../../shared/pm/run'
@@ -158,7 +158,7 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
       if (stuck.terminal) await killTerminal(deps, stuck.terminal).catch(() => {})
       await store.saveRun({ ...stuck, state: 'ended', endedBy: 'exit' })
     }
-    const placed = await placeFor(deps, t, { waits: (await paceOf(store, p, t, now)).waits })
+    const { waits } = await paceOf(store, p, t, now), room = placesTaken.attempts, placed = await placeFor(deps, t, { waits })
     if ('hold' in placed) {
       if (isThrottleHold(placed.hold) || t.state === 'todo') {
         await holdStart(store, t, 'engine', placed.hold)
@@ -171,8 +171,10 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
     forgetMemory(placed.machine)
     // Not waiting any more: a failed start is the user's, never tried again in a loop.
     const fresh = await store.saveTask({ ...t, held: undefined, recovery: { ...r, waits: undefined, resumedAt: now } })
+    // Its place was taken meanwhile: as it was, for the next tick.
+    const again = async (e: Error) => { if (e instanceof RoomTaken) await store.saveTask(t); throw e }
     if (!r.run || !worker) {
-      const res = await startTask(deps, t.id, { on: placed.machine }).catch((e: Error) => (e instanceof HerdrError && e.code === 'busy' ? null : store.saveTask({ ...fresh, state: 'waiting', waiting: e.message })))
+      const res = await startTask(deps, t.id, { on: placed.machine, room }).catch(again).catch((e: Error) => (e instanceof HerdrError && e.code === 'busy' ? null : store.saveTask({ ...fresh, state: 'waiting', waiting: e.message })))
       if (!res) continue
       // Out of reach again: held by machineHold (its log says so).
       if (res.state !== 'working' && (res.recovery?.waits || res.machineWait)) continue
@@ -187,7 +189,7 @@ export async function resumeInterrupted(deps: IncidentDeps, now = Date.now()) {
     const session = kin.session ? { session: kin.session, text: said ?? resumeText(r, worker.instructions), program: worker.program, agent: worker.agent, model: worker.model } : undefined
     const handover = handoverText({ ...fresh, stopped: { by: 'the engine', why: interruptedWhy(r), at: now } }, plan, worker.branch)
       + (said && !session ? `\nWhat to do now:\n\n${said}\n` : '')
-    const res = await startTask(deps, t.id, { handover, ...(session ? { resume: session } : {}) }).catch(async (e: Error) => {
+    const res = await startTask(deps, t.id, { handover, room, ...(session ? { resume: session } : {}) }).catch(again).catch(async (e: Error) => {
       // Started another way meanwhile (the user, the coordinator): nothing to do.
       if (e instanceof HerdrError && e.code === 'busy') return null
       // Its machine out of reach again: not a failed resume, it waits for the engine still (no wake).

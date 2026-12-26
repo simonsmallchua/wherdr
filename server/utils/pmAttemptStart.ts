@@ -11,7 +11,7 @@ import { parseBlockedOn } from '../../shared/pm/park'
 import { DONE_CMD } from '../../shared/pm/advance'
 import { allowedMachines, cloneOn, type Project } from '../../shared/pm/project'
 import { showIds } from '../../shared/pm/projectKey'
-import { startBase, taskPlan, workerPlan, type Run, type Task } from '../../shared/pm/run'
+import { LABEL, startBase, taskPlan, workerPlan, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { initialState, onEvent } from '../../shared/pm/steps'
 import { notStarted, type Stopper } from '../../shared/pm/stop'
 import { isPublic, leakText } from '../../shared/pm/visibility'
@@ -21,7 +21,7 @@ import { homeOf } from './coreCreate'
 import { HerdrError } from './herdr'
 import { placeAttempt, startCommit } from './pmAttempts'
 import { mergingOf, oneStart, runOn, startTask, type PmLaunchDeps, type StartOpts } from './pmLaunch'
-import { atWork, forgetMemory, startingOn } from './pmMemory'
+import { atWork, forgetMemory, placesTaken, startingOn, workerStarting } from './pmMemory'
 import { placeFor } from './pmPlace'
 import { killTerminal } from './pmProcs'
 import { noteSession } from './pmSession'
@@ -47,7 +47,7 @@ async function opening(task: Task, t: Template | null, p: Project | undefined, t
   if (chain) no(chain)
   const plan = taskPlan(t, task, p), first = onEvent(plan, initialState(), { kind: 'start' }, Date.now()).state, step = plan[first.at]
   if (step?.holder !== 'worker' || step.ends !== 'report') no(`Task type "${task.type}" does not begin with a worker's step that ends with its report`)
-  const same = fileConflict(task, tasks, merging)
+  const same = fileConflict(task, tasks, merging, workerStarting)
   if (same) no(`${id} waits for ${same.task}: same files (${same.files.join(', ')})`)
   const agents: string[] = []
   const list = ATTEMPTS.slice(0, count).map((key, i): Attempt => {
@@ -197,12 +197,13 @@ function inPlaceTurn<T>(fn: () => Promise<T>): Promise<T> {
 
 // Where this attempt goes, its place there taken until `started` is called; else what it waits for.
 async function place(d: PmLaunchDeps, task: Task, a: Attempt): Promise<{ hold: string, on?: string, started?: () => void }> {
-  const placed = await placeFor(d, attemptTask(task, a.key), { starting: true })
+  const workers = placesTaken.workers, placed = await placeFor(d, attemptTask(task, a.key), { starting: true })
   if ('hold' in placed) return { hold: placed.hold }
   const on = placed.machine
   // Too big for any machine, it runs anyway, but only where no other agent does.
   const beside = placed.anyway ? await atWork(d.store, on, true) : []
   if (beside.length) return { hold: beside.some(x => x.task === task.id) ? 'Waits for another attempt to end: no machine has room for two' : 'Waits for the agents at work to end: no machine has room for it beside them' }
+  if (workers !== placesTaken.workers) return place(d, task, a) // a task's worker took a place meanwhile
   forgetMemory(on) // the next one is placed with this one counted
   return { hold: '', on, started: startingOn({ task: task.id, machine: on, agent: a.prefs?.agent ?? 'attempt', key: a.key }) }
 }
@@ -226,7 +227,7 @@ export async function endAttempt(deps: PmLaunchDeps, run: Run, said: string) {
   const { task, p } = await store.taskWorkflow(run.task)
   // A public repository with no leak check of its own: scanned first, where this attempt works, as any worker's report.
   if (ready && attemptAtWork(task, key) && p && isPublic(p)) {
-    const leaks = await branchLeaks(deps, runOn(deps, run), run)
+    const leaks = await branchLeaks(deps, runOn(deps, run), run, task!.attempts!.from)
     if (leaks.length) {
       await deps.call('terminal.send', { terminal: run.terminal, text: showIds([p], `${leakText(leaks)}\n\nWhen done: ${DONE_CMD}`) }, 30000)
       return void await note(deps, run.task, key, {}, `leak scan, ${leaks.length} finding(s)`)
@@ -238,6 +239,16 @@ export async function endAttempt(deps: PmLaunchDeps, run: Run, said: string) {
   await note(deps, run.task, key, { state: ready ? 'ready' : 'failed', why }, [ready ? 'ready' : 'failed', why].filter(Boolean).join(', '))
   await killTerminal(deps, r.terminal!)
   await store.saveRun({ ...r, state: 'ended', endedBy: ready ? 'released' : 'stopped', endedAt: Date.now() })
+}
+
+// Agents of attempts that ended before herdr-core said where they run (its answer to the launch was lost): found by
+// their run's label, at whichever tick they show up, also after a restart of wherdr or once their machine is back.
+export async function endLateAttempts(deps: PmLaunchDeps, terminals: LabelledTerminal[]) {
+  const runs = await deps.store.runs()
+  for (const x of terminals.filter(t => t.state !== 'finished')) {
+    const run = runs.find(r => r.id === x.labels?.[LABEL.run])
+    if (run?.variant && run.state === 'ended') await killTerminal(deps, x.address).then(() => { x.state = 'finished' }, () => {})
+  }
 }
 
 // Every tick: attempts whose agent is gone, those that waited for room, and the end of the last one.

@@ -59,24 +59,25 @@ export async function ensureVisibility(deps: Deps, p: Project, fetcher?: typeof 
 }
 
 // The worktree's own leak check (ownLeakCheck), and with diff, the lines its
-// branch adds (git diff -U0 since it started).
+// branch adds (git diff -U0 since it started, or since the commit $4: whatever its branch is named now).
 export const LEAK_READ_SCRIPT = `cd "$1" 2>/dev/null || exit 1
 cat package.json 2>/dev/null; echo; echo "${SEP}"
 ls -A; h=$(git rev-parse --git-path hooks/pre-commit 2>/dev/null); [ -n "$h" ] && [ -x "$h" ] && echo .git-hook; echo "${SEP}"
 [ "$3" = diff ] || exit 0
-s=$(git config "branch.$2.wherdrstart")
+[ -z "$4" ] || git cat-file -e "$4^{commit}" 2>/dev/null || exit 1
+s=\${4:-$(git config "branch.$2.wherdrstart")}
 git diff -U0 --no-color \${s:+"$s"} HEAD 2>/dev/null | head -c 4000000`
 
-export async function readLeakCheck(deps: CoreAdminDeps, on: string | undefined, run: { worktree: string, branch: string }, diff = false) {
-  const r = await exec(deps, on, LEAK_READ_SCRIPT, [run.worktree, run.branch, diff ? 'diff' : ''])
+export async function readLeakCheck(deps: CoreAdminDeps, on: string | undefined, run: { worktree: string, branch: string }, diff = false, from = '') {
+  const r = await exec(deps, on, LEAK_READ_SCRIPT, [run.worktree, run.branch, diff ? 'diff' : '', from])
   // Unread: never a silent pass (the signal is tried again at the next tick).
   if (r.code !== 0) throw new HerdrError('core', 'Could not read the task\'s worktree for the leak scan')
   const [pkg = '', names = '', d = ''] = r.out.split(new RegExp(`${SEP}\\n?`))
   return { check: ownLeakCheck(pkg, names.split('\n').map(n => n.trim())), diff: d }
 }
 
-// What the engine's own scan finds in the branch; nothing in a repository with a check of its own.
-export async function branchLeaks(deps: CoreAdminDeps, on: string | undefined, run: { worktree: string, branch: string }) {
-  const own = await readLeakCheck(deps, on, run, true)
+// What the engine's own scan finds in the branch; nothing in a repository with a check of its own. from: the commit it started at, when known.
+export async function branchLeaks(deps: CoreAdminDeps, on: string | undefined, run: { worktree: string, branch: string }, from?: string) {
+  const own = await readLeakCheck(deps, on, run, true, from)
   return own.check === undefined ? scanDiff(own.diff) : []
 }

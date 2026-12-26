@@ -453,12 +453,14 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     const { list, i } = await findProject(key)
     const p = list[i]!
     for (const task of (await tasks()).filter(x => x.project === p.key && x.step)) {
-      const moved = replan(taskPlan(before, task, p), taskPlan(after, task, p), task.step!, Date.now())
-      if (!moved) continue
+      const old = taskPlan(before, task, p), plan = taskPlan(after, task, p)
       if (check) {
-        if (racing(task) && moved.from !== moved.to) throw new HerdrError('refused', `This workflow has no step "${moved.from}" any more, where ${task.id} runs its attempts: stop and archive ${task.id} first`)
+        const at = old[task.step!.at]?.id, kept = plan.find(s => s.id === at)
+        if (racing(task) && (kept?.holder !== 'worker' || kept.ends !== 'report')) throw new HerdrError('refused', `This workflow has no worker's step "${at}" that ends with its report any more, where ${task.id} runs its attempts: stop and archive ${task.id} first`)
         continue
       }
+      const moved = replan(old, plan, task.step!, Date.now())
+      if (!moved) continue
       const text = moved.from === moved.to ? `workflow changed: still at ${moved.to}` : `workflow changed: ${moved.from} is gone, on to ${moved.to}`
       await writeTask({ ...task, step: moved.state, log: [...(task.log ?? []), { at: Date.now(), by: 'engine', text }].slice(-200) })
     }
@@ -646,6 +648,8 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       return { projects: effectiveProjects(list), tasks: rows, workflows: new Map(pairs) }
     }),
     readWorkflowSnapshot: <T>(fn: (store: typeof snapshot) => Promise<T>) => read(() => fn(snapshot)),
+    // The tasks once every write asked for before is done: what one of those wrote is in them.
+    settledTasks: () => write(tasks),
     // Register before leaving the snapshot. A rename refuses rather than
     // waiting on an active launch that may itself be waiting on a store write.
     withWorkflowPlan: async <T>(key: string, fn: () => Promise<T>): Promise<T> => {

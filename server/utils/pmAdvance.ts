@@ -44,7 +44,7 @@ import { isNoChange, noChangeCmd, noChangeText, parseNoChange, skippedByNoChange
 import { isNeedsHuman } from '../../shared/pm/needsHuman'
 import { needsHumanReport } from './pmNeedsHuman'
 import { blockedOn } from './pmPark'
-import { endAttempt } from './pmAttemptStart'
+import { endAttempt, endLateAttempts } from './pmAttemptStart'
 import { holdStart, throttleFor } from './pmPlace'
 import { forgetMemory } from './pmMemory'
 import { throttleOf } from '../../shared/pm/throttle'
@@ -143,6 +143,7 @@ export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
   const list = await deps.call<CoreList>('terminal.list', { all: true, labels: { [LABEL.install]: await store.install() } }, 8000)
   const { terminals } = list
   const alive = (r?: Run) => (r?.terminal && r.state !== 'ended' ? terminals.find(x => x.address === r.terminal && x.state !== 'finished') : undefined)
+  await endLateAttempts(deps, terminals).catch(() => {})
   await endDuplicates(deps, terminals).catch(() => {})
   // An agent killed, crashed or gone with its machine while wherdr runs: an incident (an agent that exited with 0 ended on its own).
   const gone = (await store.runs()).filter(r => r.terminal && r.state !== 'ended' && !alive(r) && terminals.find(x => x.address === r.terminal)?.exit_code !== 0)
