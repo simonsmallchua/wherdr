@@ -125,10 +125,10 @@ describe('a place per attempt', () => {
     fs.rmSync(dir, { recursive: true })
     // Its own, switched away from: to a branch from elsewhere, a copy, no branch, another attempt's.
     await place('b', from); moveBase(); git(dir, 'fetch', '-q'); git(dir, 'branch', '-c', 'copy')
-    for (const to of [['-c', 'mine', 'origin/main'], ['-c', 'same', from], ['copy'], ['--detach'], ['task/CO-1.c']]) {
-      git(dir, 'switch', '-q', ...to); await refused('its folder holds another branch\'s work')
-    }
-    git(dir, 'switch', '-q', 'mine'); git(dir, 'branch', '-D', 'task/CO-1.b') // gone, yet not renamed
+    for (const to of [['-c', 'mine', 'origin/main'], ['-c', 'same', from], ['copy'], ['--detach'], ['task/CO-1.c']]) { git(dir, 'switch', '-q', ...to); await refused('its folder holds another branch\'s work') }
+    git(dir, 'branch', '-m', 'task/CO-1.b', 'fix/mine'); git(dir, 'branch', '-c', 'fix/mine', 'backup')
+    for (const to of ['mine', 'copy', 'backup']) { git(dir, 'switch', '-q', to); await refused('its folder holds another branch\'s work') }
+    git(dir, 'switch', '-q', 'fix/mine'); await place('b', from); fs.rmSync(path.join(repo, '.git/logs/refs/heads/fix/mine')) // git cannot tell any more
     await refused('its folder holds another branch\'s work')
   })
 
