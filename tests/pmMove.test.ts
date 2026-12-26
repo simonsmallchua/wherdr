@@ -17,6 +17,7 @@ import { resumeTask, stopTask } from '../server/utils/pmStop'
 import { DEFAULT_AUTOPILOT } from '../shared/pm/autopilot'
 import { PRIVATE_FILES_SCRIPT, PRIVATE_TEXT, carried, conversationFile, movedLine } from '../shared/pm/carry'
 import { github } from '../shared/pm/examples'
+import { readyRows } from './helpers/readyRows'
 import type { MachineInfo } from '../shared/types'
 
 // Two machines, each a home folder with a clone of one bare origin: every git
@@ -60,7 +61,7 @@ const call = async (method: string, p: Record<string, unknown>) => {
   if (method !== 'machine.exec') return {}
   const [cmd, ...args] = p.argv as string[], script = args[1]!
   const answer = (out: string) => ({ code: 0, stdout: Buffer.from(out).toString('base64') })
-  if (script.includes('wherdr-ready-check')) return answer(ready.replace('ORIGIN', path.join(root, 'origin.git')))
+  if (script.includes('wherdr-ready-check')) return answer(ready === 'clone missing' ? ready : readyRows(p.argv as string[], ready.replace('ORIGIN', path.join(root, 'origin.git'))))
   if (script.includes('command -v "$')) return answer('claude\nomp\ncodex')
   if (script.includes('MemAvailable') || (script.includes('ps -') && !/worktree|claude\/sessions/.test(script))) return answer('')
   const r = spawnSync(cmd!, args, { env: { ...env, HOME: p.on ? homes.b : homes.host }, maxBuffer: 8e6, input: Buffer.from(String(p.input ?? ''), 'base64') })

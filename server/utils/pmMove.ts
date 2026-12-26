@@ -205,7 +205,7 @@ async function carry(deps: PmLaunchDeps, task: Task, move: Move, worker: Run, cl
     step = 'pushing its branch'
     await run(deps, source, MOVE_PUSH_SCRIPT, [worker.worktree, worker.branch, work.head], LONG)
     step = `making its worktree on ${move.toLabel}`
-    const { on } = machineOn(deps, move.to)
+    const on = runOn(deps, { machine: move.to })
     const home = await homeOf(deps, on), paths = taskPaths(home, task.id, worker.branch, pmDir())
     // Recorded first: a worktree made by a call whose answer is lost is this move's too (removed only when clean).
     if ((await exec(deps, on, '[ -e "$1" ]', [paths.worktree])).code === 1) await note({ made: { repo: clone, worktree: paths.worktree, head: work.head } })

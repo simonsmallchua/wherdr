@@ -48,10 +48,12 @@ async function probe(run: Run, p: Project, t: Template | null, task: Task | unde
   const programs = t && as ? [...new Set([workerPlan(t, as, named), reviewerPlan(t, as, undefined, named)].flatMap(x => ('program' in x ? [x.program] : [])))] : []
   const gh = !!t && !!as && taskPlan(t, as, p).some(s => s.action?.kind.startsWith('github.'))
   const base = as ? taskBase(as, p) ?? '' : p.base ?? ''
-  const args = [clone, base, visual ? wherdr : '', gh ? '1' : '0', visual ? '1' : '0', needsRelay(t, task) ? '1' : '0', ...programs]
+  const reach = visual ? wherdr : '', relay = needsRelay(t, task)
+  const args = [clone, base, reach, gh ? '1' : '0', visual ? '1' : '0', relay ? '1' : '0', ...programs]
+  const need = ['clone', 'fetch', 'push', ...(gh ? ['gh'] : []), ...(relay ? ['relay'] : []), ...programs.map(x => `agent:${x}`), 'pm', 'disk', ...(reach ? ['reach'] : []), ...(visual ? ['browsers'] : [])]
   const r = await run(`${PATH_SETUP}\nWHERDR_PM_DIR=${shq(pmDir())}\n${READY_SCRIPT}`, args, 90).catch(() => ({ code: null, out: '' }))
-  const ready = readyOf(r.out, origin), cut = ready.items.length ? readyCut(r) : undefined
-  return { ...ready, cut: cut && `the check did not finish (${cut})` }
+  const ready = readyOf(r.out, origin), cut = ready.items.length ? readyCut(r, need) : undefined
+  return { ...ready, cut: cut && `the check is not complete (${cut})` }
 }
 
 // What a program said in an environment, in words of our own: its text can hold a login (an address rewritten by the user's .gitconfig).

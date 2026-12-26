@@ -54,6 +54,7 @@ import { eventOf, stateChanges, type TaskStateName } from '../../shared/pm/onSta
 import { FEATURE, SHARED_FIELDS, backToWorkspace, effectiveProject, followShared, isSharedField, cleanWorkspaceFields, effectiveProjects, liftShared, needsSink, sinkShared, isWorkspace, memberOverrides, ownWorkflow, workflowOverrides, effectiveWorkflow, sharedSetup, workspaceErrors, workspaceOf, workspaceTaskError, removeRefusal } from '../../shared/pm/workspace'
 import type { MapFile } from '../../shared/pm/workspaceMap'
 import { DATA_DIR } from './env'
+import { NotAFolder, inDir, removeIn } from './anchoredDir'
 import { writeFileAtomic, writeJsonAtomic } from './atomicWrite'
 import type { EnvApproval } from './pmEnvTrust'
 import type { EnvRecord, EnvStrays } from './pmEnvironment'
@@ -1135,7 +1136,8 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       const why = removeRefusal(list[i]!.key, list, await tasks())
       if (why) throw new HerdrError('refused', why)
       const [gone] = list.splice(i, 1)
-      await fs.rm(path.join(files.envFiles, envFolder(gone!)), { recursive: true, force: true }) // first: cut here, no login stays behind
+      // First: cut here, no login stays behind. An env-files that is a link holds nothing of ours: its files were never sent.
+      await inDir(files.envFiles, at => removeIn(at, envFolder(gone!))).catch((e) => { if (!(e instanceof NotAFolder)) throw e })
       await saveProjects(list)
       await dropEnvApprovals(gone!.key)
     }),

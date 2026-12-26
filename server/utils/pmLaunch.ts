@@ -31,7 +31,7 @@ import { showIds, shownKey, shownTaskId } from '../../shared/pm/projectKey'
 import { namedAgents } from './settings'
 import { agentsMissing } from '../../shared/pm/namedAgents'
 import { LABEL, TMP_DIR, WS_FILES_SCRIPT, parseWsFiles, wsFilesSection, agentEnv, agentLine, isAuthFailure, instructionsText, shotStep, startBase, taskPlan, workflowBaseNote, missingBaseNote, startMissing, reconcile, runLabels, sameAgent, taskPaths, tmpDirs, tmpRefusal, taskAgents, workerPlan, type Run, type Task } from '../../shared/pm/run'
-import { ownLast, racingRefusal, type AttemptKey } from '../../shared/pm/attempts'
+import { ownLast, racingRefusal, taskWorker, type AttemptKey } from '../../shared/pm/attempts'
 import { isOpen, type Incident, type Recovery } from '../../shared/pm/incident'
 import { recordGone, type CoreList } from './pmIncidents'
 import { interruptTask } from './pmRecovery'
@@ -339,8 +339,11 @@ export function wherdrBase(machine: string, origin = '', appUrl = process.env.AP
 
 // The herdr-core target of the machine a run is on (undefined: the wherdr
 // host). Everything done for a started task goes there, never to the project's
-// machine. Throws when that machine is unknown or unreachable.
-export const runOn = (deps: Pick<CoreAdminDeps, 'machines'>, run: Pick<Run, 'machine'>) => machineOn(deps, run.machine).on
+// machine. Throws when that machine is unknown or unreachable, or its name now a temporary one's.
+export function runOn(deps: Pick<CoreAdminDeps, 'machines'>, run: Pick<Run, 'machine'>) {
+  noTemporary(deps, [run.machine])
+  return machineOn(deps, run.machine).on
+}
 
 // The task and role of each agent being started now: a second start of the
 // same one, from anywhere (user, coordinator, the engine's chain, a held start,
@@ -494,7 +497,11 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   const s = task.step
   const steps = s?.started && !s.done ? taskPlan(t, task, p) : undefined
   const held = steps?.[s!.at]
-  if (held && held.holder !== 'worker' && !revive) {
+  const back = held && held.holder !== 'worker' && !revive
+  // Such a step goes on where its worker was, as the advance pass does (context in pmAdvance.ts).
+  const there = back ? taskWorker(await store.runs(), task) : undefined
+  try { noTemporary(deps, [there?.machine ?? placed.machine]) } catch (e) { return wait(store, task, (e as Error).message) }
+  if (back) {
     const { told: _told, ...step } = actAgain(steps!, s!, Date.now())
     const saved = await store.saveTask({ ...task, state: 'working', waiting: undefined, waitKind: undefined, stopped: undefined, held: undefined, sameFiles: undefined, machineWait: undefined, startWait: undefined, step })
     return noteBack(store, saved, taskPlan(t, saved, p), by, `started again by the ${by}`)
@@ -504,7 +511,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   if (live) throw new HerdrError('busy', `This task's worker is still running (${live.program} ${live.model}): stop the task first`)
   const { machine } = placed
   let on: string | undefined, label = ''
-  try { noTemporary(deps, [machine]); ({ on, m: { label } } = machineOn(deps, machine)) } catch (e) {
+  try { ({ on, m: { label } } = machineOn(deps, machine)) } catch (e) {
     if (by === 'engine' && !revive && !asRead.step?.started && outOfReach(e)) throw e // startTask holds it
     return wait(store, task, (e as Error).message)
   }

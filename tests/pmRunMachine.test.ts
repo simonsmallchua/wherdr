@@ -23,6 +23,7 @@ import { interrupted } from '../shared/pm/recovery'
 import { DEFAULT_AUTOPILOT } from '../shared/pm/autopilot'
 import { boardLanes, cardOf, cardStatus, toHandle } from '../shared/pm/board'
 import type { Run, Task } from '../shared/pm/run'
+import { readyRows } from './helpers/readyRows'
 
 vi.mock('../server/utils/coreAdminDeps', () => ({ coreAdminDeps: () => deps() }))
 vi.mock('../server/utils/pmStore', async original => ({ ...(await original<object>()), pmStore: () => store() }))
@@ -49,7 +50,7 @@ const call = async (method: string, p: Record<string, unknown>) => {
   if (method !== 'machine.exec') return {}
   const script = (p.argv as string[])[2]!
   if (script === CAPACITY_SCRIPT) return { code: 0, stdout: Buffer.from(capacity).toString('base64') }
-  if (script.includes('wherdr-ready-check')) return { code: 0, stdout: Buffer.from(ready).toString('base64') }
+  if (script.includes('wherdr-ready-check')) return { code: 0, stdout: Buffer.from(readyRows(p.argv as string[], ready)).toString('base64') }
   const out = script.includes('get-url origin') ? 'git@github.com:o/r.git' : script.includes('command -v') ? 'claude' : script === SIGNAL_READ_SCRIPT ? ['abc1234', '5', '', ''].join(`\n${(p.argv as string[]).at(-1)}\n`)
     : script.includes('gh pr create') ? 'https://github.com/o/r/pull/9'
       : script.includes('$HOME') ? '/h' : script.includes('worktree list') ? '1 1 0 0' : ''
@@ -464,6 +465,25 @@ it('a queued revive does not bypass dependency parking, then delivers its messag
   expect(line).toContain(`${other.id} (API) is done`)
   expect(line).toContain('Fix the red tests')
   expect((await s.task(t.id))!.parked).toBeUndefined()
+})
+
+it('a review or an action goes on nowhere once a temporary machine has the name of its worker\'s', async () => {
+  const s = store(), t = await setup(), plan = planSteps(github, { type: 'simple' })
+  for (const [i, holder] of ['engine', 'reviewer'].entries()) {
+    const at = plan.findIndex(x => (holder === 'reviewer' ? x.holder === holder : !!x.action))
+    await s.saveRun(worker({ id: 'r1', state: 'ended' }))
+    const step = { ...initialState(), at, started: true as const, since: i + 1 }
+    await s.saveTask({ ...t, state: 'waiting', machine: 'b', run: 'r1', step })
+    calls = []; bTemporary = true
+    expect(await startTask(deps(), t.id)).toMatchObject({ state: 'waiting', waiting: expect.stringContaining('machine-b is a temporary machine') })
+    await s.saveTask({ ...(await s.task(t.id))!, state: 'working', step }) // it was working when the name changed hands
+    await advanceTick(deps())
+    await actionsSettled()
+    expect([holder, execs().filter(on => on === 'machine-b')]).toEqual([holder, []])
+    bTemporary = false
+  }
+  await advanceTick(deps())
+  expect(launches().at(-1)).toMatchObject({ on: 'machine-b', labels: { 'wherdr.role': 'reviewer' } })
 })
 
 it('starts nothing on a temporary machine, though a project was given it, pinned or not', async () => {

@@ -3,7 +3,7 @@
 // `<id> ok|fail|warn <detail>`; readyOf turns them into a result and
 // readyRefusal into the reason a start is refused. Checks that do not apply
 // (no package.json, no PR step, not a visual task) print nothing. Its last line
-// is `end`: without it, or with another exit code, it was cut and proves nothing.
+// is `end`; readyCut says what else makes a run of it no proof.
 //
 // Arguments: clone, base branch ('' none), wherdr's base URL ('' skips the
 // check), gh (1: the workflow uses GitHub), visual (1: screenshots), relay (1:
@@ -11,7 +11,7 @@
 // agent programs the task needs (worker, reviewer).
 export const READY_SCRIPT = `export DISABLE_AUTOUPDATER=1
 clone=$1 base=$2 wherdr=$3 gh=$4 visual=$5 relay=$6; shift 6
-say() { printf '%s %s %s\\n' "$1" "$2" "$(printf %s "$3" | tail -n 1 | cut -c1-200)"; }
+say() { printf '%s %s %s\\n' "$1" "$2" "$(printf %s "$3" | tail -n 1 | LC_ALL=C tr '[:cntrl:]' ' ' | cut -c1-200)"; }
 check() { id=$1; shift; if out=$("$@" 2>&1 </dev/null); then say "$id" ok "$out"; else say "$id" fail "$out"; fi; }
 if ! git -C "$clone" rev-parse --git-dir >/dev/null 2>&1; then say clone fail "no git repository in $clone"; else
   check clone git -C "$clone" remote get-url origin
@@ -50,10 +50,6 @@ if [ "$visual" = 1 ]; then
   fi
 fi
 echo end`
-// Why a run of it is not complete, or undefined.
-export const readyCut = (r: { code: number | null, out: string, timedOut?: boolean }) =>
-  r.timedOut ? 'it took too long' : r.code !== 0 ? `exit ${r.code ?? 'unknown'}` : /(^|\n)end$/.test(r.out.trimEnd()) ? undefined : 'no full answer'
-
 export interface ReadyItem { id: string, ok: boolean, warn?: true, detail: string }
 export interface Readiness { items: ReadyItem[], at: number }
 
@@ -79,11 +75,26 @@ function nodeFits(version: string, want: string) {
   return m[1] ? major >= Number(m[2]) : major === Number(m[2])
 }
 
+const ROW = /^([a-z]+(?::[a-z0-9_-]+)?) (ok|fail|warn) ?(.*)$/
+// Why a run of it proves nothing, or undefined: cut, a line that is no row, or no row for one of `need` (ids).
+export function readyCut(r: { code: number | null, out: string, timedOut?: boolean }, need: string[]) {
+  if (r.timedOut) return 'it took too long'
+  if (r.code !== 0) return `exit ${r.code ?? 'unknown'}`
+  const lines = r.out.trim().split('\n').map(l => l.trim())
+  if (lines.pop() !== 'end') return 'no full answer'
+  const rows = lines.map(l => ROW.exec(l))
+  if (rows.includes(null)) return 'an answer that cannot be read'
+  // No clone there: said by its own row, nothing to fetch or push.
+  const without = rows.some(m => m![1] === 'clone' && m![2] === 'fail') ? ['fetch', 'push'] : []
+  const missing = need.filter(id => !without.includes(id) && !rows.some(m => m![1] === id))
+  return missing.length ? `no answer for ${missing.map(readyName).join(', ')}` : undefined
+}
+
 // origin: the home clone's origin, which every other clone must share; undefined: just cloned from it, not compared.
 export function readyOf(out: string, origin: string | undefined, at = Date.now()): Readiness {
   const items: ReadyItem[] = []
   for (const line of out.split('\n')) {
-    const m = /^([a-z]+(?::[a-z0-9_-]+)?) (ok|fail|warn) ?(.*)$/.exec(line.trim())
+    const m = ROW.exec(line.trim())
     if (!m) continue
     const [, id, verdict, raw] = m as unknown as [string, string, string, string]
     let ok = verdict !== 'fail', detail = raw.trim()
@@ -98,7 +109,7 @@ export function readyOf(out: string, origin: string | undefined, at = Date.now()
       ok = !!detail && kb >= MIN_FREE_KB
       detail = detail ? `${(kb / 1024 / 1024).toFixed(1)} GB free${ok ? '' : ', 5 GB needed'}` : 'free space unknown'
     }
-    if (!ok && id.startsWith('agent:') && !/not installed/.test(detail)) detail = 'not logged in'
+    if (!ok && id.startsWith('agent:')) detail = detail === `${id.slice(6)} is not installed` ? detail : 'not logged in' // the script's own words, never the agent's
     items.push({ id, ok, ...(verdict === 'warn' ? { warn: true as const } : {}), detail })
   }
   return { items, at }

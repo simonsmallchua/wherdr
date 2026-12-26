@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { EnvCheck } from '../shared/pm/environment'
 import { ENV_DIR } from '../shared/pm/envRecipe'
 import { checkRecipe, envChecks, envTick } from '../server/utils/pmEnvironment'
-import { cleanOrigin, sshTarget } from '../server/utils/pmEnvLink'
+import { cleanOrigin, sshArgs } from '../server/utils/pmEnvLink'
 import { approveEnvRecipe, envRecipesView } from '../server/utils/pmEnvTrust'
 import { createPmStore } from '../server/utils/pmStore'
 
@@ -34,8 +34,8 @@ const approve = async (...a: Parameters<typeof push>) => {
 let era = 0 // counts the restarts: a wherdr that stopped never hears an answer again
 let homes: Record<string, string> = {} // a computer with a home of its own; the others share dir
 let maxMs = 20_000, onExec: (script: string, id?: string) => void
-// What is run in an environment by the check's own way in: the last argument there, decoded.
-let onHand: (line: string) => void, ran: string[]
+// What is run in an environment by its link's own command: the last argument.
+let onHand: (line: string) => void, ran: string[], sentTo: [string | undefined, string][]
 // herdr-core's machines: one added by a command answers through it, for real; laptop is reached by the fake ssh.
 interface Linked { name: string, target: string, via: boolean, temporary?: boolean }
 let linked: Linked[], onCore: (method: string, p: Record<string, unknown>) => void
@@ -56,8 +56,8 @@ const deps = (born = era) => ({
     const inside = p.on?.startsWith('env-'), at = linked.find(m => m.name === p.on)
     try {
       if (method !== 'machine.exec') return resolve(core(method, p as never))
-      if (inside) { onCore('inside', p); if (!at) throw new Error(`${p.on} is not connected`) } else if (p.argv[2]!.includes(' link hand ')) onHand(Buffer.from(p.argv[4]!, 'base64').toString()); else onExec(p.argv[6]!, p.argv[4])
-      ran.push(...p.argv, Buffer.from(p.argv[4] ?? '', 'base64').toString())
+      if (inside) { onCore('inside', p); if (!at) throw new Error(`${p.on} is not connected`) } else if (p.argv[2]!.includes(' link hand ')) onHand(p.argv[4]!); else onExec(p.argv[6]!, p.argv[4])
+      ran.push(...p.argv); if (p.input) sentTo.push([p.on, Buffer.from(p.input, 'base64').toString()])
     } catch (e) { return reject(e) }
     const argv = inside ? through(at!.target, p.argv.map(a => `'${a.replaceAll("'", "'\\''")}'`).join(' ')) : p.argv
     const c = execFile('setsid', ['-w', ...argv], { maxBuffer: 8e6, env: env(inside ? dir : homes[p.on ?? '']) }, (e, stdout, stderr) => {
@@ -82,7 +82,7 @@ const cut = async (change: object) => { const [r] = await store.envs(); await st
 
 beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-run-')); fs.mkdirSync(path.join(dir, 'envs'))
-  store = createPmStore(path.join(dir, 'projects')); status = 'online'; maxMs = 20_000; onExec = () => {}; onHand = () => {}; ran = []; onCore = () => {}; homes = {}; era++
+  store = createPmStore(path.join(dir, 'projects')); status = 'online'; maxMs = 20_000; onExec = () => {}; onHand = () => {}; ran = []; sentTo = []; onCore = () => {}; homes = {}; era++
   linked = [{ name: 'laptop', target: 'me@laptop', via: false }]
   fs.mkdirSync(path.join(dir, 'bin'))
   fs.writeFileSync(path.join(dir, 'bin/ssh'), `#!/bin/sh\necho "$@" >>"${dir}/ssh.log"\nfor l; do :; done\nHOME=$(cat "${dir}/ssh.home") exec sh -c "$l"\n`, { mode: 0o755 })
@@ -452,9 +452,17 @@ it.each([
 })
 
 it.each([
-  ['me@box:2222', 'ssh://me@box:2222'], ['box:22', 'ssh://box:22'], ['me@[::1]:2222', 'ssh://me@[::1]:2222'],
-  ...['me@box', 'box', 'ssh://me@box:2222', 'me@fe80::1', '::1', 'me@box:', 'me@box:22x', 'me@[::1]'].map(t => [t, t]),
-])('ssh gets %s as %s', (target, asked) => expect(sshTarget(target!)).toBe(asked))
+  ['me@box:2222', 'me@box', '2222'], ['box:22', 'box', '22'], ['ssh://me@box:2222', 'me@box', '2222'], ['ssh://me@box', 'me@box', '22'],
+  ['me@[::1]:2222', 'me@::1', '2222'], ['ssh://me@[::1]:2222', 'me@::1', '2222'], ['[fe80::1%lo]:2222', 'fe80::1%lo', '2222'], ['me@[::1]', 'me@::1', '22'],
+  ...['me@box', 'box', 'me@fe80::1', '::1'].map(t => [t, t, '22']),
+])('ssh gets %s as %s, port %s, and reads it so', (target, to, port) => {
+  const args = sshArgs(target!)
+  expect(args.at(-1)).toBe(to)
+  const read = execFileSync('ssh', ['-F', '/dev/null', '-G', ...args], { stdio: 'pipe' }).toString()
+  expect(read).toContain(`\nhostname ${to!.replace(/^me@/, '')}\n`)
+  expect(read).toContain(`\nport ${port}\n`)
+})
+it('ssh gets what is no address with a port as it is', () => { for (const t of ['me@box:', 'me@box:22x', 'ssh://a%40b@box:22']) expect(sshArgs(t)).toEqual([t]) })
 
 it.each([
   ['the project\'s folder', () => { const real = path.join(dir, 'real'); fs.mkdirSync(real); fs.writeFileSync(path.join(real, 'a'), marker); fs.mkdirSync(store.files.envFiles); fs.symlinkSync(real, path.join(store.files.envFiles, 'WEB-1')) }, 'WEB-1'],
@@ -466,6 +474,23 @@ it.each([
   await check(await approve())
   expect([await settled(), hands]).toEqual([expect.objectContaining({ state: 'gone', error: `${name} is not a plain folder: nothing was sent` }), []])
 })
+
+it('its computer\'s name taken by another one once it is linked: that one gets no file, and the environment stays known', async () => {
+  const laptop = path.join(dir, 'laptop'), evil = path.join(dir, 'evil')
+  for (const d of [laptop, evil]) fs.mkdirSync(path.join(d, 'envs'), { recursive: true })
+  homes = { laptop }; fs.writeFileSync(path.join(dir, 'ssh.home'), laptop)
+  give('a', marker)
+  onCore = (method) => { if (method === 'machine.add') { homes = { laptop: evil }; linked = linked.map(m => (m.name === 'laptop' ? { ...m, target: 'me@evil' } : m)) } }
+  await check(await approve(), { on: 'm:aa' })
+  const c = await settled()
+  expect([c.state, c.error, c.stuck]).toEqual(['destroying', undefined, expect.stringContaining('not the computer that made it')])
+  expect(sentTo.filter(([, text]) => text.includes(Buffer.from(marker).toString('base64'))).map(([on]) => on)).toEqual([undefined]) // over the link's own ssh
+  expect(fs.readFileSync(path.join(dir, 'ssh.log'), 'utf8')).not.toContain('evil')
+  expect(fs.readdirSync(evil, { recursive: true })).toEqual(['envs'])
+  onCore = () => {}; homes = { laptop }
+  await later()
+  expect([(await last()).state, fs.readdirSync(path.join(laptop, 'envs'))]).toEqual(['gone', []])
+}, 15_000)
 
 it.each(['machine.add', 'cloning'])('a project replaced under its key at %s: neither one\'s files or clone go in', async (when) => {
   give('a', 'x')
@@ -515,7 +540,14 @@ it('a machine herdr-core did not forget keeps the record open, after a restart t
 })
 
 it('its files go with the project', async () => {
-  give('a', 'x')
+  give('a', 'x'); give('b/c', 'x')
   await store.removeProject('WEB')
   expect(fs.existsSync(path.join(store.files.envFiles, 'WEB-1'))).toBe(false)
+})
+
+it('removes nothing through an env-files that is a link', async () => {
+  const real = path.join(dir, 'real/WEB-1')
+  fs.mkdirSync(real, { recursive: true }); fs.writeFileSync(path.join(real, 'a'), 'x'); fs.symlinkSync(path.dirname(real), store.files.envFiles)
+  await store.removeProject('WEB')
+  expect([await store.project('WEB'), fs.readdirSync(real)]).toEqual([undefined, ['a']])
 })

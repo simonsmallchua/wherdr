@@ -63,7 +63,7 @@ and says what failed. The try, each step shown on the card:
 3. The project's usual [readiness check](project-management.md#general) runs in it: fetch, push rights,
    the agents' logins, free disk.
 
-All of this goes by a way kept for this check, not by the machine's name, which can be renamed or taken.
+All of this goes by the link's own command, not by a machine's name, which can be renamed or taken.
 Once `list` no longer shows the environment, herdr-core forgets the machine; if it cannot yet, the card says
 so and only that is tried again, without the computer. A computer that cannot run
 the recipe fails at the first `list`, with its reason, before anything is made.
@@ -90,13 +90,13 @@ An environment has none of your logins, so cloning a private repository, push ri
 logins fail until you give it some. Put files for it in `projects/env-files/<KEY>-<number>/` of wherdr's
 data folder, on the computer wherdr runs on. The card names the folder: its number is the project's own, so
 a later project under the same key never gets them. A file's path there is its path in the environment's
-home (`env-files/WEB-1795301740881/.config/gh/hosts.yml` becomes `~/.config/gh/hosts.yml`).
+home (`env-files/WEB-<number>/.config/gh/hosts.yml` becomes `~/.config/gh/hosts.yml`).
 
 - Putting a file there is your yes: every environment of that project gets it, and its agents can read
   it. Use tokens made only for this, limited to the repository; never copy your own login files.
   An SSH key needs `openssh-client` in the recipe's image, and the host in `.ssh/known_hosts`.
 - They go through a command's input, never in an argument, the record or a log, and are written with
-  owner-only rights, by the way kept for this check and not by a machine's name. The card gives their names.
+  owner-only rights, by the link's own command and not by a machine's name. The card gives their names.
 - The address the environment clones has no login in it; one with a query or a fragment is refused. What git or
   a program answers there is said in wherdr's words, never copied, as it could hold a login.
 - Plain files and folders only (a link is refused, the project's folder itself too), 50 and 1 MB at most. They are removed with the project.

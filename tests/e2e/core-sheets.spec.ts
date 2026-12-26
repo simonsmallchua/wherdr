@@ -2,6 +2,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { startCore } from './core'
+import { readyRows } from '../helpers/readyRows'
 import type { CoreTerminal } from '../../shared/coreInventory'
 import type { Board } from '../../shared/pm/board'
 import { CAPACITY_SCRIPT } from '../../shared/pm/capacity'
@@ -240,7 +241,7 @@ test('project Home and offline fallback control where new workers start', async 
     if (script === 'printf %s "$HOME"') return execResult(home)
     if (script?.includes('[ -d "$1" ] || exit 5')) return path === repo && arg2 === '' && arg3 === '' ? execResult('git') : execResult('', 3)
     if (script?.includes('wherdr-ready-check')) return path === repo
-      ? execResult(`clone ok ${origin}\nfetch ok\npush ok\nagent:claude ok\npm ok\ndisk ok 9999999`)
+      ? execResult(readyRows(params.argv as string[], `clone ok ${origin}`))
       : execResult('clone fail no git repository')
     if (script === 'git -C "$1" remote get-url origin') return path === repo ? execResult(origin) : execResult('', 1)
     if (script?.includes('for-each-ref')) return execResult('main\n\x1emain\n\x1fmain')

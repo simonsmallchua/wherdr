@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { READY_SCRIPT, readyCut, readyOf, readyRefusal, sameRepo } from '../shared/pm/ready'
-import { ensureReady, readiness } from '../server/utils/pmReady'
+import { envRefusal, ensureReady, readiness } from '../server/utils/pmReady'
+import { readyRows } from './helpers/readyRows'
 import type { PmLaunchDeps } from '../server/utils/pmLaunch'
 import type { Project } from '../shared/pm/project'
 import type { Task } from '../shared/pm/run'
@@ -79,10 +80,21 @@ describe('READY_SCRIPT', () => {
       })
       expect(out).toContain('node ok v22.23.0 want=22\n')
       expect(out).toContain('npm ok 10.9.0\n')
-      expect(readyCut({ code: 0, out })).toBeUndefined()
+      expect(readyCut({ code: 0, out }, ['fetch', 'push', 'pm', 'disk'])).toBeUndefined()
       expect(readyRefusal(readyOf(out, ''))).not.toContain('node:')
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
+})
+
+it('READY_SCRIPT keeps a failure with control characters in it one readable row', () => {
+  const bin = mkdtempSync(join(tmpdir(), 'ready-'))
+  try {
+    writeFileSync(join(bin, 'claude'), '#!/bin/sh\nprintf "one\\rtwo\\033[0m"; exit 1\n', { mode: 0o755 })
+    const out = execFileSync('sh', ['-c', READY_SCRIPT, 'sh', bin, '', '', '0', '0', '0', 'claude'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: bin, GIT_CEILING_DIRECTORIES: tmpdir() } })
+    expect(out).toContain('agent:claude fail one two [0m\n')
+    expect(readyCut({ code: 0, out }, ['clone', 'fetch', 'push', 'agent:claude', 'pm', 'disk'])).toBeUndefined()
+    expect(readyRefusal(readyOf(out, undefined))).toContain('claude login: not logged in')
+  } finally { rmSync(bin, { recursive: true, force: true }) }
 })
 
 describe('sameRepo', () => {
@@ -101,12 +113,12 @@ describe('ensureReady', () => {
   const relay = { type: 'work', prefs: { browser: 'relay' } } as Task
 
   // A machine whose relay is not registered: the script's relay argument decides what it prints.
-  function setup(result: object = { code: 0 }, end = 'end') {
+  function setup(result: object = { code: 0 }, answer = readyRows) {
     const checks: string[] = []
     const call = async (_: string, p: { argv: string[] }) => {
       const isReady = p.argv[2]!.includes('relay=$6')
       if (isReady) checks.push(p.argv[9]!)
-      const lines = isReady ? `clone ok ${ORIGIN}\n${p.argv[9] === '1' ? 'relay fail not registered\n' : ''}${end}` : ORIGIN
+      const lines = isReady ? answer(p.argv, `clone ok ${ORIGIN}\n${p.argv[9] === '1' ? 'relay fail not registered' : ''}`) : ORIGIN
       return { ...(isReady ? result : { code: 0 }), stdout: Buffer.from(lines).toString('base64') }
     }
     const deps = { call, machines: () => [{ key: '', label: 'Home', local: true, status: 'online' }, { key: 'm', label: 'M', local: true, status: 'online' }] } as unknown as PmLaunchDeps
@@ -124,11 +136,22 @@ describe('ensureReady', () => {
   })
 
   it.each([
-    ['too long', { code: null, timed_out: true }, '', 'it took too long'],
-    ['killed', { code: 137 }, '', 'exit 137'],
-    ['ended early', { code: 0 }, '', 'no full answer'],
-  ])('a check %s with only rows that pass is not ready', async (_n, result, end, why) => {
-    const { deps } = setup(result, end), p = { ...project, key: `P${result.code}` }
-    await expect(ensureReady(deps, p, template, plain, 'm', '/work/project')).rejects.toThrow(`the check did not finish (${why})`)
+    ['too long', { code: null, timed_out: true }, (_: string, all: string) => all, 'it took too long'],
+    ['killed', { code: 137 }, (given: string) => given, 'exit 137'],
+    ['ended early', { code: 0 }, (given: string) => given, 'no full answer'],
+    ['with its first row and its end only', { code: 0 }, (given: string) => `${given}\nend`, 'no answer for git fetch, push rights, claude login, wherdr folders, disk space'],
+    ['without the agent\'s row', { code: 0 }, (_: string, all: string) => all.replace(/agent.*\n/, ''), 'no answer for claude login'],
+    ['with a row cut by a control character', { code: 0 }, (_: string, all: string) => all.replace('agent:claude ok', 'agent:claude fail not\rlogged in'), 'an answer that cannot be read'],
+  ])('a check %s, where every row read passes, is not ready', async (name, result, answer, why) => {
+    const { deps } = setup(result, (argv, given) => answer(given.trim(), readyRows(argv, given))), p = { ...project, key: name }
+    await expect(ensureReady(deps, p, template, plain, 'm', '/work/project')).rejects.toThrow(`the check is not complete (${why})`)
+  })
+
+  it('an environment\'s refusal holds no text of what ran there', async () => {
+    const secret = 'fake-secret-3f9c', said = (rows: string) => envRefusal(async (_s, args) => ({ code: 0, out: readyRows(['', '', '', '', ...args], rows), err: '' }), project, template, '/root/repo')
+    for (const text of [`helper for ${secret} not installed`, `claude is not installed ${secret}`, secret]) expect(await said(`clone ok x\nagent:claude fail ${text}`)).toBe('claude login: not logged in')
+    expect(await said('agent:claude fail claude is not installed')).toBe('claude login: claude is not installed')
+    expect(await said(`push fail ${secret}\npm fail ${secret}\ndisk ok ${secret}`)).not.toContain(secret)
+    expect(await said('')).toBeUndefined()
   })
 })
