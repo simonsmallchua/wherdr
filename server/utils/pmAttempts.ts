@@ -27,17 +27,24 @@ export async function startCommit(deps: Deps, on: string | undefined, repo: stri
 }
 
 // $3 on $4, a commit fetched by its id when the clone lacks it: gone, exit 5, never the
-// base's instead. A worktree or a branch already there is taken again only when it was made
-// from that commit (kept in the worktree's git folder, as its agent may rename the branch,
-// and as the branch's start, which verify counts from): else exit 6, both left as they are.
+// base's instead. $5: its hooks folder (HOLD_SCRIPT), in force here already: the repository's
+// own post-checkout may push. A worktree already there is taken again only when its mark (in
+// its git folder: its agent may rename the branch) names this attempt and commit; stopped
+// before the mark, by its branch and that one's start (which verify counts from). Else exit 6.
 export const ATTEMPT_SCRIPT = `repo=$1 dir=$2 branch=$3 from=$4 k="branch.$3.wherdrstart"
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$5"
 [ -n "$from" ] || { echo "no commit to start from"; exit 1; }
 [ -L "$dir" ] && { echo "its folder is a link"; exit 6; }
 start=$(git -C "$repo" config "$k")
 if [ -e "$dir/.git" ]; then
   at=$(git -C "$dir" rev-parse --absolute-git-dir) || exit 1
-  [ "$(cat "$at/wherdr-from" 2>/dev/null || echo "$start")" = "$from" ] && exit 0
-  echo "its folder was made from another commit"; exit 6
+  common() { cd "$1" && cd "$(git rev-parse --git-common-dir)" && pwd -P; }
+  [ "$(common "$dir")" = "$(common "$repo")" ] || { echo "its folder is another repository's"; exit 6; }
+  if [ -f "$at/wherdr-from" ]; then read -r was of < "$at/wherdr-from"
+  else was=$start of=$(git -C "$dir" symbolic-ref -q --short HEAD); fi
+  [ "$of" = "$branch" ] || { echo "its folder holds another branch's work"; exit 6; }
+  [ "$was" = "$from" ] || { echo "its folder was made from another commit"; exit 6; }
+  exit 0
 fi
 has() { git -C "$repo" cat-file -e "$from^{commit}" 2>/dev/null; }
 has || git -C "$repo" fetch -q origin "$from" 2>/dev/null
@@ -51,20 +58,21 @@ else
   for t in 1 2 3 4 5; do git -C "$repo" config "$k" "$from" && break; [ $t = 5 ] && exit 1; sleep 1; done
   git -C "$repo" worktree add --no-track -b "$branch" "$dir" "$from" 2>&1 || exit 1
 fi
-at=$(git -C "$dir" rev-parse --absolute-git-dir) && printf '%s\\n' "$from" > "$at/wherdr-from"`
+at=$(git -C "$dir" rev-parse --absolute-git-dir) && printf '%s %s\\n' "$from" "$branch" > "$at/wherdr-from"`
 
-// The hooks folder ($1, see GATE_SCRIPT), then the proof that git in the worktree ($3)
-// reads it from the agent's env: one older than 2.31 ignores it and would push.
-export const HOLD_SCRIPT = `${GATE_SCRIPT}
+// The hooks folder ($1, see GATE_SCRIPT), then the proof that it holds: a pre-push git may
+// run (it skips one it may not), and git in the repository ($3) reading the folder from the
+// agent's env (one older than 2.31 ignores it). Either way it would push.
+export const HOLD_SCRIPT = `${GATE_SCRIPT} || { echo "its git hooks could not be written"; exit 7; }
+[ -x "$d/pre-push" ] || { echo "its pre-push hook cannot run"; exit 7; }
 [ "$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$d" git -C "$3" config core.hooksPath)" = "$d" ] || { echo "git is older than 2.31"; exit 7; }`
 
-// The attempt's worktree on its branch at `from`, and its pushes refused: what its agent's
-// env gets, or why it may not start. paths: taskPaths with its letter. The hooks' folder
-// is hidden, so it is not listed among the task's files.
+// The attempt's pushes refused, then its worktree at `from`: what its agent's env gets, or why
+// it may not start. paths: taskPaths with its letter. The hooks' folder is hidden from its files.
 export async function placeAttempt(deps: Deps, on: string | undefined, repo: string, paths: ReturnType<typeof taskPaths>, from: string): Promise<{ env: Record<string, string> } | { why: string }> {
-  const wt = await exec(deps, on, ATTEMPT_SCRIPT, [repo, paths.worktree, paths.branch, from])
-  if (wt.code !== 0) return { why: `git worktree failed: ${last(wt.out) || 'timeout'}` }
   const hooks = `${dirname(paths.instructions)}/.attempt-hooks`
-  const held = await exec(deps, on, HOLD_SCRIPT, [...gateArgs(hooks), paths.worktree], ATTEMPT_PUSH)
-  return held.code === 0 ? { env: gateEnv(hooks) } : { why: `Could not hold its pushes: ${last(held.out) || 'timeout'}` }
+  const held = await exec(deps, on, HOLD_SCRIPT, [...gateArgs(hooks), repo], ATTEMPT_PUSH)
+  if (held.code !== 0) return { why: `Could not hold its pushes: ${last(held.out) || 'timeout'}` }
+  const wt = await exec(deps, on, ATTEMPT_SCRIPT, [repo, paths.worktree, paths.branch, from, hooks])
+  return wt.code === 0 ? { env: gateEnv(hooks) } : { why: `git worktree failed: ${last(wt.out) || 'timeout'}` }
 }

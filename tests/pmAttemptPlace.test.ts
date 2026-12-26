@@ -13,7 +13,7 @@ import { taskPaths, type Run, type Task } from '../shared/pm/run'
 
 // Real git: an origin, the clone the attempts share, and another machine's clone.
 // A machine per test: wherdr remembers a machine's home.
-let home: string, repo: string, elsewhere: string, machine = '', n = 0
+let home: string, repo: string, elsewhere: string, machine = '', n = 0, pathEnv = process.env.PATH
 const who = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
 const run = (cwd: string, env: Record<string, string>, ...a: string[]) => spawnSync('git', a, { cwd, env: { ...process.env, ...who, ...env }, encoding: 'utf8' })
 const git = (cwd: string, ...a: string[]) => {
@@ -23,10 +23,10 @@ const git = (cwd: string, ...a: string[]) => {
 }
 const call = async (method: string, p: { argv: string[], input?: string }) => {
   if (method !== 'machine.exec') return {}
-  const r = spawnSync(p.argv[0]!, p.argv.slice(1), { env: { ...process.env, ...who, HOME: home }, input: Buffer.from(p.input ?? '', 'base64') })
+  const r = spawnSync(p.argv[0]!, p.argv.slice(1), { env: { ...process.env, ...who, HOME: home, PATH: pathEnv }, input: Buffer.from(p.input ?? '', 'base64') })
   return { code: r.status, stdout: r.stdout.toString('base64'), stderr: r.stderr.toString('base64') }
 }
-const deps = { call, machines: () => [{ key: machine, label: machine, status: 'online' }] } as unknown as PmLaunchDeps
+const deps = { call, machines: () => [machine, `${machine}-2`].map(m => ({ key: m, label: m, status: 'online' })) } as unknown as PmLaunchDeps
 const at = (key: AttemptKey, id = 'CO-1') => taskPaths(home, id, `task/${id}`, undefined, key)
 const place = async (key: AttemptKey, from: string, clone = repo) => {
   const r = await placeAttempt(deps, undefined, clone, at(key), from)
@@ -38,6 +38,7 @@ const moveBase = () => { git(elsewhere, 'commit', '-q', '--allow-empty', '-m', '
 
 beforeEach(() => {
   machine = `m${++n}`
+  pathEnv = process.env.PATH
   home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pm-attempts-')))
   repo = path.join(home, 'src'); elsewhere = path.join(home, 'elsewhere')
   git(home, 'init', '-q', '--bare', '-b', 'main', 'origin.git')
@@ -104,6 +105,46 @@ describe('a place per attempt', () => {
     expect(git(dir, 'rev-parse', 'HEAD')).toBe(work)
   })
 
+  it('never takes another checkout found in its folder for its own', async () => {
+    const from = await base(), dir = at('b').worktree, refused = async (why: string) => expect(place('b', from)).rejects.toThrow(why)
+    await place('b', from)
+    git(repo, 'worktree', 'remove', dir) // its branch and that branch's start stay
+    git(repo, 'worktree', 'add', '-q', '-b', 'unrelated', dir)
+    await refused('its folder holds another branch\'s work')
+    git(repo, 'worktree', 'remove', dir)
+    await place('c', from)
+    git(repo, 'worktree', 'move', at('c').worktree, dir)
+    await refused('its folder holds another branch\'s work')
+    git(repo, 'worktree', 'remove', dir)
+    git(home, 'clone', '-q', '-b', 'main', 'origin.git', dir)
+    git(dir, 'checkout', '-q', '-b', 'task/CO-1.b')
+    await refused('its folder is another repository\'s')
+    fs.rmSync(dir, { recursive: true })
+    // Stopped before its mark was written: still its own.
+    await place('b', from)
+    fs.rmSync(path.join(git(dir, 'rev-parse', '--absolute-git-dir'), 'wherdr-from'))
+    await place('b', from)
+  })
+
+  it('its pushes are refused before its worktree is made: a post-checkout hook that pushes gets nowhere', async () => {
+    fs.writeFileSync(path.join(repo, '.git/hooks/post-checkout'), `#!/bin/sh\necho checkout >> "${home}/ran"\ngit push origin HEAD\nexit 0\n`, { mode: 0o755 })
+    const from = await base()
+    await place('b', from)
+    expect(fs.readFileSync(path.join(home, 'ran'), 'utf8')).toBe('checkout\n')
+    expect(git(repo, 'ls-remote', '--heads', 'origin')).toBe(`${from}\trefs/heads/main`)
+  })
+
+  it('does not start when its hook could not be made to run', async () => {
+    const from = await base(), bin = path.join(home, 'bin')
+    fs.mkdirSync(bin)
+    for (const [code, why] of [[1, 'its git hooks could not be written'], [0, 'its pre-push hook cannot run']] as const) {
+      fs.writeFileSync(path.join(bin, 'chmod'), `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 })
+      pathEnv = `${bin}:${process.env.PATH}`
+      await expect(place('b', from)).rejects.toThrow(`Could not hold its pushes: ${why}`)
+      expect(fs.existsSync(at('b').worktree)).toBe(false)
+    }
+  })
+
   it('without its commit, base or origin it does not start, rather than from another commit', async () => {
     await expect(place('b', 'a'.repeat(40))).rejects.toThrow('commit aaaaaaa is not in this clone nor on origin')
     expect(fs.existsSync(at('b').worktree)).toBe(false)
@@ -141,6 +182,15 @@ describe('cleaning a done task with attempts', () => {
     const t = await clean()
     expect([t.cleanup, there(), git(repo, 'branch', '--list', 'task/*')]).toEqual([{ done: true }, [false, false], ''])
     expect(t.log!.at(-1)!.text).toMatch(/^attempt A: removed its worktree.* task\/CO-1; attempt B: removed its worktree.* task\/CO-1\.b$/)
+  })
+
+  it('cleans each on the machine it ran on', async () => {
+    await store.updateProject('CO', { machines: [`${machine}-2`], clones: { [`${machine}-2`]: repo } })
+    await store.saveRun(worker('a'))
+    await store.saveRun(worker('b', { machine: `${machine}-2`, startedAt: 2 }))
+    const t = await clean()
+    expect([t.cleanup, there()]).toEqual([{ done: true }, [false, false]])
+    expect(t.log!.at(-1)!.text).toContain(`${machine}-2: attempt B: removed its worktree`)
   })
 
   it('keeps an attempt whose work is nowhere else', async () => {
