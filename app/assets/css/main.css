@@ -469,7 +469,8 @@ body.short-bottom { --safe-bottom: 0px; }
 .quota-top { flex: none; display: flex; align-items: baseline; gap: 4px; }
 .quota-label { flex: none; font: 500 9.5px/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
 .quota-top b { flex: none; font: 850 13px/1 var(--display); letter-spacing: -.02em; color: var(--text); }
-.quota-top b small { font-size: 9.5px; color: var(--muted); margin-left: 1px; }
+/* `% left`: at the number's weight Archivo draws a thin % and a bold word; at 500 they match. */
+.quota-top b small { font-size: 9.5px; font-weight: 500; color: var(--muted); margin-left: 1px; }
 .quota-bar { flex: 1 1 8px; min-width: 8px; height: 2px; background: var(--line); }
 .quota-bar i { display: block; height: 100%; background: var(--teal); }
 .quota.mid .quota-bar i { background: var(--ochre); }
