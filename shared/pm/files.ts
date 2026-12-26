@@ -5,7 +5,6 @@
 // started). A new start that touches what a started task, its work or review
 // still ahead, touches waits behind it, unless the user starts it anyway. Pure:
 // server/utils/pmFiles.ts reads the worktrees and starts the waiting tasks.
-import { racing } from './attempts'
 import type { Task } from './run'
 import type { PlannedStep } from './steps'
 
@@ -35,8 +34,8 @@ const counted = (paths: string[]) => paths.filter(f => !MERGED_ALONE.includes(f)
 const footprint = (t: Pick<Task, 'files' | 'changed'>) => counted([...t.files ?? [], ...t.changed ?? []])
 
 // Still holds its files: started, not done, its work or review still ahead or
-// under way (stopped too); not once it only waits for its merge (merging), which no task does while its attempts have it.
-const holds = (t: Task, merging: (t: Task) => boolean) => !!t.step?.started && !t.step.done && (racing(t) || !merging(t))
+// under way (stopped too); not once it only waits for its merge (merging).
+const holds = (t: Task, merging: (t: Task) => boolean) => !!t.step?.started && !t.step.done && !merging(t)
 
 // A task past its work and review: no worker or reviewer step from its current one on.
 export const pastAgents = (plan: Pick<PlannedStep, 'holder'>[], at: number) => plan.slice(at).every(p => p.holder !== 'worker' && p.holder !== 'reviewer')

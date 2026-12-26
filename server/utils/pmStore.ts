@@ -449,15 +449,15 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     return { id: `${p.key}-${n}`, project: p.key, title, description: str('description').slice(0, 20000), type, state: 'todo', origin, createdAt: Date.now(), ...(isWorkspace(p) ? { kind: 'feature' as const } : {}), ...(feature ? { feature } : {}), ...(refs.length ? { refs } : {}), ...(after ? { after } : {}), ...(mergeAfter ? { mergeAfter } : {}), ...(auto ? { auto } : {}), ...(addedBy ? { addedBy } : {}), ...(weight ? { weight } : {}), ...(planned.length ? { files: planned } : {}), ...(fromBranch ? { fromBranch } : {}), ...(checked ? { context: checked.context } : {}), ...(prefs ? { prefs } : {}) }
   }
 
-  // check: only refuses, before anything is saved: a task whose attempts have its step keeps that step.
+  // check: only refuses, before anything is saved: up to the step a task's attempts are at, its plan stays as it is.
   async function replanTasks(key: string, before: Template, after: Template, check = false) {
     const { list, i } = await findProject(key)
     const p = list[i]!
     for (const task of (await tasks()).filter(x => x.project === p.key && x.step)) {
       const old = taskPlan(before, task, p), plan = taskPlan(after, task, p)
       if (check) {
-        const at = old[task.step!.at]?.id, kept = plan.find(s => s.id === at)
-        if (racing(task) && (kept?.holder !== 'worker' || kept.ends !== 'report')) throw new HerdrError('refused', `This workflow has no worker's step "${at}" that ends with its report any more, where ${task.id} runs its attempts: stop and archive ${task.id} first`)
+        const { at } = task.step!
+        if (racing(task) && !isDeepStrictEqual(old.slice(0, at + 1), plan.slice(0, at + 1))) throw new HerdrError('refused', `This workflow changes the steps up to "${old[at]?.id}", where ${task.id} runs its attempts: stop and archive ${task.id} first`)
         continue
       }
       const moved = plan.length ? replan(old, plan, task.step!, Date.now()) : undefined // its type is gone: it stays where it is
@@ -530,7 +530,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     return t as Template
   }
   // Every replacement of a project's workflow goes through here: refused before `save` when a task's
-  // attempts would lose their step, and the started tasks moved to theirs after it.
+  // attempts would lose their steps so far, and the started tasks moved to theirs after it.
   async function replacing<T>({ list, p, old, shared }: WorkflowEdit, next: Template, save: () => Promise<T>): Promise<T> {
     const key = p.key, id = key.toLowerCase()
     const replanAll = async (check?: boolean) => {

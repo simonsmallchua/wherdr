@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { HerdrError } from './herdr'
 import { TEMPORARY } from './coreCreate'
 import { PAUSED, allowedMachines, isPaused, preferredMachineOf, taskMachine, type Project } from '../../shared/pm/project'
-import { machineLine, machineNow, placeTask, type Candidate, type Estimate, type MachineView, type Placement } from '../../shared/pm/placement'
+import { machineLine, machineNow, placeTask, waitsForRoom, type Candidate, type Estimate, type MachineView, type Placement } from '../../shared/pm/placement'
 import { isThrottleHold, throttleHit, throttleHold, throttleOf } from '../../shared/pm/throttle'
 import { DEFAULT_MEMORY } from '../../shared/pm/memory'
 import { weightOf, type Weight } from '../../shared/pm/weight'
@@ -21,7 +21,7 @@ import { sameFilesText } from '../../shared/pm/files'
 import { showIds, shownTaskId } from '../../shared/pm/projectKey'
 import type { PmStore } from './pmStore'
 import { coordinatorKey, handledBy, isWorkspace } from '../../shared/pm/workspace'
-import { atWork, machineCapacity, readMemorySettings } from './pmMemory'
+import { atWork, attemptsOn, machineCapacity, readMemorySettings } from './pmMemory'
 import { cachedReadiness, lastReadiness, readiness } from './pmReady'
 import { projectPace } from './pmPace'
 import { projectEstimates } from './pmPeaks'
@@ -133,6 +133,14 @@ export async function placeFor(deps: PmLaunchDeps, task: Task, opts: PlaceOption
     await deps.store.logTask((await deps.store.task(task.id)) ?? task, 'engine', placed.anyway)
   }
   return placed
+}
+
+// No room for this start on that machine because an attempt is there: asked at the launch itself, whatever
+// placed it (pmLaunch.ts for every worker, pmAdvance.ts for a reviewer). With no attempt there, never in the way.
+export async function besideAttempt(deps: PmLaunchDeps, p: Project, task: Task, machine: string, weight?: Weight): Promise<boolean> {
+  if (!await attemptsOn(deps.store, machine)) return false
+  const placed = await placementOf(deps, p, { ...task, machine }, { weight })
+  return 'hold' in placed ? waitsForRoom(placed.hold) : !!placed.anyway
 }
 
 // A path that could already force ordinary room (Continue, reviewer, login retry)

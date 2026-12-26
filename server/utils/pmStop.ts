@@ -86,9 +86,10 @@ export async function removeTask(deps: Pick<PmLaunchDeps, 'store'>, id: unknown,
   return { removed: task.id }
 }
 
-// taken: startTask's `room`, when a placement gave it one.
-export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, by: Stopper, logBy: string, placed = false, taken?: number): Promise<Task> {
+export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, by: Stopper, logBy: string, placed = false): Promise<Task> {
   const { store } = deps
+  // The user's own: the engine takes up again what they asked earlier under its own name (startHeld).
+  const force = logBy !== 'engine' && !(by.who === 'coordinator' && by.wake)
   const { task, plan, project } = await load(deps, id)
   const s = task.step!
   const refused = resumeRefusal(task, how, by, plan[s?.at ?? -1])
@@ -108,7 +109,7 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
     return store.logTask({ ...going, state: 'working', step: r.state }, logBy, `${plan[s.at]!.id}: taken as it is, ${next}`)
   }
   if (room) {
-    const queued = await startQueuedRevive(deps, task, true)
+    const queued = await startQueuedRevive(deps, task, true, force)
     if (queued) return queued
   }
   if (!placed && project) {
@@ -129,7 +130,7 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
   const resume = kept.session ? { resume: { session: kept.session, text: paused ? roomResumeText(room!) : continueText(task, worker!.instructions), program: worker!.program, agent: worker!.agent, model: worker!.model } } : {}
   // Paused, not stopped: still working, its worker started again (the same conversation when it can).
   if (paused) await store.saveTask(going)
-  let started = await startTask(deps, task.id, { handover, by: logBy, room: taken, ...(paused ? { revive: true as const } : {}), ...resume }).catch(async (e) => {
+  let started = await startTask(deps, task.id, { handover, by: logBy, force, ...(paused ? { revive: true as const } : {}), ...resume }).catch(async (e) => {
     if (paused && e instanceof RoomTaken) await store.saveTask(task) // paused still
     throw e
   })

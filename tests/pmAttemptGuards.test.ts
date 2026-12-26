@@ -59,7 +59,7 @@ it('the worktree setup command cannot push an attempt; an ordinary task\'s still
   await setup('git push -q origin HEAD || true')
   await r.start()
   expect([await r.states(), remote()]).toEqual([['working', 'working'], ['main']])
-  await r.add('Other'); await startTask(r.deps(), 'CO-2', { by: 'user' })
+  await r.add('Other'); await startTask(r.deps(), 'CO-2', { by: 'user', force: true })
   expect(remote()).toEqual(['main', 'task/CO-2'])
 }, 60_000)
 
@@ -129,16 +129,18 @@ it.each([
   await r.start()
   const before = (await r.store.savedWorkflow('CO'))!, simple = before.taskTypes.simple!, at = (await r.task()).step!.at
   const steps = simple.steps.flatMap((s, i) => i === at ? [{ id: s.id, column: s.column, ...as }, { ...s, id: 'implement' }] : [s])
-  await expect(r.store.saveWorkflow('CO', { ...before, taskTypes: { ...before.taskTypes, simple: { ...simple, steps } } })).rejects.toThrow('ends with its report any more, where CO-1 runs its attempts')
+  await expect(r.store.saveWorkflow('CO', { ...before, taskTypes: { ...before.taskTypes, simple: { ...simple, steps } } })).rejects.toThrow('changes the steps up to "work", where CO-1 runs its attempts')
   expect(await r.store.savedWorkflow('CO')).toEqual(before)
 }, 60_000)
 
-it('a workflow without the step its attempts are at is refused, nothing saved; one that only moves it is taken', async () => {
+it('a workflow without the step its attempts are at, or with one more before it, is refused, nothing saved; one that changes a later step is taken', async () => {
   await r.start()
   const before = await r.store.savedWorkflow('CO')
   await expect(r.edit((t) => { t.taskTypes.simple!.steps = t.taskTypes.simple!.steps.filter(s => ['todo', 'done'].includes((s as { id: string }).id)) })).rejects.toThrow('CO-1 runs its attempts')
+  const look = { id: 'look', column: 'Working', ends: 'user', userLabel: 'Go' } as const
+  await expect(r.edit((t) => { t.taskTypes.simple!.steps.splice(1, 0, look) })).rejects.toThrow('CO-1 runs its attempts')
   expect(await r.store.savedWorkflow('CO')).toEqual(before)
-  await r.edit((t) => { t.taskTypes.simple!.steps.splice(1, 0, { id: 'look', column: 'Working', ends: 'user', userLabel: 'Go' }) })
+  await r.edit((t) => { t.taskTypes.simple!.steps.splice(2, 0, look) })
   await r.tick()
   expect([await r.states(), r.live(), (await r.task()).step?.done]).toEqual([['working', 'working'], ['t1', 't2'], undefined])
 }, 60_000)
@@ -282,25 +284,35 @@ it.each(['before', 'while'])('a task whose files are free waits for the place an
   expect([r.live(), (await r.task('CO-2')).state]).toEqual([['t2'], 'working'])
 }, 60_000)
 
-it('a template copied over the workflow: refused when the attempts lose their step, else every started task keeps its own', async () => {
-  await r.add('Other'); await startTask(r.deps(), 'CO-2', { by: 'user' }); await r.start()
+it('a template copied over the workflow with a plan-only step before the attempts\' own: refused, the one still held reads the step its task is at', async () => {
+  await setMemorySettings(r.machine, { maxAgents: 1 }); await r.start()
   const before = (await r.store.savedWorkflow('CO'))!, at = (await r.task()).step!.at, simple = before.taskTypes.simple!
   const copy = async (id: string, steps: typeof simple.steps) => {
     await r.store.saveTemplate({ ...before, id, version: undefined, taskTypes: { ...before.taskTypes, simple: { ...simple, steps } } })
     return r.store.setTemplate('CO', id)
   }
-  const look = { id: 'look', column: 'Working', ends: 'user', userLabel: 'Go' } as const
-  await expect(copy('mine', simple.steps.flatMap((s, i) => (i === at ? [{ ...look, id: (s as { id?: string }).id ?? String(s) }, { ...(s as object), id: 'implement' } as typeof s] : [s])))).rejects.toThrow('where CO-1 runs its attempts')
+  const plan = { id: 'plan', column: 'Working', holder: 'worker', ends: 'report', instructions: 'Plan only, change nothing.' } as const
+  await expect(copy('mine', simple.steps.toSpliced(at, 0, plan))).rejects.toThrow('changes the steps up to "work", where CO-1 runs its attempts')
   expect(await r.store.savedWorkflow('CO')).toEqual(before)
-  await copy('moved', simple.steps.toSpliced(1, 0, look))
-  expect([(await r.task()).step!.at, (await r.task('CO-2')).step!.at]).toEqual([at + 1, at + 1])
+  r.says('t1', 'done'); await r.tick(); await r.tick()
+  expect([await r.states(), r.live(), (await r.task()).step!.at]).toEqual([['ready', 'working'], ['t2'], at])
+  const told = fs.readFileSync((await r.store.runs()).find(x => x.variant === 'b')!.instructions, 'utf8')
+  expect([told.includes('Run the unit tests'), told.includes('Plan only')]).toEqual([true, false])
 }, 60_000)
 
-it.each(['its attempts', 'its worker'])('a workflow saved while a start reads the tasks: the files of one with %s at work still hold it', async (what) => {
+it('a template copied over the workflow: an ordinary started task keeps its step, wherever it is now', async () => {
+  await startTask(r.deps(), 'CO-1', { by: 'user' })
+  const t = (await r.store.savedWorkflow('CO'))!, at = (await r.task()).step!.at, simple = t.taskTypes.simple!
+  await r.store.saveTemplate({ ...t, id: 'moved', version: undefined, taskTypes: { ...t.taskTypes, simple: { ...simple, steps: simple.steps.toSpliced(1, 0, { id: 'look', column: 'Working', ends: 'user', userLabel: 'Go' }) } } })
+  await r.store.setTemplate('CO', 'moved')
+  expect((await r.task()).step!.at).toBe(at + 1)
+}, 60_000)
+
+it('a workflow saved while a start reads the tasks: the files of one at work still hold it', async () => {
   const id = (s: unknown) => (s as { id?: string }).id ?? s
   await r.edit((t) => { t.taskTypes.simple!.steps = t.taskTypes.simple!.steps.filter((s, i) => i < 2 || id(s) === 'done') })
   await r.store.updateTask('CO-1', t => ({ ...t, files: ['a.ts'] })); await r.add('Other', { files: ['a.ts'] })
-  await (what === 'its attempts' ? r.start() : startTask(r.deps(), 'CO-1', { by: 'user' }))
+  await startTask(r.deps(), 'CO-1', { by: 'user' })
   let edit: Promise<unknown> | undefined
   const saved = () => edit ??= r.edit((t) => { t.taskTypes.simple!.steps.shift() })
   const store: PmStore = { ...r.store, settled: fn => r.store.settled(async (read) => { void saved(); return fn(read) }), readWorkflowSnapshot: async (fn) => { await saved(); return r.store.readWorkflowSnapshot(fn) } }

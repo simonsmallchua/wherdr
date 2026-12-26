@@ -23,7 +23,7 @@ export default defineApi(async (event, body) => {
   if (placed && 'hold' in placed && placed.waitFor !== undefined)
     return { task: publicTask(await holdStart(deps.store, before!, 'user', placed.hold, { asked, retry: placed.waitFor, anyway: body.anyway === true ? true : undefined })) }
   const { on, short } = placed ? goesTo(placed) : { on: undefined, short: undefined }
-  let task = await startTask(deps, body.id, { by: 'user', on, startOn: asked, ...(body.anyway === true ? { anyway: true } : {}) })
+  let task = await startTask(deps, body.id, { by: 'user', on, startOn: asked, force: true, ...(body.anyway === true ? { anyway: true } : {}) })
   if (on !== undefined) forgetMemory(on)
   if (body.anyway === true && before?.sameFiles && task.state === 'working') task = await deps.store.logTask(task, 'user', `started anyway, beside ${before.sameFiles} (same files)`)
   if (short && task.state === 'working') task = await deps.store.logTask(task, 'user', `${short}: started anyway, as the user asked`)

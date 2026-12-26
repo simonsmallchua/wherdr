@@ -575,12 +575,13 @@ task's own agent). It stays one task on the board:
   refused, those of the worktree's setup command too.
 - **Room.** Each is placed on its own. One without room waits, the card says
   why, and starts by itself. Each one still open counts in the autopilot's
-  *tasks at once*.
+  *tasks at once*. While one is at work, no other agent starts beside it
+  without room, however its start was planned; only your own start does.
 - **The end.** An attempt that reports is *ready*: its agent ends, its work
   stays. One whose agent is gone, or is blocked on something else, has *failed*;
   the others go on. The task's step does not move: no review, PR or merge, and a
-  workflow is refused until the task is archived when that step is gone from it,
-  or is no longer a worker's step that ends with its report.
+  workflow that changes that step, or one before it, is refused until the task is
+  archived.
 
 Choosing an attempt is not possible yet: once all are over the task waits for
 you, and you stop it, then archive it: no agent starts on it again. An attempt's

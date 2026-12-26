@@ -70,7 +70,7 @@ import { canTakeUp, deferRefusal } from '../../shared/pm/park'
 import { pacedStart, paceGauge, paceLine } from '../../shared/pm/pace'
 import { readQuotas } from './quotas'
 import { quotaByKey, reviewAccount, reviewQueueLines, runningReviews } from '../../shared/pm/reviewQueue'
-import { forgetMemory, placesTaken } from './pmMemory'
+import { forgetMemory } from './pmMemory'
 import { projectEstimates } from './pmPeaks'
 import { goesTo, holdStart, machineLines, paceOf, pilotOf, placeFor, slotsOf } from './pmPlace'
 import { STRATEGY_LABELS } from '../../shared/pm/placement'
@@ -319,7 +319,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
         const pace = project ? await paceOf(store, project, t) : undefined
         const refused = wake ? coordinatorStartRefusal(pilot, t, await mineOf(), await store.runs(), Date.now(), true, { pace: pace?.verdict, holds: await slotsOf(store, held) }) : undefined
         if (refused) throw new Error(refused)
-        const room = wake ? placesTaken.attempts : undefined, placed = await placeFor(deps, t, { waits: pace?.waits })
+        const placed = await placeFor(deps, t, { waits: pace?.waits })
         if ('hold' in placed && (placed.waitFor !== undefined || wake)) {
           await holdStart(store, t, by, placed.hold, { retry: wake ? undefined : placed.waitFor, wake })
           if (isThrottleHold(placed.hold)) return { held: queuedByThrottle(placed.hold) }
@@ -327,7 +327,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
         }
         const { on } = goesTo(placed)
         if (on !== undefined) forgetMemory(on)
-        const started = await startTask(deps, t.id, { by, on, room }).catch(async (e) => {
+        const started = await startTask(deps, t.id, { by, on, force: !wake }).catch(async (e) => {
           if (e instanceof RoomTaken) await holdStart(store, t, by, e.message, { wake })
           throw e
         })
@@ -624,7 +624,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       const why = coordinatorStartRefusal(pilot, task, mine, runs, now, wake, { pace: pace?.verdict, holds })
       if (why) throw new HerdrError('refused', why)
       const requested = placed?.machine
-      const room = wake && !task.stopped ? placesTaken.attempts : undefined, placement = await placeFor(deps, task, { asked: requested, waits: pace?.waits })
+      const placement = await placeFor(deps, task, { asked: requested, waits: pace?.waits })
       // The user's turn may force ordinary room, but not an offline or throttle hold.
       if ('hold' in placement && (placement.waitFor !== undefined || (wake && !task.stopped))) {
         const held = await holdStart(store, task, by, placement.hold, { asked: requested, retry: wake ? undefined : placement.waitFor, wake })
@@ -634,10 +634,10 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       // Started in a wake: the autopilot's own task, which it may stop in a wake.
       if (wake && !task.autopilot) await store.saveTask({ ...(await store.task(task.id) ?? task), autopilot: true })
       const said = { ...(short ? { memory: `${short}: started anyway, as the user asked` } : {}), ...(past ? { note: `started; ${past}` } : {}) }
-      if (task.stopped) return { task: await resumeTask(deps, task.id, 'continue', who, by, true), ...said }
       if (on !== undefined) forgetMemory(on)
-      const started = await startTask(deps, task.id, { by, on, startOn: requested, room }).catch((e) => { if (e instanceof RoomTaken) return e; throw e })
+      const started = await (task.stopped ? resumeTask(deps, task.id, 'continue', who, by, true) : startTask(deps, task.id, { by, on, startOn: requested, force: !wake })).catch((e) => { if (e instanceof RoomTaken) return e; throw e })
       if (started instanceof RoomTaken) return { task: await holdStart(store, task, by, started.message, { asked: requested, wake }), held: `${started.message}. It starts by itself once there is room` }
+      if (task.stopped) return { task: started, ...said }
       if (started.sameFiles) return { task: started, held: `${sameFilesText(started.sameFiles)}: it starts by itself once that task no longer touches them` }
       return { task: await store.logTask(started, by, started.state === 'working' ? (!wake ? 'started the task' : await launched(store, started) ? AUTOPILOT_STARTED.wake : UNCONFIRMED) : `could not start the task: ${started.waiting ?? ''}`), ...said }
     })

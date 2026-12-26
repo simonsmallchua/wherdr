@@ -45,8 +45,9 @@ import { isNeedsHuman } from '../../shared/pm/needsHuman'
 import { needsHumanReport } from './pmNeedsHuman'
 import { blockedOn } from './pmPark'
 import { endAttempt, endLateAttempts } from './pmAttemptStart'
-import { holdStart, throttleFor } from './pmPlace'
-import { forgetMemory } from './pmMemory'
+import { besideAttempt, holdStart, throttleFor } from './pmPlace'
+import { ATTEMPT_THERE } from '../../shared/pm/placement'
+import { forgetMemory, startingOn } from './pmMemory'
 import { throttleOf } from '../../shared/pm/throttle'
 
 // The task's commit, its diff size since the branch started, the worker's note, the verdict file,
@@ -349,7 +350,11 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
 // The reviewer's turn: its file written, then the running reviewer told, or a
 // new one started in the worker's worktree (another model, pinned).
 // out: the review agent is known to be out of quota (it hit its limit during the review).
-async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: string, live: Run | undefined | false, out?: string) {
+async function reviewer(deps: PmLaunchDeps, c: Ctx, text: string, live: Run | undefined | false, out?: string) {
+  let placed: (() => void) | undefined
+  try { await review(deps, c, text, live, out, (machine) => { placed = startingOn({ task: c.task.id, machine, agent: 'reviewer' }) }) } finally { placed?.() }
+}
+async function review(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: string, live: Run | undefined | false, out: string | undefined, goesOn: (machine: string) => void) {
   const { store } = deps
   const worker = taskWorker(await store.runs(), task)
   const named = await namedAgents()
@@ -365,10 +370,13 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: strin
   const replaceMain = live && out && isMain(live)
   const replaceFallback = live && worker && 'program' in main && !isMain(live) && fallback && !busy()
   if (worker && (!live || replaceMain || replaceFallback)) {
-    const throttle = await throttleFor(deps, p, { ...task, machine: worker.machine })
-    if (throttle) {
+    goesOn(worker.machine)
+    // A new one waits beside an attempt that leaves it no room, as any start (pmLaunch.ts); a live one's place is its own.
+    const hold = (await throttleFor(deps, p, { ...task, machine: worker.machine }))?.hold
+      ?? (!live && await besideAttempt(deps, p, task, worker.machine) ? ATTEMPT_THERE : undefined)
+    if (hold) {
       // Only a hand-over's `out` is kept: a new review's account reading is taken again at its start, in its account's queue.
-      await holdStart(store, task, 'engine', throttle.hold, { fromWorking: true, startWait: { kind: 'reviewer', ...(handover && out ? { out } : {}) } })
+      await holdStart(store, task, 'engine', hold, { fromWorking: true, startWait: { kind: 'reviewer', ...(handover && out ? { out } : {}) } })
       return
     }
   }

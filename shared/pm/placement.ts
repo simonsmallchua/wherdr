@@ -160,10 +160,12 @@ export function placeTask(args: {
 // free, …)" for one machine. Undefined: not a hold for room.
 const ROOM_HOLD = /^Waits for room \([^)]*\): \S+ \(≈([\d.]+ GB)\) fits nowhere — (.*)$/
 export const isRoomHold = (hold: string) => ROOM_HOLD.test(hold)
+// A start refused at its launch: an attempt (attempts.ts) is at work there and leaves it no room.
+export const ATTEMPT_THERE = 'Waits for room: an attempt at another task took its place'
 // Waits for room or for the throttle: handed work that waits for either is
 // retried each pass and wakes its coordinator only after a while. Idle-agent
 // release (roomWanted) reads isRoomHold alone: the throttle releases no agent.
-export const waitsForRoom = (hold: string) => isRoomHold(hold) || isThrottleHold(hold)
+export const waitsForRoom = (hold: string) => isRoomHold(hold) || isThrottleHold(hold) || hold === ATTEMPT_THERE
 export function roomShort(hold: string): string | undefined {
   const m = ROOM_HOLD.exec(hold)
   if (!m) return

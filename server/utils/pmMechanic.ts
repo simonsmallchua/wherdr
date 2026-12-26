@@ -23,7 +23,7 @@ import { actionRunning, prSeen, startAction } from './pmBoard'
 import type { PmStore } from './pmStore'
 import type { Pane } from '../../shared/types'
 import { prNow, requiredChecks } from '../../shared/pm/board'
-import { exec, runOn, startTask, type PmLaunchDeps, launched } from './pmLaunch'
+import { RoomTaken, exec, runOn, startTask, type PmLaunchDeps, launched } from './pmLaunch'
 import { busyNext, busyQueue, coordinatorStartRefusal, keepsBusy, AUTOPILOT_STARTED, UNCONFIRMED } from '../../shared/pm/autopilot'
 import { originOf, pacedStart, paceRefusal } from '../../shared/pm/pace'
 import { holdStart, paceOf, pilotOf, placeFor, throttleFor } from './pmPlace'
@@ -33,7 +33,7 @@ import { repliedAnswered } from '../../shared/pm/elsewhere'
 import { isResumeWait, resumeWait } from '../../shared/pm/recovery'
 import { loginExpired, resumeInterrupted, wakeIncidents } from './pmRecovery'
 import { advanceTick } from './pmAdvance'
-import { forgetMemory, placesTaken } from './pmMemory'
+import { forgetMemory } from './pmMemory'
 import { samplePeaks } from './pmPeaks'
 import { releaseIdle, reviveWorker, startQueuedRevive } from './pmRelease'
 import { resumeParked } from './pmPark'
@@ -175,6 +175,11 @@ async function refusedModel(deps: PmLaunchDeps, task: Task, run: Run, now = Date
 // order is the user's. One of them failed or stopped: it waits for the user, with why.
 // Started another way meanwhile (the user, the coordinator): the engine's own start is dropped, not logged as a failure.
 const startedElsewhere = (e: Error) => e instanceof HerdrError && e.code === 'busy'
+// The same, or an attempt leaves it no room (its card says so): tried again at a later tick.
+async function laterStart(store: PmLaunchDeps['store'], id: string, e: Error) {
+  if (e instanceof RoomTaken) await store.updateTask(id, t => (t.state === 'todo' && t.held !== e.message ? { ...t, held: e.message } : null))
+  return startedElsewhere(e)
+}
 
 // One project's starts failing (its workflow unreadable, ...): said once in its
 // log, and the other projects' starts go on.
@@ -227,12 +232,12 @@ export async function startChained(deps: PmLaunchDeps, now = Date.now()) {
     }
     if (!next) return
     // No room on any allowed machine: held, with why on its card, until a later tick finds room.
-    const room = placesTaken.attempts, placed = await placeFor(deps, next, { waits: pace?.waits })
+    const placed = await placeFor(deps, next, { waits: pace?.waits })
     if ('hold' in placed) { if (next.held !== placed.hold) await store.logTask({ ...next, held: placed.hold }, 'engine', placed.hold); return }
     if (machines.has(placed.machine)) return
     machines.add(placed.machine)
     forgetMemory(placed.machine)
-    const r = await startTask(deps, next.id, { on: placed.machine, room }).catch((e: Error) => startedElsewhere(e) ? null : ({ ...next, state: 'waiting' as const, waiting: e.message }))
+    const r = await startTask(deps, next.id, { on: placed.machine }).catch(async (e: Error) => await laterStart(store, next.id, e) ? null : ({ ...next, state: 'waiting' as const, waiting: e.message }))
     if (!r) return
     if (!r.sameFiles) await store.logTask((await store.task(next.id))!, 'engine', r.state === 'working' ? `started: ${next.after} done` : `could not start after ${next.after}: ${r.waiting ?? r.held ?? ''}`)
     started.push(next.id)
@@ -273,7 +278,7 @@ export async function startHeld(deps: PmLaunchDeps, now = Date.now()) {
       await store.logTask({ ...t, held: undefined, ...(t.stopped ? { state: 'waiting' as const, waiting: stoppedText(t.stopped) } : {}) }, 'engine', `no longer held: ${why}`)
       return
     }
-    const seen = placesTaken.attempts, placed = why ? { hold: `Waits: ${why}` } : await placeFor(deps, t, { waits: pace?.waits })
+    const placed = why ? { hold: `Waits: ${why}` } : await placeFor(deps, t, { waits: pace?.waits })
     // A manual start queued by the throttle may still override ordinary room,
     // but not a machine that is offline, no longer eligible, or still throttled.
     const on = 'machine' in placed ? placed.machine : manual && 'best' in placed && isRoomHold(placed.hold) ? placed.best : undefined
@@ -287,12 +292,11 @@ export async function startHeld(deps: PmLaunchDeps, now = Date.now()) {
     if (machines.has(on)) return
     machines.add(on)
     forgetMemory(on)
-    const room = 'machine' in placed ? seen : undefined
     const continueTask = t.stopped || (manual && t.parked?.room)
     const r = await (continueTask
-      ? resumeTask(deps, t.id, 'continue', authorized ? { who: 'user' } : { who: 'coordinator', wake: true }, 'engine', true, room)
-      : startTask(deps, t.id, { on, room, ...(manual?.anyway ? { anyway: true } : {}) }))
-      .catch((e: Error) => startedElsewhere(e) ? null : ({ ...t, state: 'waiting' as const, waiting: e.message }))
+      ? resumeTask(deps, t.id, 'continue', authorized ? { who: 'user' } : { who: 'coordinator', wake: true }, 'engine', true)
+      : startTask(deps, t.id, { on, ...(manual?.anyway ? { anyway: true } : {}) }))
+      .catch(async (e: Error) => await laterStart(store, t.id, e) ? null : ({ ...t, state: 'waiting' as const, waiting: e.message }))
     if (!r) return
     if (!r.sameFiles) await store.logTask((await store.task(t.id))!, 'engine', r.state === 'working' ? (manual ? 'started: a machine is under the throttle' : authorized ? 'started: a machine is back' : t.autopilot && !(await launched(store, r)) ? UNCONFIRMED : AUTOPILOT_STARTED.room) : `could not start: ${r.waiting ?? r.held ?? ''}`)
     started.push(t.id)
@@ -456,7 +460,7 @@ export async function startNext(deps: PmLaunchDeps, now = Date.now()) {
       const runs = await store.runs(), pace = await paceOf(store, held.find(x => x.key === task.project)!, task, now)
       const next = busyNext(ap, mine, runs, now, { pace: pace.verdict, holds })
       if (!('task' in next)) return
-      const room = placesTaken.attempts, placed = await placeFor(deps, task, { waits: pace.waits })
+      const placed = await placeFor(deps, task, { waits: pace.waits })
       if ('hold' in placed) {
         if (isThrottleHold(placed.hold)) await holdStart(store, task, 'engine', placed.hold, { startWait: { kind: 'busy' } })
         else await clearThrottle()
@@ -465,7 +469,7 @@ export async function startNext(deps: PmLaunchDeps, now = Date.now()) {
       if (machines.has(placed.machine)) return
       machines.add(placed.machine)
       forgetMemory(placed.machine)
-      const r = await startTask(deps, task.id, { on: placed.machine, room })
+      const r = await startTask(deps, task.id, { on: placed.machine })
         .catch((e: Error) => (startedElsewhere(e) ? null : { ...task, state: 'waiting' as const, waiting: e.message }))
       if (!r || r.sameFiles) return
       const label = deps.machines().find(m => m.key === placed.machine)?.label ?? placed.machine
@@ -724,11 +728,12 @@ async function perform(deps: PmLaunchDeps, task: Task, run: Run, move: Move, f: 
       await deps.store.saveTask({ ...task, waitKind: undefined })
       const p = await deps.store.project(task.project)
       const throttle = p && await throttleFor(deps, p, task)
-      if (throttle) {
-        await holdStart(deps.store, { ...task, waitKind: undefined }, 'engine', throttle.hold, { retry: throttle.waitFor, startWait: { kind: 'manual' } })
-        return throttle.hold
+      const queue = async (hold: string, retry: string) => {
+        await holdStart(deps.store, { ...task, waitKind: undefined }, 'engine', hold, { retry, startWait: { kind: 'manual' } })
+        return hold
       }
-      return `the login is back; ${(await startTask(deps, task.id)).state}`
+      if (throttle) return queue(throttle.hold, throttle.waitFor)
+      return startTask(deps, task.id).then(t => `the login is back; ${t.state}`, (e) => { if (e instanceof RoomTaken) return queue(e.message, run.machine); throw e })
     case 'retry-action': case 'merge':
       return actionStarted(deps, task.id)
     case 'sync-push': {

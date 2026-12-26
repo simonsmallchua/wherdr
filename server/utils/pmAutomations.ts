@@ -9,7 +9,7 @@ import { HerdrError } from './herdr'
 import { tellCardOutcome } from './cardOutcome'
 import { MAIN } from '../../shared/pm/coordinator'
 import { paceWait } from '../../shared/pm/pace'
-import { forgetMemory, placesTaken } from './pmMemory'
+import { forgetMemory } from './pmMemory'
 import { goesTo, holdStart, paceOf, placeFor } from './pmPlace'
 import { RoomTaken, startTask, type PmLaunchDeps } from './pmLaunch'
 
@@ -35,12 +35,12 @@ async function fire(deps: PmLaunchDeps, p: Project, a: Automation, f: Omit<Firin
         const held = await holdStart(store, task, f.by === 'user' ? 'user' : 'engine', hold, { retry })
         return { ...f, task: held.id, error: hold, held: true }
       }
-      const room = f.by === 'user' ? undefined : placesTaken.attempts, placed = await placeFor(deps, task, { waits: pace?.waits })
+      const placed = await placeFor(deps, task, { waits: pace?.waits })
       // "Run now" can force ordinary room, not an offline or throttle hold.
       if ('hold' in placed && (placed.waitFor !== undefined || f.by !== 'user')) return await wait(placed.hold, f.by === 'user' ? placed.waitFor : undefined)
       const { on } = goesTo(placed)
       if (on !== undefined) forgetMemory(on)
-      const started = await startTask(deps, task.id, { room, ...(on !== undefined ? { on } : {}) }).catch((e: Error) => (e instanceof RoomTaken ? e : { ...task, state: 'waiting' as const, waiting: e.message }))
+      const started = await startTask(deps, task.id, { force: f.by === 'user', ...(on !== undefined ? { on } : {}) }).catch((e: Error) => (e instanceof RoomTaken ? e : { ...task, state: 'waiting' as const, waiting: e.message }))
       if (started instanceof RoomTaken) return await wait(started.message)
       return { ...f, task: task.id, ...(started.state === 'waiting' ? { error: started.waiting ?? 'Not started' } : {}) }
     } catch (e) { return { ...f, error: (e as Error).message } }
