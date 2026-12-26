@@ -15,7 +15,8 @@ const PYTHON = execFileSync('/bin/sh', ['-c', 'command -v python3'], { encoding:
 
 // Logs its arguments, its window and each message; what is typed before it is ready is lost, as
 // with the real ones. `exit7` and `boom` (SIGKILL) end it; `paint` sets a title and a colour, `cooked`
-// lets Ctrl-C interrupt it as in a shell. With ASKS, a resumed one first shows a dialog, until Enter.
+// lets Ctrl-C interrupt it as in a shell. A resumed one with SAYS reports that state 0.1 s before it
+// drops its input, and with ASKS shows a dialog, until Enter.
 const AGENT = String.raw`#!${PYTHON}
 import json, os, signal, sys, termios, time, tty
 def log(*a):
@@ -28,6 +29,7 @@ log('start', sys.argv[1:], sorted(k for k in os.environ if k.startswith('WHERDR'
 signal.signal(signal.SIGWINCH, size); size()
 if os.tcgetpgrp(0) != os.getpgrp(): log('background')
 time.sleep(float(os.environ.get('BOOT', '0')))
+if len(sys.argv) > 1 and os.environ.get('SAYS'): os.write(1, f"\x1b]7501;state={os.environ['SAYS']}:app=x\x1b\\".encode()); time.sleep(0.1)
 if len(sys.argv) > 1 and os.environ.get('ASKS'):
     tty.setraw(0); os.write(1, b'\x1b]7501;kind=permission:state=blocked:app=x\x1b\\'); a = b''
     while not a.endswith(b'\r'): a += os.read(0, 65536); log('dialog', a.decode())
@@ -242,6 +244,23 @@ describe('an agent asleep', { timeout: 40_000 }, () => {
       ['send', '\x1b[B'], ['wait', 0.1], ['send', 'y'], ['wait', 0.1], ['send', '\r'], ['until', 'three'], ['wait', 0.5], ...paste('exit7')], { ASKS: '1' })
     expect(r.dialog.at(-1)).toBe('\x1b[By\r')
     expect(r.got.slice(1).join('')).toBe('\x1b[200~two\x1b[201~\rthree\r\x1b[200~exit7\x1b[201~\r')
+  })
+
+  it('waits a moment from when the agent says it is ready, however long that took', async () => {
+    const r = await asleep('claude', [...paste('one'), ...paste('two'), ['until', '"ready"', 2], ['until', 'two'], ['wait', 0.3], ...paste('exit7')], { BOOT: '0.7', SAYS: 'working' })
+    expect(r.got.slice(1).join('')).toBe('\x1b[200~two\x1b[201~\r\x1b[200~exit7\x1b[201~\r')
+  })
+
+  it('keeps messages out of a dialog that follows right after it said it is ready', async () => {
+    const r = await asleep('claude', [...paste('one'), ...paste('two'), ['until', 'state=blocked'], ['wait', 1], ['send', 'y'], ['wait', 0.1], ['send', '\r'], ['until', 'two'], ['wait', 0.3], ...paste('exit7')], { BOOT: '0.7', SAYS: 'idle', ASKS: '1' })
+    expect(r.dialog.at(-1)).toBe('y\r')
+    expect(r.got.slice(1).join('')).toBe('\x1b[200~two\x1b[201~\r\x1b[200~exit7\x1b[201~\r')
+  })
+
+  it('keeps the Enter of a held message with it, however late it comes', async () => {
+    const r = await asleep('claude', [...paste('one'), ['until', 'state=blocked'], ['send', '\x1b[200~two\x1b[201~'], ['wait', 2.3], ['send', '\r'], ['wait', 0.3], ['send', 'y'], ['wait', 0.1], ['send', '\r'], ['until', 'two'], ['wait', 0.3], ...paste('exit7')], { ASKS: '1' })
+    expect(r.dialog.at(-1)).toBe('y\r')
+    expect(r.got.slice(1).join('')).toBe('\x1b[200~two\x1b[201~\r\x1b[200~exit7\x1b[201~\r')
   })
 
   it('keeps messages for an agent that says nothing for long, asking for a look, until it is ready', async () => {

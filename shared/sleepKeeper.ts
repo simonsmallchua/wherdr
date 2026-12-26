@@ -126,23 +126,22 @@ sub relay {
     while (!$open && $part ne "") {
       # Keys, and answers to the starting agent's own questions.
       if ($part =~ s/^($seq)//) { $q .= $1 }
-      # A message: a paste, or text that came in one piece. The Enter right after it is its own.
-      elsif ($part =~ s/^(\e\[200~.*?\e\[201~|(?:$char){2,})//s) { push @h, $1; $enter = $now + 2 }
+      # A message: a paste, or text that came in one piece. The next Enter is its own, however late.
+      elsif ($part =~ s/^(\e\[200~.*?\e\[201~|(?:$char){2,})//s) { push @h, $1; $enter = 1 }
       # The rest is on its way.
       elsif ($part =~ /^\e\[200~/ || $part =~ /^\e/ && $now < $cut + 0.05) { last }
       else {
         my $c = $part =~ s/^($char)// ? $1 : substr($part, 0, 1, "");
-        if ($keys && !($c eq "\r" && $now < $enter)) { $q .= $c } else { push @h, $c }
+        if ($keys && !($c eq "\r" && $enter)) { $q .= $c } else { push @h, $c }
         $enter = 0;
       }
     }
     # Waiting with no word from the agent: somebody should look.
     if ($late && @h && !$told++) { status("blocked") }
-    # Enter a moment after its text, as herdr-core types them.
-    if ($ready && @h && $q eq "" && $now >= $at) { $q = shift @h; $at = $now + 0.2 }
-    $open ||= $ready && !@h && $part eq "";
-    my ($r, $w) = ("", ""); vec($r, 0, 1) = 1 if length $q < 65536; vec($r, $fd, 1) = 1; vec($w, $fd, 1) = 1 if $q ne "";
-    my $n = select($r, $w, undef, defined $end ? 0 : $open ? 5 : $from || $part ne "" ? 0.05 : 1);
+    $open ||= $ready && !@h && $part eq "" && !$enter;
+    my $give = $ready && @h && $q eq "" && $now >= $at;
+    my ($r, $w) = ("", ""); vec($r, 0, 1) = 1 if length $q < 65536; vec($r, $fd, 1) = 1; vec($w, $fd, 1) = 1 if $q ne "" || $give;
+    my $n = select($r, $w, undef, defined $end ? 0 : $open ? 5 : $part ne "" || $from && (@h || !$ready) ? 0.05 : 1);
     next if $n < 0;
     # Its last output first, but not what a program it left behind goes on printing.
     last if defined $end && (!$n || $now > $done + 1);
@@ -155,7 +154,7 @@ sub relay {
           $out .= $o;
           while ($out =~ s/^.*?\e\]7501;([^\a\e]*)(?:\a|\e\\)//s) {
             next if $1 !~ /(?:^|:)state=(\w+)/;
-            $state = $1; $from = $state =~ /^(?:idle|done|working)$/ ? $from || $now + ${READY} : 0;
+            $state = $1; $from = $state =~ /^(?:idle|done|working)$/ ? $from || Time::HiRes::time() + ${READY} : 0;
           }
           my $i = index($out, "\e]7501;"); $out = substr($out, $i < 0 || length $out > 65536 ? -7 : $i) if $i >= 0 || length $out > 7;
         }
@@ -163,7 +162,9 @@ sub relay {
       # Closed at its end: the agent is ending, if it has not.
       elsif (defined $k || $! == POSIX::EIO()) { if (!defined $end) { waitpid($pid, 0); $end = ${NATIVE} } last }
     }
-    if (vec($w, $fd, 1)) { my $k = syswrite($m, $q); substr($q, 0, $k, "") if $k }
+    # Not if what it just said takes its readiness back. Enter a moment after its text, as herdr-core types them.
+    if ($give && vec($w, $fd, 1) && $from && $from <= $now) { $q = shift @h; $at = Time::HiRes::time() + 0.2 }
+    if ($q ne "" && vec($w, $fd, 1)) { my $k = syswrite($m, $q); substr($q, 0, $k, "") if $k }
     if (vec($r, 0, 1)) {
       my $k = sysread(STDIN, my $i, 65536);
       next if !defined $k && $! == POSIX::EINTR();
