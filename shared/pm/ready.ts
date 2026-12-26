@@ -75,7 +75,7 @@ function nodeFits(version: string, want: string) {
   return m[1] ? major >= Number(m[2]) : major === Number(m[2])
 }
 
-const ROW = /^([a-z]+(?::[a-z0-9_-]+)?) (ok|fail|warn) ?(.*)$/
+const ROW = /^([a-z]+(?::[a-z0-9_-]+)?) (ok|fail|warn)(?: (.*))?$/ // the verdict a whole word
 // Why a run of it proves nothing, or undefined: cut, a line that is no row, or no row for one of `need` (ids).
 export function readyCut(r: { code: number | null, out: string, timedOut?: boolean }, need: string[]) {
   if (r.timedOut) return 'it took too long'
@@ -96,8 +96,8 @@ export function readyOf(out: string, origin: string | undefined, at = Date.now()
   for (const line of out.split('\n')) {
     const m = ROW.exec(line.trim())
     if (!m) continue
-    const [, id, verdict, raw] = m as unknown as [string, string, string, string]
-    let ok = verdict !== 'fail', detail = raw.trim()
+    const [, id, verdict, raw = ''] = m as unknown as [string, string, string, string?]
+    let ok = verdict === 'ok' || (verdict === 'warn' && id === 'deps'), detail = raw.trim()
     if (id === 'clone' && ok && origin !== undefined && !sameRepo(detail, origin)) { ok = false; detail = origin ? `its origin is ${detail}, not the project's ${origin}` : 'the project\'s own clone has no origin to share' }
     if (id === 'node' && ok) {
       const [version = '', want = ''] = detail.split(' want=')
@@ -106,7 +106,7 @@ export function readyOf(out: string, origin: string | undefined, at = Date.now()
     }
     if (id === 'disk') {
       const kb = Number(detail)
-      ok = !!detail && kb >= MIN_FREE_KB
+      ok &&= !!detail && kb >= MIN_FREE_KB
       detail = detail ? `${(kb / 1024 / 1024).toFixed(1)} GB free${ok ? '' : ', 5 GB needed'}` : 'free space unknown'
     }
     if (!ok && id.startsWith('agent:')) detail = detail === `${id.slice(6)} is not installed` ? detail : 'not logged in' // the script's own words, never the agent's

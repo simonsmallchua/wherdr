@@ -309,9 +309,9 @@ it('runs nothing from a damaged record', async () => {
   const files = (await store.envApproval('WEB', 'box'))!.files
   onExec = () => { throw new Error('ran') }
   await cut({ state: 'destroying', files: files.map(f => ({ ...f, text: `${f.text}#` })) })
-  await envTick(deps())
-  expect((await last()).stuck).toContain('its record is damaged')
-})
+  // The first check still has its own clean-up command to end; until then a tick leaves the record alone.
+  await vi.waitFor(async () => { await envTick(deps()); expect((await last()).stuck).toContain('its record is damaged') }, 5000)
+}, 15_000)
 
 it('counts what any check found, over projects and computers, until the same list there lacks it', async () => {
   const hash = await approve(), other = await approve({ list: 'mkdir -p "$HOME/b"; ls "$HOME/b"' }, undefined, 'two')

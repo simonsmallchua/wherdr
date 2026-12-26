@@ -62,6 +62,16 @@ disk ok 1048576`
   })
 })
 
+it('no row passes on a verdict that only starts like one, or on one the script never gives it', () => {
+  for (const id of ['clone', 'fetch', 'push', 'gh', 'node', 'npm', 'deps', 'relay', 'agent:claude', 'pm', 'disk', 'reach', 'browsers']) {
+    const detail = id === 'clone' ? ORIGIN : id === 'disk' ? '20971520' : 'v22.3.0'
+    const read = (verdict: string) => { const out = `${id} ${verdict} ${detail}`; return [readyCut({ code: 0, out: `${out}\nend` }, [id]), readyRefusal(readyOf(out, ORIGIN))] }
+    expect([id, read('ok')]).toEqual([id, [undefined, undefined]])
+    for (const v of ['okfail', 'ok:', 'warning', 'failed']) expect([id, v, read(v)[0]]).toEqual([id, v, 'an answer that cannot be read'])
+    for (const v of id === 'deps' ? ['fail'] : ['fail', 'warn']) expect([id, v, read(v)[1]]).toEqual([id, v, expect.any(String)])
+  }
+})
+
 describe('READY_SCRIPT', () => {
   it('reads node and npm inside the clone, where a per-directory version manager picks the pinned version', () => {
     const root = mkdtempSync(join(tmpdir(), 'ready-'))
@@ -142,6 +152,7 @@ describe('ensureReady', () => {
     ['with its first row and its end only', { code: 0 }, (given: string) => `${given}\nend`, 'no answer for git fetch, push rights, claude login, wherdr folders, disk space'],
     ['without the agent\'s row', { code: 0 }, (_: string, all: string) => all.replace(/agent.*\n/, ''), 'no answer for claude login'],
     ['with a row cut by a control character', { code: 0 }, (_: string, all: string) => all.replace('agent:claude ok', 'agent:claude fail not\rlogged in'), 'an answer that cannot be read'],
+    ['with a verdict that is no whole word', { code: 0 }, (_: string, all: string) => all.replace('agent:claude ok', 'agent:claude okfail'), 'an answer that cannot be read'],
   ])('a check %s, where every row read passes, is not ready', async (name, result, answer, why) => {
     const { deps } = setup(result, (argv, given) => answer(given.trim(), readyRows(argv, given))), p = { ...project, key: name }
     await expect(ensureReady(deps, p, template, plain, 'm', '/work/project')).rejects.toThrow(`the check is not complete (${why})`)
