@@ -149,7 +149,7 @@ describe('saving what is left, then removing the folder', () => {
   it('goes through a submodule nobody opened there, where git looks into them', () => {
     git(repo, 'submodule', '--quiet', 'add', repo, 'module'); git(repo, 'commit', '-qm', 'module')
     git(repo, 'worktree', 'add', '-q', '-b', 'task/WH-2', dir = path.join(top, 'wts/WH-2'))
-    put('new.txt', 'new'); git(repo, 'config', 'submodule.recurse', 'true')
+    put('new.txt', 'new'); git(repo, 'config', 'submodule.recurse', 'true'); git(dir, 'update-index', '--split-index')
     expect([save().code, restore().code, fs.readFileSync(path.join(dir, 'new.txt'), 'utf8')]).toEqual([0, 0, 'new'])
   }, 30_000)
 
@@ -167,7 +167,14 @@ describe('saving what is left, then removing the folder', () => {
     expect([r.code, r.last]).toEqual([3, `it changed since it was saved in ${REF}`])
     expect(git(repo, 'worktree', 'list', '--porcelain')).not.toMatch(/^locked/m)
     put('staged.txt', 'staged 2\n')
-    expect([save().code, refs()]).toEqual([0, [REF]])
+    for (const [meanwhile, why] of [[`$real -C "${dir}" add changed.txt`, /^it changed/], [`$real -C "${dir}" -c user.name=t -c user.email=t@example.com commit -q --allow-empty --only -m more`, /^it changed/],
+      [`(cd "${dir}" && exec sleep 4) > "${top}/log" 2>&1 < /dev/null &`, /^a process works in it/]] as const) {
+      expect(save(wrap('git', `case "$*" in *"worktree lock"*) ${meanwhile}\n;; esac`))).toMatchObject({ code: 3, last: expect.stringMatching(why) })
+      fs.rmSync(path.join(top, 'bin/git'))
+    }
+    spawnSync('sleep', ['4']); git(dir, 'reset', '-q', '--soft', 'HEAD^'); git(dir, 'reset', '-q', 'changed.txt')
+    const r2 = save()
+    expect([r2.code, r2.out.split('\n')[0]]).toEqual([0, `saved ${REF}`])
   }, 30_000)
 
   it('nothing written while it is looked at the last time is lost', () => {
@@ -178,6 +185,10 @@ describe('saving what is left, then removing the folder', () => {
 
   it('gives the folder its name back when a try was killed, and never over another one', () => {
     const away = path.join(top, 'wts/.removing-WH-1'), before = state()
+    // Before it is renamed, then after: a file deleted since stays deleted.
+    save(wrap('mv', 'case "$*" in *.removing-WH-1) kill -9 $PPID; exit;; esac'))
+    expect([git(repo, 'worktree', 'list', '--porcelain'), fs.existsSync(away)]).toEqual([expect.stringMatching(/^locked wherdr: checking/m), false])
+    fs.rmSync(path.join(dir, NAMES[0]!)); before.splice(0, before.length, ...state())
     const killed = wrap('mv', `case "$*" in *.removing-WH-1) $real "$@"; kill -9 $PPID; exit;; esac`)
     save(killed)
     expect([fs.existsSync(dir), fs.existsSync(away)]).toEqual([false, true])
@@ -185,8 +196,48 @@ describe('saving what is left, then removing the folder', () => {
     expect(save()).toMatchObject({ code: 3, last: `${away} is in the way` })
     fs.rmSync(dir, { recursive: true })
     expect([save().code, fs.existsSync(dir), fs.existsSync(away)]).toEqual([0, false, false])
-    expect([restore().code, state()]).toEqual([0, before])
+    expect([restore(`${REF}-2`).code, state()]).toEqual([0, before])
   }, 30_000)
+
+  it('removes only what it checked, and nothing when something was written since', () => {
+    const away = path.join(top, 'wts/.removing-WH-1'), before = state()
+    // At the last thing git is asked, then once the removal has begun: a folder of old files moved in, too.
+    const last = save(wrap('git', `case "$*" in *"--verify ${REF}") [ ! -d "${away}" ] || echo late > "${away}/build/late";; esac`))
+    expect([last.code, state(), fs.readFileSync(path.join(dir, 'build/late'), 'utf8')]).toEqual([3, before, 'late\n'])
+    fs.rmSync(path.join(top, 'bin/git')); put('old.txt', 'old', path.join(top, 'aside'))
+    wrap('xargs', `case "$*" in *-prune*) echo late > "${away}/changed.txt";; esac`)
+    const r = save(wrap('rm', `case "$*" in "-f -- "*) echo late > "${away}/sub/late"; mv "${top}/aside" "${away}/in";; esac`))
+    expect([r.code, r.last]).toEqual([1, expect.stringContaining(`saved in ${REF}`)])
+    expect(['changed.txt', 'sub/late', 'in/old.txt'].map(f => fs.readFileSync(path.join(dir, f), 'utf8'))).toEqual(['late\n', 'late\n', 'old'])
+    expect(save().last).toMatch(/^it changed since/)
+  }, 30_000)
+
+  it('never touches a folder put at its path meanwhile', () => {
+    const env = wrap('git', `case "$*" in *"--verify ${REF}") [ ! -d "${top}/wts/.removing-WH-1" ] || { mkdir -p "${dir}"; echo "gitdir: ${repo}/.git/worktrees/WH-1" > "${dir}/.git"; echo new > "${dir}/new"; };; esac`)
+    expect(save(env)).toMatchObject({ code: 3, last: expect.stringMatching(/another folder was put in its place/) })
+    expect([fs.readFileSync(path.join(dir, 'new'), 'utf8'), refs()]).toEqual(['new\n', [REF]])
+  }, 30_000)
+
+  it('what it is saved in was replaced meanwhile: the folder stays', () => {
+    const swap = `c=$($real -C "${repo}" rev-parse ${REF}); $real -C "${repo}" update-ref ${REF} $($real -C "${repo}" -c user.name=t -c user.email=t@example.com commit-tree -m x -p $c^1 -p $c^2 $c^1^{tree})`
+    expect(save(wrap('git', `case "$*" in *"worktree lock"*) ${swap};; esac`))).toMatchObject({ code: 3, last: expect.stringMatching(/no longer what was saved/) })
+    expect(fs.readFileSync(path.join(dir, 'changed.txt'), 'utf8')).toBe('changed 2\n')
+    // Once the removal has begun: what was checked gets another name.
+    fs.rmSync(path.join(top, 'bin/git')); git(repo, 'update-ref', '-d', REF)
+    const before = state(), r = save(wrap('rm', `case "$*" in "-f .git") ${swap.replaceAll('$real', 'git')};; esac`))
+    expect([r.code, r.out.includes(`saved ${REF}-2`), restore(`${REF}-2`).code, state()]).toEqual([0, true, 0, before])
+  }, 30_000)
+
+  it('stopped once .gitignore is gone, it is finished by the next try', () => {
+    const each = 'case "$*" in "-f -- "*) shift 2; for f; do $real -f "$f"; case $f in *.gitignore) exit 1;; esac; done; exit;; esac'
+    expect(save(wrap('rm', `${each}\ncase "$*" in "-f .git") exit 1;; esac`)).code).toBe(1)
+    expect([fs.existsSync(path.join(dir, '.gitignore')), save().code]).toEqual([false, 0])
+  }, 30_000)
+
+  it('files with several names go too', () => {
+    for (let n = 0; n < 3; n++) fs.linkSync(path.join(dir, 'build/out.bin'), path.join(dir, `build/${n}`))
+    expect([save().code, fs.existsSync(dir), git(repo, 'worktree', 'list').split('\n').length]).toEqual([0, false, 1])
+  })
 
   it('a lock put on it meanwhile stays, with a file made since', () => {
     const env = wrap('git', `case "$*" in *"worktree lock"*) $real -C "${repo}" worktree lock --reason mine "${dir}"; echo later > "${dir}/later.txt";; esac`)
@@ -194,12 +245,21 @@ describe('saving what is left, then removing the folder', () => {
   }, 30_000)
 
   it('finishes a removal stopped halfway from the first copy; a change made since keeps the rest', () => {
-    const before = state(), half = `case "$*" in *.removing-WH-1) cd "$2" && $real same.txt .git link; exit 1;; esac`
+    const before = state(), half = `case "$*" in "-f -- "*) $real same.txt link; exit 1;; esac`
     expect(save(wrap('rm', half)).code).toBe(1)
     expect(git(repo, 'worktree', 'list', '--porcelain')).toContain(`locked ${REMOVING_SAVED} ${REF}`)
     put('changed.txt', 'later\n')
     expect(save()).toMatchObject({ code: 3, last: expect.stringMatching(/^it changed since/) })
     put('changed.txt', 'changed 2\n')
+    const saved = git(repo, 'rev-parse', REF)
+    git(repo, 'update-ref', REF, 'main')
+    expect(save().last).toMatch(/no longer what was saved/)
+    git(repo, 'update-ref', REF, saved)
+    // Stopped again when only the empty folder is left.
+    expect([save(wrap('rm', 'case "$*" in "-f .git") $real .git; kill -9 $PPID;; esac')).code, fs.readdirSync(dir)]).toEqual([1, []])
+    git(repo, 'update-ref', REF, 'main')
+    expect([save().last, fs.existsSync(dir)]).toEqual([expect.stringMatching(/no longer what was saved/), true])
+    git(repo, 'update-ref', REF, saved)
     expect([save().code, fs.existsSync(dir), refs()]).toEqual([0, false, [REF]])
     expect([restore().code, state()]).toEqual([0, before])
   }, 30_000)
@@ -214,7 +274,7 @@ describe('what keeps the folder', () => {
     ['one in node_modules', /^node_modules\/local\/\.env\.local looks like a secret/, () => put('node_modules/local/.env.local', 'A=1')],
     ['a repository in the agents\' temporary files', /another repository is in it/, () => git(dir, 'init', '-q', `${TMP_DIR}/repo`)],
     ['one of another kind', /another repository is in it/, () => put('build/.hg/store', 'x')],
-    ['its own .git made a repository', /another repository is in it/, () => { fs.rmSync(path.join(dir, '.git')); git(top, 'init', '-q', dir); git(dir, 'commit', '-q', '--allow-empty', '-m', 'here only') }],
+    ['its own .git made a repository', /leads elsewhere/, () => { fs.rmSync(path.join(dir, '.git')); git(top, 'init', '-q', dir); git(dir, 'commit', '-q', '--allow-empty', '-m', 'here only') }],
     ['a line a filter leaves out', /would not keep same\.txt as it is/, () => { git(repo, 'config', 'filter.d.clean', 'sed /^draft/d'); put('.gitattributes', 'same.txt filter=d\n'); put('same.txt', 'same\ndraft\n') }],
     ['line endings alone', /would not keep same\.txt as it is/, () => { put('.gitattributes', 'same.txt text eol=lf\n'); put('same.txt', 'same\r\n') }],
     ['links git would bring back as files', /would not keep link as it is/, () => git(repo, 'config', 'core.symlinks', 'false')],
@@ -225,14 +285,24 @@ describe('what keeps the folder', () => {
     ['references of its own', /references of its own/, () => git(dir, 'update-ref', 'refs/worktree/mine', 'HEAD')],
     ['one the clone only links to', /^certs\/my\.pem looks like a secret/, () => { put(pem, 'key'); fs.symlinkSync(path.join(dir, 'certs'), path.join(repo, 'certs')) }],
     ['a staged one, though the clone has it', /^certs\/my\.pem looks like a secret, and it was changed/, () => { for (const at of [dir, repo]) put(pem, 'key', at); git(dir, 'add', pem) }],
+    ['one staged, then deleted', /^certs\/my\.pem looks like a secret, and it was changed/, () => { put(pem, 'key'); git(dir, 'add', pem); fs.rmSync(path.join(dir, pem)) }],
+    ['a file a filter keeps in another form', /would not keep same\.txt as it is/, () => { git(repo, 'config', 'filter.d.clean', 'sed s/^/x/'); git(repo, 'config', 'filter.d.smudge', 'sed s/^x//'); put('.gitattributes', 'same.txt filter=d\n'); put('same.txt', 'other\n') }],
+    ['a clone that borrows from another', /borrows from another/, () => { git(top, 'clone', '-q', 'repo', 'other'); put('.git/objects/info/alternates', `${top}/other/.git/objects\n`, repo) }],
     ['new files over 100 MB', /over 100 MB/, () => fs.truncateSync(path.join(dir, NAMES[0]!), 101 << 20)],
     ['staged ones too', /over 100 MB/, () => { fs.truncateSync(path.join(dir, NAMES[0]!), 101 << 20); git(dir, 'add', NAMES[0]!) }],
     ['another repository', /another repository is in it/, () => git(dir, 'init', '-q', 'nested')],
     ['an ignored one', /another repository is in it/, () => git(dir, 'init', '-q', 'build/nested')],
+    ['a HEAD that cannot be read', /HEAD cannot be read/, () => put('node_modules/other/HEAD', 'x', dir, 0)],
+    ['another worktree at its path', /leads elsewhere/, () => { git(top, 'clone', '-q', 'repo', 'other'); fs.renameSync(dir, path.join(top, 'aside')); git(path.join(top, 'other'), 'worktree', 'add', '-q', dir); put('same.txt', 'draft') }],
+    ...([['core.autocrlf', 'true'], ['core.symlinks', 'true'], ['filter.d.clean', 'sed /^draft/d']] as const).map(([k, v]): [string, RegExp, () => void] =>
+      [`${k} of its own`, /other settings/, () => { git(repo, 'config', 'extensions.worktreeConfig', 'true'); git(dir, 'config', '--worktree', k, v) }]),
     ['an ignored bare one', /another repository is in it/, () => git(dir, 'init', '-q', '--bare', 'build/bare')],
     ['a changed submodule', /a submodule, or/, () => git(dir, 'submodule', '--quiet', 'add', repo, 'module')],
     ['a merge under way', /under way/, () => put('MERGE_HEAD', git(dir, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', '--absolute-git-dir'))],
     ['a rebase under way', /under way/, () => fs.mkdirSync(git(dir, 'rev-parse', '--git-path', 'rebase-merge'))],
+    ['a message kept for a commit to come', /under way in it \(SQUASH_MSG\)/, () => put('SQUASH_MSG', 'x', git(dir, 'rev-parse', '--absolute-git-dir'))],
+    ['a pipe', /is no file, folder or link/, () => sh('mkfifo "$2/build/pipe"')],
+    ['a commit that is on something else than a branch', /not on a branch/, () => { git(dir, 'update-ref', 'refs/other/a', 'HEAD'); git(dir, 'symbolic-ref', 'HEAD', 'refs/other/a') }],
     ['git at work', /git is at work/, () => put('index.lock', '', git(dir, 'rev-parse', '--absolute-git-dir'))],
     ['conflicts', /conflicts/, () => sh('b=$(git -C "$2" rev-parse HEAD:same.txt); for n in 1 2 3; do printf "100644 $b $n\\tclash.txt\\n"; done | git -C "$2" update-index --index-info')],
     ['a file hidden from git', /hidden from git/, () => git(dir, 'update-index', '--skip-worktree', 'same.txt')],
@@ -264,14 +334,18 @@ describe('what keeps the folder', () => {
     expect([fs.readFileSync(path.join(dir, 'SAME.txt'), 'utf8'), refs()]).toEqual(['another', []])
   })
 
+  it('the size of what is staged cannot be read', () => {
+    expect(save(wrap('git', 'case "$*" in *"%(objectsize)") exit 1;; esac')).code).toBe(1)
+    expect([save(wrap('git', 'case "$*" in *"%(objectsize)") exit 0;; esac')).last, refs()]).toEqual(['its new and changed files could not be measured', []])
+  })
+
   it('any tool that fails, each time', () => {
-    git(repo, 'config', 'core.autocrlf', 'true')
-    for (const tool of ['awk', 'cat', 'cp', 'find', 'id', 'mount', 'mv', 'ps', 'sed', 'tr']) {
+    for (const tool of ['awk', 'cat', 'cksum', 'cp', 'find', 'id', 'ls', 'mount', 'mv', 'ps', 'readlink', 'sed', 'sleep', 'tr', 'xargs']) {
       const { code } = save(wrap(tool, 'exit 1'))
       fs.rmSync(path.join(top, 'bin', tool))
       expect([tool, code !== 0, fs.existsSync(dir)]).toEqual([tool, true, true])
     }
-    expect(refs()).toEqual([])
+    expect(save().code).toBe(0)
   }, 60_000)
 
   it('it is a mount, something is mounted in it, or that cannot be known', () => {
@@ -306,6 +380,15 @@ describe('what keeps the folder', () => {
     for (const f of ['find', 'lsof']) put(`bin/${f}`, '#!/bin/sh\nexit 1\n', top, 0o755)
     expect(save({ PATH: `${path.join(top, 'bin')}:${process.env.PATH}` })).toMatchObject({ code: 3, last: expect.stringMatching(/could not be listed/) })
   }, 30_000)
+
+  it('its .git file or its index gone', () => {
+    const at = git(dir, 'rev-parse', '--absolute-git-dir')
+    for (const [f, why] of [[path.join(dir, '.git'), 'its .git file is missing'], [path.join(at, 'index'), 'its git index is missing']] as const) {
+      fs.renameSync(f, path.join(top, 'kept'))
+      expect([save().last, refs()]).toEqual([why, []])
+      fs.renameSync(path.join(top, 'kept'), f)
+    }
+  })
 
   it('a link, not a worktree of the project, the project itself', () => {
     fs.symlinkSync(dir, dir = path.join(top, 'wts/WH-2'))
