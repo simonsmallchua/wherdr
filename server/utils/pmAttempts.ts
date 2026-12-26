@@ -35,7 +35,8 @@ export const ATTEMPT_SCRIPT = `repo=$1 dir=$2 branch=$3 from=$4 k="branch.$3.whe
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$5"
 [ -n "$from" ] || { echo "no commit to start from"; exit 1; }
 [ -L "$dir" ] && { echo "its folder is a link"; exit 6; }
-lost="its branch was renamed or copied, or git has no log of it; to go on, with its work checked out: git switch --detach; git branch -D $branch; git switch -c $branch; git config $k $from"
+old=$(git -C "$repo" rev-parse -q --verify --short "refs/heads/$branch") && old=" && git branch -m $branch $branch-old-$old"
+lost="its branch was renamed or copied, or git has no log of it; to go on, with its work checked out: git switch --detach$old && git switch -c $branch && git config $k $from"
 made() { git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null; }
 own() { log=$(git -C "$repo" log -g --format=%gs "refs/heads/$branch" --); [ -n "$log" ] && ! printf '%s\\n' "$log" | grep -qE '^Branch: (renamed|copied) '; }
 made && ! own && { echo "$lost"; exit 6; }

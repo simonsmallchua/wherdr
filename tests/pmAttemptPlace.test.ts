@@ -87,8 +87,7 @@ describe('a place per attempt', () => {
 
   it('takes its own folder or branch again with its work, never one made from another commit', async () => {
     const from = await base(), dir = at('b').worktree
-    await place('b', from)
-    git(dir, 'commit', '-q', '--allow-empty', '-m', 'work')
+    await place('b', from); git(dir, 'commit', '-q', '--allow-empty', '-m', 'work')
     const work = git(dir, 'rev-parse', 'HEAD'); moveBase()
     await place('b', from)
     expect([git(dir, 'rev-parse', 'HEAD'), git(dir, 'branch', '--show-current')]).toEqual([work, 'task/CO-1.b'])
@@ -119,16 +118,16 @@ describe('a place per attempt', () => {
     git(dir, 'switch', '-q', 'task/CO-1.b'); git(dir, 'commit', '-q', '--allow-empty', '-m', 'Branch: copied from a book'); await place('b', from)
   })
 
-  it('never takes its branch once renamed or copied, under its own name too; the way back it names works', async () => {
+  it('never takes its branch once renamed or copied, under its own name too; the way back it names works and deletes nothing', async () => {
     const from = await base(), dir = at('b').worktree, why = () => place('b', from).then(() => 'taken', (e: Error) => e.message)
-    await place('b', from); git(dir, 'branch', '-m', 'fix/mine')
-    expect(await why()).toContain('its branch was renamed or copied')
-    git(dir, 'branch', '-c', 'task/CO-1.b'); git(dir, 'commit', '-q', '--allow-empty', '-m', 'work') // the copy lacks it
-    const work = git(dir, 'rev-parse', 'HEAD'); git(dir, 'switch', '-q', 'task/CO-1.b')
-    const back = (await why()).split('with its work checked out: ')[1]!
-    git(dir, 'switch', '-q', 'fix/mine'); expect(spawnSync('sh', ['-c', back], { cwd: dir }).status).toBe(0)
-    await place('b', from); expect(git(dir, 'rev-parse', 'task/CO-1.b')).toBe(work)
-    fs.rmSync(path.join(repo, '.git/logs/refs/heads/task/CO-1.b')); expect(await why()).toContain('git has no log of it')
+    const back = (said: string) => spawnSync('sh', ['-c', said.split('or git has no log of it; to go on, with its work checked out: ')[1]!], { cwd: dir }).status
+    await place('b', from); git(dir, 'branch', '-m', 'fix/mine'); expect([back(await why()), await why()]).toEqual([0, 'taken'])
+    git(dir, 'switch', '-q', 'fix/mine'); git(dir, 'branch', '-C', 'task/CO-1.b'); git(dir, 'commit', '-q', '--allow-empty', '-m', 'work') // the copy lacks it
+    const work = git(dir, 'rev-parse', 'HEAD'); git(dir, 'switch', '-q', 'task/CO-1.b'); git(dir, 'commit', '-q', '--allow-empty', '-m', 'another\'s')
+    const said = await why(), kept = `task/CO-1.b-old-${git(dir, 'rev-parse', '--short', 'HEAD')}`; git(dir, 'switch', '-q', 'fix/mine')
+    expect([back(said), await why(), git(dir, 'rev-parse', 'task/CO-1.b'), git(dir, 'log', '-g', '--format=%s', '-1', kept)]).toEqual([0, 'taken', work, 'another\'s'])
+    expect([back(said) === 0, git(dir, 'rev-parse', 'task/CO-1.b')]).toEqual([false, work]) // the kept name is taken: it stops there
+    git(dir, 'switch', '-q', 'task/CO-1.b'); fs.rmSync(path.join(repo, '.git/logs/refs/heads/task/CO-1.b')); expect(await why()).toContain('git has no log of it')
   })
 
   it('its pushes are refused before its worktree is made: a post-checkout hook that pushes gets nowhere', async () => {
