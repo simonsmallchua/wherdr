@@ -47,16 +47,41 @@ const LOGIN_PROGRAMS = ['claude', 'codex']
 // would never be seen: the task waits for the user like any prompt, and goes on
 // when they answer).
 export async function loginExpired(deps: PmLaunchDeps, task: Task, run: Run, now = Date.now()) {
-  if (!LOGIN_PROGRAMS.includes(run.program)) return false
+  const i = await loginIncident(deps, task, run, now)
+  if (!i) return false
+  const t = await interruptTask(deps, task, i, now)
+  await deps.store.logTask(t, 'engine', `incident ${i.id} on ${i.label}: ${run.program}'s login expired; restarted once the login is renewed`)
+  return true
+}
+
+// That incident, with this run in it; undefined: as loginExpired's false.
+export async function loginIncident(deps: PmLaunchDeps, task: Task, run: Run, now = Date.now()): Promise<Incident | undefined> {
+  if (!LOGIN_PROGRAMS.includes(run.program)) return
   const { store } = deps
   const tasks = await store.tasks()
-  let i = (await store.incidents()).find(x => x.cause === 'login' && x.machine === run.machine && x.program === run.program && !x.renewed && isOpen(x, tasks))
+  const i = (await store.incidents()).find(x => x.cause === 'login' && x.machine === run.machine && x.program === run.program && !x.renewed && isOpen(x, tasks))
   const label = deps.machines().find(m => m.key === run.machine)?.label ?? (run.machine || 'this machine')
   if (i) await store.linkIncident(i.id, task.id, run.id)
-  else i = (await store.addIncidents([{ at: now, machine: run.machine, label, cause: 'login', program: run.program, evidence: [`${task.id} ${run.role}: its terminal shows the login prompt at ${new Date(now).toISOString()}`], tasks: [task.id], runs: [run.id] }]))[0]!
-  const t = await interruptTask(deps, task, i, now)
-  await store.logTask(t, 'engine', `incident ${i.id} on ${label}: ${run.program}'s login expired; restarted once the login is renewed`)
-  return true
+  return i ?? (await store.addIncidents([{ at: now, machine: run.machine, label, cause: 'login', program: run.program, evidence: [`${task.id} ${run.role}: its terminal shows the login prompt at ${new Date(now).toISOString()}`], tasks: [task.id], runs: [run.id] }]))[0]!
+}
+
+// Whether what took an attempt's agent is over (rest: pmAttemptStart.ts), its machine in reach; else what it waits for.
+export async function attemptWaitsFor(deps: IncidentDeps, rest: { cause: Incident['cause'], id?: string, at: number }, run: Run, now = Date.now()): Promise<string | undefined> {
+  const label = deps.machines().find(m => m.key === run.machine)?.label || run.machine || 'its machine'
+  try { machineOn(deps, run.machine) } catch { return `Waits for ${label} (offline)` }
+  const limited = rest.cause === 'limit' && !!limitOf(await readAccounts(deps))(run.program, run.machine, now)
+  const login = rest.cause === 'login' ? (await deps.store.incidents()).find(i => i.id === rest.id) : undefined
+  if (causeGone(rest, { online: true, limited, renewed: login && await renewedAt(deps, login) })) return
+  return limited ? `Waits for ${run.program}'s limit to reset on ${label}` : `Waits for a login: ${run.program} on ${label}`
+}
+
+// A gone worker herdr-core takes up again by itself (a kept terminal, as resumeInterrupted): where it runs now, or
+// 'wait', not there yet. A plain shell where it was goes; undefined: it is started again.
+export async function backByCore(deps: IncidentDeps, worker: Run): Promise<string | undefined> {
+  const kept = resumedByCore(worker, await liveTerminals(deps), await deps.store.install())
+  const holds = kept && keptHolds(worker, kept)
+  if (holds === 'shell') await killTerminal(deps, kept!.address).catch(() => {})
+  return holds === 'wait' ? 'wait' : holds === 'agent' ? kept!.address : undefined
 }
 
 // The login renewed on the machine: its credentials file changed after the incident (mtime in seconds).

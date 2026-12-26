@@ -591,9 +591,26 @@ task's own agent). It stays one task on the board:
   why, and starts by itself. Each one still open counts in the autopilot's
   *tasks at once*. While one is at work, no other agent starts beside it
   without room, however its start was planned; only your own start does.
+- **A question or a permission request** is one attempt's: the card says which
+  (*Attempt B asks a question*), your answer goes to that one, the others go on.
+  `wherdr pm tell WEB-3 "<text>" --attempt b` and
+  `wherdr pm read WEB-3 --attempt b` reach the one they name. Without the letter
+  they are refused, and so is an answer: wherdr never guesses which one is meant.
+  A report from an agent that is no attempt's current one moves nothing, and the
+  task's log says so. A change of the description is told to all.
+- **Waiting.** One whose machine is offline, whose account reached its limit or
+  must log in again, or that is blocked on another task, waits for that alone,
+  and goes on by itself. Its agent's conversation is taken up again when it can
+  be. `wherdr pm task stop WEB-3 --for-room --reason "<why>"` pauses one attempt:
+  one that is over and whose agent still runs first, else the one `--attempt`
+  names, else the last started.
+- **A failure.** An agent that crashes, or ends without a report, is started
+  once more; the second time its attempt has *failed*, with its last output. A
+  refused model, or a block no task covers, fails at once.
+  `wherdr pm task start WEB-3 --attempt b` starts a failed one again on the work
+  it left, in a turn of the user only.
 - **The end.** An attempt that reports is *ready*: its agent ends, its work
-  stays. One whose agent is gone, or is blocked on something else, has *failed*;
-  the others go on. The task's step does not move: no review, PR or merge, and a
+  stays. The task's step does not move: no review, PR or merge, and a
   workflow that changes that step, or one before it, is refused until the task is
   archived.
 

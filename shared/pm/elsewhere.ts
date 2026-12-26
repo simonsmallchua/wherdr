@@ -5,10 +5,13 @@
 // wake removes only the ids it sent (pmWakes.ts), so one recorded during a wake, or cut by the
 // wake's cap, waits for the next one. A step or a done stays too in the record's `elsewhere`, for the
 // cards that ask about that task (answeredElsewhere); a reply never answers one.
+import type { AttemptKey } from './attempts'
+
 export type ElsewhereWhat = 'reply' | 'step' | 'done'
 export interface Elsewhere {
   id: string, task: string, shown: string, at: number, what: ElsewhereWhat
   role?: 'worker' | 'reviewer', said?: string // a reply: the agent it went to and what it said
+  attempt?: AttemptKey // a reply: to the agent of that attempt
   woken?: true // a reply the task's coordinator got in its own Reply wake: no ordinary wake says it again, the next one drops it
 }
 // Intended caps: a coordinator hears at most the last 50 entries of the last 7 days; older ones stay in the task's log only.
@@ -34,7 +37,7 @@ export function answeredElsewhere(list: readonly Elsewhere[], card: { text: stri
 export function noticeText(e: Elsewhere, hhmm: string): string {
   if (e.what === 'step') return `User acted on ${e.shown}'s step themselves at ${hhmm} UTC`
   if (e.what === 'done') return `User marked ${e.shown} done at ${hhmm} UTC`
-  return `User replied directly to ${e.shown}'s ${e.role} at ${hhmm} UTC: ${e.said}`
+  return `User replied directly to ${e.shown}'s ${e.attempt ? `attempt ${e.attempt.toUpperCase()}` : e.role} at ${hhmm} UTC: ${e.said}`
 }
 
 // The reply shown on the task until its agent reports, gives a verdict or asks a question: the engine then

@@ -61,20 +61,15 @@ it('reports move nothing on: no review, no pull request; all over, the task wait
   expect(['t1', 't2'].map(a => fs.existsSync(terms[a]!.cwd))).toEqual([false, false])
 }, 60_000)
 
-it('one agent gone fails alone; out of reach, or after a restart of wherdr, it is not gone; blocked fails with its reason; a stop ends all', async () => {
+it('out of reach, or after a restart of wherdr, no agent is gone; a stop ends all', async () => {
   await start()
   r.online = false; await reconcileRuns(deps()); await tick()
   expect(await states()).toEqual(['working', 'working'])
-  r.online = true; terms.t1!.state = 'finished'; await tick()
-  expect([await states(), (await task()).state, live()]).toEqual([['failed', 'working'], 'working', ['t2']])
+  r.online = true; await tick()
+  expect([await states(), (await task()).state, live()]).toEqual([['working', 'working'], 'working', ['t1', 't2']])
   await stopTask(deps(), 'CO-1', user, 'enough', 'user')
   says('t2', 'done'); await tick()
   expect([live(), (await task()).stopped?.why]).toEqual([[], 'enough'])
-  await store.addTask({ project: 'CO', title: 'Other', type: 'simple' })
-  await startAttempts(deps(), 'CO-2', user, 'user', 2)
-  says('t3', 'blocked:on CO-1: its endpoint'); await tick()
-  const other = (await store.task('CO-2'))!
-  expect([other.parked, other.attempts!.list[0]]).toEqual([undefined, expect.objectContaining({ state: 'failed', why: 'blocked on CO-1: its endpoint' })])
 }, 60_000)
 
 it('refuses a type that does not allow it, too many, a wake, a bad agent, a started task: nothing is started', async () => {

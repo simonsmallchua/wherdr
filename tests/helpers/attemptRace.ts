@@ -12,7 +12,7 @@ import { forgetMemory } from '../../server/utils/pmMemory'
 import { createPmStore, type PmStore } from '../../server/utils/pmStore'
 import { github } from '../../shared/pm/examples'
 
-export type Term = { state: string, line: string, cwd: string, env: Record<string, string>, labels: Record<string, string>, sent?: string[] }
+export type Term = { state: string, line: string, cwd: string, env: Record<string, string>, labels: Record<string, string>, sent?: string[], keys?: unknown[], text?: string, status?: { state: string, msg?: string } }
 const who = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
 export const user = { who: 'user' as const }
 export const two = [{ agent: 'claude', model: 'opus' }, { agent: 'codex', model: 'gpt-5' }]
@@ -44,6 +44,8 @@ export class Race {
     if (method === 'terminal.get') { if (!t) throw new CoreError('not_found', 'gone'); return t }
     if (method === 'terminal.kill') { t!.state = 'finished'; return {} }
     if (method === 'terminal.send') { (t!.sent ??= []).push(String(p.text)); return {} }
+    if (method === 'terminal.keys') { (t!.keys ??= []).push(p.keys); return {} }
+    if (method === 'terminal.read') return { text: t?.text ?? '' }
     if (method === 'terminal.label') { Object.assign(t!.labels, p.labels); return {} }
     if (method === 'terminal.list') return { terminals: this.online ? Object.entries(terms).map(([address, x]) => ({ address, ...x })) : [], machines: [{ name: this.machine, state: this.online ? 'connected' : 'disconnected' }] }
     if (method !== 'machine.exec') return {}

@@ -2,6 +2,7 @@
 // notification type (shared/notificationRules.ts), or nothing.
 import { askedLines } from '../../shared/askedLines'
 import type { NotificationEvent } from '../../shared/notificationRules'
+import { racing } from '../../shared/pm/attempts'
 import { needsHumanOpen } from '../../shared/pm/needsHuman'
 import { LABEL } from '../../shared/pm/run'
 import type { PmStore } from './pmStore'
@@ -26,6 +27,8 @@ export async function finishOf(store: Store, address: string, labels: Record<str
   const id = labels?.[LABEL.task]
   if (id) {
     const t = await store.task(id).catch(() => null)
+    // An attempt that said something: the engine tells what it is, by its letter, and once when all are over (decisions.ts).
+    if (t && racing(t) && (labels[LABEL.report] || t.attempts!.list.find(a => a.run === labels[LABEL.run])?.state !== 'working')) return null
     // It ended its turn on a need the user was already told of, and that still waits.
     if (t && (needsHumanOpen(t)?.told || (t.state === 'waiting' && t.waitKind && asked.has(id)))) return null
     return { event: t?.auto ? 'scheduled' : 'task-finished', task: id }

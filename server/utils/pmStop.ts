@@ -7,7 +7,8 @@ import { cleanTask } from './pmCleanup'
 import { initialState, onEvent } from '../../shared/pm/steps'
 import { archivedStep, continueText, doneTurnRepair, stepShapeRepair, handoverText, removeRefusal, resumeRefusal, stopRefusal, stoppedTask, type Resume, type Stopper } from '../../shared/pm/stop'
 import { taskPlan, type Run, type Task } from '../../shared/pm/run'
-import { ownLast, taskWorker } from '../../shared/pm/attempts'
+import { attemptNamed, ownLast, racing, taskWorker } from '../../shared/pm/attempts'
+import { pauseAttempt } from './pmAttemptStart'
 import { killTerminal } from './pmProcs'
 import { keptSession, lostNote, noteSession } from './pmSession'
 import { roomParked, roomPauseRefusal, roomResumeText } from '../../shared/pm/park'
@@ -36,9 +37,12 @@ export async function stopTask(deps: PmLaunchDeps, id: unknown, by: Stopper, why
 
 // A coordinator pauses a started task to free its machine (task stop --for-room):
 // parked, its agents end, nothing asked of the user; resumeParked (pmPark.ts) takes it up again once there is room.
-export async function pauseForRoom(deps: PmLaunchDeps, id: string, why: string, by: string) {
+// attempt: of a task with several, the one to pause (none: pauseAttempt picks it; the others go on).
+export async function pauseForRoom(deps: PmLaunchDeps, id: string, why: string, by: string, attempt?: string) {
   const { store } = deps
   const { task, plan } = await load(deps, id)
+  if (racing(task)) return pauseAttempt(deps, task, attempt, why.trim().slice(0, 300) || 'no reason given', by)
+  if (attempt !== undefined) throw new HerdrError('refused', String(attemptNamed(task, attempt)))
   const holder = task.step ? currentStep(plan, task.step)?.holder : undefined
   const live = await Promise.all((await store.runs()).filter(r => r.task === task.id && r.state !== 'ended').map(r => noteSession(deps, r)))
   const worker = taskWorker(live, task)

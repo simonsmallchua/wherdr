@@ -46,6 +46,8 @@ import { isThrottleHold, throttleOf } from '../../shared/pm/throttle'
 import { byBoardOrder } from '../../shared/pm/boardOrder'
 import { resumeTask } from './pmStop'
 import { attemptsTick } from './pmAttemptStart'
+import { clearAttempts, syncAttempts } from './pmAttemptWaits'
+import { attemptsUnseen } from '../../shared/pm/incidentWake'
 import { stoppedText } from '../../shared/pm/stop'
 import { isPaused, type Project } from '../../shared/pm/project'
 import { noteBack, noteStall } from './pmStall'
@@ -69,13 +71,14 @@ const TRUST_WAIT = 'The agent asks whether to trust a folder: answer it in its c
 export async function syncWaits(deps: PmLaunchDeps) {
   const { store } = deps
   const install = await store.install()
+  const before = (await store.tasks()).filter(racing)
   const { terminals } = await deps.call<{ terminals: (LabelledTerminal & { status?: { state?: string, msg?: string } })[] }>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000)
   const runs = await store.runs()
   const tasks = await store.tasks()
   // Runs at another trust box (a folder added with --add-dir, WHR-648): the user's to answer, their task waits.
   const trustAsked = new Set<string>()
   const trustedNow = new Set<string>()
-  const asking = (r: Run) => tasks.some(t => t.run === r.id && t.waiting === TRUST_WAIT)
+  const asking = (r: Run) => tasks.some(t => (t.run === r.id && t.waiting === TRUST_WAIT) || (racing(t) && t.attempts!.list.some(a => a.run === r.id && a.asks?.kind === 'permission')))
   // A new agent stopped on the folder trust dialog of its own worktree (no status yet; agy: blocked): "Yes".
   for (const run of runs.filter(r => r.terminal && r.state !== 'ended' && (Date.now() - r.startedAt < 10 * 60_000 || asking(r)))) {
     const term = terminals.find(x => x.address === run.terminal)
@@ -92,7 +95,9 @@ export async function syncWaits(deps: PmLaunchDeps) {
     const task = await store.task(run.task)
     if (task) await store.logTask(task, 'engine', `trusted the task's worktree for the ${run.role} (${run.worktree})`)
   }
+  await syncAttempts(deps, before, runs, terminals, trustAsked, trustedNow)
   for (const task of tasks) {
+    if (racing(task)) continue
     const run = runs.find(r => r.id === task.run)
     // The blocked sample predates the keys we just sent for agy's trust menu.
     const term = run?.terminal && run.state !== 'ended' && !trustedNow.has(run.id) ? terminals.find(x => x.address === run.terminal) : undefined
@@ -142,6 +147,7 @@ export async function clearGoneWaits(store: PmStore, panes: Pick<Pane, 'coreAddr
     if (!tasks.length) return
     const runs = await store.runs()
     for (const task of tasks) {
+      if (racing(task)) { await clearAttempts(store, task, runs, panes); continue }
       const run = runs.find(r => r.id === task.run)
       const pane = run?.terminal && run.state !== 'ended' ? panes.find(p => p.coreAddress === run.terminal) : undefined
       if (pane && !pane.wait) await clearWait(store, task)
@@ -522,7 +528,11 @@ export async function mechanicTick(deps: PmLaunchDeps, now = Date.now(), doing: 
   await stage('advanceTick', () => advanceTick(deps, now))
   // Before the chain: a resumed task's followers then see it working.
   const resumes = await stage('resumeInterrupted', () => resumeInterrupted(deps, now))
-  if (resumes) await stage('wakeIncidents', () => wakeIncidents(deps, resumes.busy, now))
+  if (resumes) await stage('wakeIncidents', async () => {
+    const tasks = await store.tasks()
+    for (const i of await store.incidents()) if (!i.told && attemptsUnseen(i, tasks)) resumes.busy.add(i.id)
+    return wakeIncidents(deps, resumes.busy, now)
+  })
   await stage('releaseIdle', () => releaseIdle(deps, now))
   await stage('resumeParked', () => resumeParked(deps, now))
   await stage('attempts', () => attemptsTick(deps))

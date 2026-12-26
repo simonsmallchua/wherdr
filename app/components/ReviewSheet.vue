@@ -245,7 +245,7 @@ async function reply(text: string) {
   answering.value = true
   error.value = ''
   try {
-    await api('/api/pm/answer', { id: c.id, text })
+    await api('/api/pm/answer', { id: c.id, text, attempt: c.asks?.attempt, at: c.asks?.at })
     answered.value = text
     taskChanged()
   }

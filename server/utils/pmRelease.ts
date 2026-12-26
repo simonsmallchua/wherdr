@@ -4,7 +4,7 @@
 // its worker starts again in the same worktree when the task needs it: a
 // send-back, a conflict, red CI, or the user opening its conversation
 // (wakeReleased). The rules are in shared/pm/release.ts.
-import { taskWorker } from '../../shared/pm/attempts'
+import { racing, taskWorker } from '../../shared/pm/attempts'
 import { LABEL, mergeStartWait, type LabelledTerminal, type Run, type StartWait, type Task } from '../../shared/pm/run'
 import { CODEX_SESSION_SCRIPT, PUSH_LEFT_SCRIPT, idleSince, releaseDue, roomWanted, waitsForUser, waitsInQueue, wasReleased } from '../../shared/pm/release'
 import { DEFAULT_RELEASE_IDLE_MIN, releaseIdleMs, releaseIdleText, releasedWhy } from '../../shared/pm/releaseIdle'
@@ -53,6 +53,8 @@ export async function releaseIdle(deps: PmLaunchDeps, now = Date.now()) {
   // Read each pass: a changed setting takes effect at once.
   const limits = new Map((await store.projects()).map(p => [p.key, p.releaseIdleMinutes]))
   for (let task of tasks) {
+    // Its attempts end by themselves, each with its report, and none of their branches is pushed.
+    if (racing(task)) continue
     const limit = limits.get(task.project)
     const mine = runs.filter(r => r.task === task.id)
     // A run still starting has no terminal yet: busy.

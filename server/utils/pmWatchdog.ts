@@ -54,8 +54,11 @@ export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: st
   const { store } = deps
   const { terminals } = await deps.call<{ terminals: LabelledTerminal[] }>('terminal.list', { all: true, labels: { [LABEL.install]: await store.install() } }, 8000)
   // A start never confirmed: its terminal adopted by its labels, else the run ends (lost).
-  for (const f of staleStarts(await store.runs(), terminals, await store.install(), now))
+  for (const f of staleStarts(await store.runs(), terminals, await store.install(), now)) {
+    // An attempt's on a machine out of reach may run all the same: it waits for that machine (pmAttemptStart.ts).
+    if (f.state !== 'running' && f.run.variant && !deps.machines().some(m => m.key === f.run.machine && (m.local || m.status === 'online'))) continue
     await store.saveRun(f.state === 'running' ? { ...f.run, terminal: f.terminal, state: 'running' } : { ...f.run, state: 'ended', endedBy: f.state })
+  }
   const runs = await store.runs(), restarted: string[] = []
   const { projects, workflows, tasks } = await store.readWorkflowSnapshot(async (read) => {
     const projects = await read.projects()

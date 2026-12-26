@@ -547,7 +547,9 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   if (at && at.code !== 0) return wait(store, task, startMissing(start!, at.code === 2 ? '' : at.out.split('\n').slice(-2).join(' ') || 'timeout'))
   const startRef = at ? at.out.trim().split('\n').pop() || start : start
   // Named at the first start (a task started before has task/<id>): a later title, tag or template change leaves it alone.
-  const paths = taskPaths(home, task.id, task.branch || (cont ? task.fromBranch : task.run ? undefined : branchFor(p.branchName, { ...task, id: shownTaskId([p], task.id) })), pmDir(), attempt?.key)
+  // An attempt started again: its branch is recorded with its letter, which taskPaths adds.
+  const ownBranch = attempt && attempt.key !== 'a' && task.branch?.endsWith(`.${attempt.key}`) ? task.branch.slice(0, -2) : task.branch
+  const paths = taskPaths(home, task.id, ownBranch || (cont ? task.fromBranch : task.run ? undefined : branchFor(p.branchName, { ...task, id: shownTaskId([p], task.id) })), pmDir(), attempt?.key)
   // Recorded at the first start: changing the project's branch later leaves this task alone.
   const started = startBase(t, task, p)
   if (started.fromWorkflow) await noteWorkflowBase(store, p.key, started.base!)

@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { DONE_CMD, READ_SEP, appendLine, dueText, parseRead, reviewFile, runFiles, runsNow, signalEvent, signalKept, type SignalRead } from '../../shared/pm/advance'
 import { landed, onEvent, type PlannedStep } from '../../shared/pm/steps'
 import { followedBranch } from '../../shared/pm/branchName'
-import { racing, taskRun, taskWorker } from '../../shared/pm/attempts'
+import { attemptOfRun, racing, taskRun, taskWorker } from '../../shared/pm/attempts'
 import { LABEL, agentEnv, agentLine, duplicateAgents, prefOf, programName, quotaOut, reviewerPlan, runLabels, startBase, taskPlan, tmpDirs, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { accountOut } from '../../shared/pm/pace'
 import { codexError } from '../../shared/codexError'
@@ -44,7 +44,7 @@ import { isNoChange, noChangeCmd, noChangeText, parseNoChange, skippedByNoChange
 import { isNeedsHuman } from '../../shared/pm/needsHuman'
 import { needsHumanReport } from './pmNeedsHuman'
 import { blockedOn } from './pmPark'
-import { endAttempt, endLateAttempts } from './pmAttemptStart'
+import { endAttempt, endLateAttempts, untied } from './pmAttemptStart'
 import { besideAttempt, holdStart, throttleFor } from './pmPlace'
 import { ATTEMPT_THERE } from '../../shared/pm/placement'
 import { forgetMemory, startingOn } from './pmMemory'
@@ -153,9 +153,14 @@ export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
   for (const run of await store.runs()) {
     const said = alive(run)?.labels?.[LABEL.report]
     // One of several attempts: it ends there, the task's step stays (a failure leaves the signal for the next tick).
-    if (run.variant && said && (said === 'done' || isNoChange(said) || isBlockedOn(said))) {
+    if (said && (said === 'done' || isNoChange(said) || isBlockedOn(said) || isNeedsHuman(said))) {
       const task = await store.task(run.task)
-      if (task && racing(task)) { if (!task.stopped && await endAttempt(deps, run, said).then(() => true, () => false)) await clearSignal(deps, run.terminal!); continue }
+      if (task && racing(task)) {
+        if (task.stopped) continue
+        const handled = !attemptOfRun(task, run) ? untied(deps, run, said) : isNeedsHuman(said) ? needsHumanReport(deps, run, said, now) : endAttempt(deps, run, said)
+        if (await handled.then(() => true, () => false)) await clearSignal(deps, run.terminal!)
+        continue
+      }
     }
     // Blocked on another task or repository: parked (park.ts), its signal cleared once handled.
     if (isBlockedOn(said)) { if (await blockedOn(deps, run, said!, now).then(() => true, () => false)) await clearSignal(deps, run.terminal!); continue }

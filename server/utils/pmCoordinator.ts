@@ -51,7 +51,8 @@ import { refreshGit } from './pmFolder'
 import { boardOrder, orderTasks } from '../../shared/pm/boardOrder'
 import { moveTask } from './pmMove'
 import { endAgents, pauseForRoom, removeTask, resumeTask, stopTask } from './pmStop'
-import { startAttempts } from './pmAttemptStart'
+import { startAgain, startAttempts } from './pmAttemptStart'
+import { readAttempt, tellAttempt } from './pmAttemptWaits'
 import { checkOnGithub } from './pmGhCheck'
 import { noteBack } from './pmStall'
 import { reviveWorker, startQueuedRevive } from './pmRelease'
@@ -504,6 +505,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
     }
     case 'tell': {
       const task = await taskOf(cmd.task)
+      if (task.attempts || cmd.attempt !== undefined) return tellAttempt(deps, task, cmd, by, `From the ${main ? 'main' : inScope(projects, scope, key) ? 'project' : `${shown(scope)} project`} coordinator: ${cmd.text}`, turn !== 'user')
       const specWhy = cmd.spec ? specChangeRefusal(turn) : undefined
       if (specWhy) throw new HerdrError('refused', specWhy)
       const preview = cmd.text.slice(0, 300)
@@ -582,6 +584,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
     }
     case 'read': {
       const task = await taskOf(cmd.task)
+      if (task.attempts || cmd.attempt !== undefined) return { task: p ? shownTaskId([p], task.id) : task.id, ...await readAttempt(deps, task, cmd.attempt, cmd.lines) }
       // The agent tell reaches (or the one asked), its latest run, ended or not.
       const runs = await store.runs()
       const holder = t && !task.step?.done ? currentStep(planOf(t, task, p), task.step ?? initialState())?.holder : undefined
@@ -607,6 +610,10 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       // The user's start goes past the autopilot's limits, and says so.
       const userLimits = wake ? undefined : await limits()
       const past = userLimits && pastLimit(pilot, userLimits.mine, userLimits.runs, now, userLimits.holds)
+      if (cmd.attempt !== undefined) {
+        const started = await startAgain(deps, task.id, cmd.attempt, who, by)
+        return { task: started, attempts: attemptsText(started), ...(past ? { note: `started; ${past}` } : {}) }
+      }
       if (cmd.attempts !== undefined) {
         const chain = coordinatorStartRefusal(pilot, task, userLimits?.mine ?? [], userLimits?.runs ?? [], now, wake, { holds: userLimits?.holds })
         if (chain) throw new HerdrError('refused', chain)
@@ -723,7 +730,7 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
     case 'task check': return checkOnGithub(deps, (await taskOf(cmd.task)).id, by)
     case 'task stop': {
       const task = await taskOf(cmd.task)
-      if (cmd.forRoom) return { task: await pauseForRoom(deps, task.id, cmd.reason, by), paused: 'it goes on by itself once its machine has room' }
+      if (cmd.forRoom) return { task: await pauseForRoom(deps, task.id, cmd.reason, by, cmd.attempt), paused: 'it goes on by itself once its machine has room' }
       return { task: await stopTask(deps, task.id, { who: 'coordinator', wake: turn !== 'user' }, cmd.reason, by) }
     }
     case 'task move': {

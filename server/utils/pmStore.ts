@@ -29,7 +29,7 @@ import { WEIGHTS, checkSetup, defaultWorkflow, isContextError, isWeight, readCon
 import { checkTaskContext } from '../../shared/pm/context'
 import { templateChanges, type LogEntry } from '../../shared/pm/templateText'
 import { taskPlan, taskPrefsOf, type Run, type Task, type TaskLogEntry } from '../../shared/pm/run'
-import { racing, racingRefusal, runEnded } from '../../shared/pm/attempts'
+import { racing, racingRefusal, runEnded, summed } from '../../shared/pm/attempts'
 import { replan } from '../../shared/pm/steps'
 import { renameWorkflowTypes as renamedWorkflow } from '../../shared/pm/workflowNames'
 import { afterIds } from '../../shared/pm/advance'
@@ -567,13 +567,14 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   }
   // A task whose attempts have it: its step moves only once one is chosen (an archive ends it), and a
   // caller's older copy of the task (`change`: not one) never undoes what its attempts did since, nor its stop or archive.
+  // Whoever writes it, what it says of itself is what its attempts say together (summed).
   const raced = async (t: Task, change = false): Promise<Task> => {
     const disk = await readTask(t.id)
     if (!disk?.attempts) return t
     if (racing(disk) && (t.step?.at !== disk.step!.at || (t.step.done && !t.step.abandoned))) throw new HerdrError('refused', racingRefusal(disk)!)
-    if (change) return t
+    if (change) return summed(t)
     const ended = disk.step?.done || (disk.stopped && !t.step?.done)
-    return { ...t, attempts: disk.attempts, ...(ended ? { step: disk.step, state: disk.state, stopped: disk.stopped, waiting: disk.waiting, waitKind: disk.waitKind } : {}) }
+    return summed({ ...t, attempts: disk.attempts, ...(ended ? { step: disk.step, state: disk.state, stopped: disk.stopped, waiting: disk.waiting, waitKind: disk.waitKind } : {}) })
   }
   const readTaskWorkflow = async (id: unknown) => {
     const task = await readTask(id)
@@ -769,9 +770,9 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     updateTask: (id: string, change: (t: Task, all: () => Promise<Task[]>, now: typeof snapshot) => Task | null | Promise<Task | null>, log?: { by: string, text: string }) => write(async () => {
       const task = TASK_ID_RE.test(id) ? await readJson<Task>(path.join(files.tasks, `${id}.json`)) : null
       if (!task) return null
-      const next = await change(task, tasks, snapshot)
-      if (!next) return null
-      await raced(next, true)
+      const changed = await change(task, tasks, snapshot)
+      if (!changed) return null
+      const next = await raced(changed, true)
       return writeTask(log ? { ...next, log: [...(next.log ?? []), { at: Date.now(), by: log.by, text: showIds(await readProjects(), log.text) }].slice(-200) } : next)
     }),
     // A line of the task's log, saved with the task.

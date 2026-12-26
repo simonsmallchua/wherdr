@@ -3,7 +3,8 @@
 // evidence, what was resumed, what still waits and why, what needs someone.
 // Pure: server/utils/pmRecovery.ts sends it, once per incident.
 import { afterIds } from './advance'
-import { CAUSE_TEXT, escalated, recovering, type Incident } from './incident'
+import { racing } from './attempts'
+import { CAUSE_TEXT, attemptWaits, escalated, recovering, type Incident } from './incident'
 import type { Task, WaitKind } from './run'
 
 // The rule every coordinator and Alfred follow before explaining a stop.
@@ -36,6 +37,12 @@ export function incidentReasons(i: Incident, tasks: Task[], projects?: string[])
   const resumed: string[] = [], waits: string[] = [], you: string[] = [], user: string[] = [], done: string[] = []
   for (const t of mine) {
     if (t.step?.done) done.push(t.id)
+    else if (racing(t)) for (const a of t.stopped ? [] : t.attempts!.list) {
+      const who = `${t.id} attempt ${a.key.toUpperCase()}`
+      if (attemptWaits(i, a)) waits.push(`${who} (${a.why ?? 'its turn to start'})`)
+      else if (a.back?.id === i.id) resumed.push(who)
+      else if (a.state === 'failed' && a.run && i.runs.includes(a.run)) user.push(`${who} (failed: ${a.why ?? 'its agent ended'})`)
+    }
     else if (recovering(t) && t.recovery!.incident === i.id) waits.push(`${t.id} (${waitWhy(t, i, tasks)})`)
     else if (escalated(t)) you.push(`${t.id} (stopped again right after the engine resumed it: start it again once the cause is fixed, or tell the user)`)
     else if (t.state === 'waiting' && t.waitKind) user.push(`${t.id} (${WAIT_TEXT[t.waitKind]})`)
@@ -54,6 +61,10 @@ export function incidentReasons(i: Incident, tasks: Task[], projects?: string[])
     `Tell the user this cause, as the engine found it, never another: ${CAUSE_RULE}`,
   ]
 }
+
+// The attempts' own pass has not looked at the agent this incident took yet (pmAttemptStart.ts): told after it did.
+export const attemptsUnseen = (i: Incident, tasks: Task[]) =>
+  tasks.some(t => i.tasks.includes(t.id) && racing(t) && !t.stopped && t.attempts!.list.some(a => (a.state === 'working' || a.state === 'asks') && !a.away && !!a.run && i.runs.includes(a.run)))
 
 // Incidents to tell now: not told yet, recent, and no resume of theirs still under way (busy: in this tick).
 export const toTell = (incidents: Incident[], busy: Set<string>, now: number) =>

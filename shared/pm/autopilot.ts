@@ -2,7 +2,7 @@
 // limits, stored with the coordinator. Only the user changes it (Settings, the
 // passkey session); the coordinator reads it with `wherdr pm autopilot show`.
 import { byBoardOrder } from './boardOrder'
-import { openAttempts, racing } from './attempts'
+import { askingAttempts, openAttempts, racing } from './attempts'
 import type { Run, Task } from './run'
 import type { PlannedStep } from './steps'
 import { chainState } from './advance'
@@ -173,7 +173,12 @@ export function limitsLeft(ap: Autopilot, tasks: Task[], runs: Run[], now: numbe
   const first = new Map<string, number>()
   for (const r of runs) if (ids.has(r.task) && r.role === 'worker') first.set(r.task, Math.min(first.get(r.task) ?? Infinity, r.startedAt))
   const started = [...first.values()].filter(at => at >= midnight).length
-  const working = tasks.filter(t => ['working', 'stalled'].includes(taskStatus(t)) && !t.parked && holds(t)).reduce((n, t) => n + (racing(t) ? openAttempts(t).length : 1), 0)
+  let working = 0
+  for (const t of tasks.filter(x => !x.parked && holds(x))) {
+    // An attempt that asks takes none, as a task that waits for the user; its task's others still do.
+    if (racing(t)) working += t.stopped ? 0 : openAttempts(t).filter(a => a.state !== 'asks').length
+    else if (['working', 'stalled'].includes(taskStatus(t))) working++
+  }
   return { started, perDay: ap.perDay, startLeft: Math.max(0, Math.min((ap.perDay ?? Infinity) - started, (ap.atOnce ?? Infinity) - working)), working, atOnce: ap.atOnce }
 }
 
@@ -320,6 +325,15 @@ export function autopilotEvents(ap: Autopilot, tasks: Task[], seen: Record<strin
   for (const t of tasks) {
     const s = now[t.id] = taskStatus(t)
     const failed = s === 'ready' && t.step?.yourTurn?.reason === 'action'
+    // Each question of each of its attempts wakes once, by itself: the task may say another one's meanwhile.
+    for (const a of racing(t) && !t.stopped ? askingAttempts(t) : []) {
+      const k = `${t.id}.${a.key}:${a.asks!.at}`
+      now[k] = s
+      if (a.asks!.kind !== 'question' || k in seen) continue
+      reasons.push(`${t.id} (${t.title}): question: attempt ${a.key.toUpperCase()} ${a.asks!.text}`)
+      projects.push(t.project)
+    }
+    if (racing(t) && t.waitKind) continue
     const moved = t.id in seen && seen[t.id] !== s
     // A question a coordinator's tell answered, back while its agent's label stays: no second wake.
     const again = s === 'waiting' && t.waitKind === 'question' && !!t.answered

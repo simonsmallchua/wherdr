@@ -47,7 +47,7 @@ it('archived with none chosen, no agent starts on it again: not by a message, no
   const token = await issueToken(r.store, 'CO')
   await noteTurn(r.store, 'CO', 'user')
   const tell = () => runCommand(r.deps(), token, { argv: ['tell', 'CO-1', 'go on'] })
-  await expect(tell()).rejects.toThrow('runs 2 attempts')
+  await expect(tell()).rejects.toThrow('say which one')
   await archive()
   await expect(tell()).rejects.toThrow('none of its 2 attempts chosen')
   await expect(wakeReleased(r.deps(), 'CO-1')).rejects.toThrow('none of its 2 attempts chosen')
