@@ -18,6 +18,7 @@
 // any workspace. A member the filter or search keeps shows under its workspace,
 // the workspace's row shown with it. Rows are compact (ProjectsSettingsRow).
 import type { PmOverview } from '#shared/pm/project'
+import { readEnvMachine } from '#shared/pm/environment'
 import { projectTab, projectsMatching, type ProjectTab } from '~/utils/projectTabs'
 
 const props = defineProps<{ active: boolean }>()
@@ -49,6 +50,12 @@ async function toggle(on: boolean) {
   catch (e) { error.value = (e as Error).message }
   finally { busy.value = false }
 }
+// Environments run on: none, or a computer; one that cannot be reached says so and cannot be chosen.
+const envItems = computed(() => [{ label: tl('None'), value: 'none' }, ...machines.value.filter(m => !m.session).map((m) => {
+  const off = !m.local && m.status !== 'online'
+  return { label: off ? tl(`${m.label}: cannot be reached`) : m.label || tl('This machine'), value: `m:${m.key}`, disabled: off }
+})])
+const envPick = computed({ get: () => (envMachine.value === undefined ? 'none' : `m:${envMachine.value}`), set: (v: string) => { envMachine.value = readEnvMachine(v) } })
 const setStopWoken = (on: boolean) => { stopWokenCoordinators.value = on }
 // The New sheet on its Project form (read by NewAgentSheet when it opens).
 function addProject() {
@@ -139,6 +146,12 @@ const noneText = (what: 'project' | 'workspace') => (searching.value ? tl(`No ${
         <SettingsSkeleton v-if="!settingsLoaded" kind="switch" />
         <USwitch v-else :model-value="stopWokenCoordinators" size="xl" data-testid="pm-stop-woken" @update:model-value="setStopWoken" />
       </label>
+      <div class="pm-env-machine">
+        <b>{{ tl('Environments run on') }}</b>
+        <small>{{ tl('The computer that runs your approved environment recipes. For now only Check recipe does, in a project\'s General tab. None: nothing runs.') }}</small>
+        <SettingsSkeleton v-if="!settingsLoaded" kind="switch" />
+        <SettingsChoice v-else v-model="envPick" :items="envItems" :label="tl('Environments run on')" data-testid="pm-env-machine" />
+      </div>
       <div v-if="data.projects.length && (barTabs.length || searchable)" class="pm-filter">
         <SettingsChoice v-if="barTabs.length" v-model="tabPick" :items="tabItems" class="pm-tab" :label="tl('Tab')" data-testid="pm-tab" />
         <NameFilter v-if="searchable" v-model="query" class="pm-search" :label="tl('Search projects')" data-testid="pm-search" />
@@ -207,6 +220,8 @@ const noneText = (what: 'project' | 'workspace') => (searching.value ? tl(`No ${
 .pm-filter { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .pm-filter > .pm-tab { flex: 1 1 320px; min-width: 0; }
 .pm-filter > .pm-search { flex: 1 1 240px; height: auto; min-height: 40px; }
+.pm-env-machine { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 0; overflow-wrap: anywhere; }
+.pm-env-machine small { color: var(--muted); }
 .pm-show-all { padding: 0; }
 .pm-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 </style>

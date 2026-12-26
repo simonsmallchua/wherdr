@@ -1,0 +1,11 @@
+#!/bin/sh
+# Makes the container and prints how to reach it. Everything else goes to stderr.
+set -eu
+. "$(dirname "$0")/engine"
+image=$($engine build -q "$(dirname "$0")")
+$engine run -d --init --name "$WHERDR_ENV_NAME" \
+  --label "wherdr.install=$WHERDR_INSTALL_ID" --label "wherdr.env=$WHERDR_ENV_ID" \
+  --memory "${WHERDR_ENV_MEMORY_MB}m" --memory-swap "${WHERDR_ENV_MEMORY_MB}m" --cpus "$WHERDR_ENV_CPUS" \
+  "$image" >&2
+# No disk limit: most storage cannot set one.
+printf '{"via":"%s exec -i %s sh -c","limits":["memory","cpus"]}\n' "$engine" "$WHERDR_ENV_NAME"

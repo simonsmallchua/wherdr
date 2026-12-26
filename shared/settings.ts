@@ -26,6 +26,8 @@ export const SYNCED_SETTINGS = [
   'coordinatorOrder', 'coordinatorsHidden',
   // '1': a wake starts a stopped coordinator, which stops again after it (stopsWoken in shared/pm/autopilot.ts), read by the server
   'stopWokenCoordinators',
+  // The computer environments run on (shared/pm/environment.ts), read by the server; missing: none
+  'envMachine',
   // Conversation
   'typewriterSpeed', 'encryptedText', 'defaultViewMode', 'copyOnSelect', 'conversationToolActions', 'conversationNotices',
   // Board

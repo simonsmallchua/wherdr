@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { envMachine } from '~/composables/useEnvironments'
 import EnvRecipes from '~/components/EnvRecipes.vue'
 
 const file = (path: string, text: string) => ({ path, text, mode: '100755', size: 1 })
@@ -10,6 +11,7 @@ afterEach(() => { vi.unstubAllGlobals() })
 async function mount(answers: [number, object][], props = {}) {
   const calls: [string, unknown][] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/settings') return new Response(String(init?.body)) // what was sent is saved
     calls.push([url, init?.body && JSON.parse(String(init.body))])
     const [status, body] = answers.shift()!
     return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -33,7 +35,7 @@ it('reads nothing before it is asked, then shows every file and sends the yes fo
 
 it('once approved, reads at once and opens only what changed; changed again under the yes, shows it anew', async () => {
   const was = [file('create', 'one'), file('list', 'ls')]
-  const { w, press, state } = await mount([[200, view({ was })], [400, { error: 'The recipe changed since it was shown', code: 'changed' }], [200, view({ was, hash: 'h2', files: [file('create', 'three'), file('list', 'ls')] })]], { auto: true })
+  const { w, press, state } = await mount([[200, view({ was })], [200, []], [400, { error: 'The recipe changed since it was shown', code: 'changed' }], [200, view({ was, hash: 'h2', files: [file('create', 'three'), file('list', 'ls')] })]], { auto: true })
   await flushPromises()
   expect(state()).toBe('Changed since your approval')
   expect(w.findAll('details[open]').map(d => d.attributes('data-file'))).toEqual(['create'])
@@ -64,4 +66,28 @@ it('a base branch not on origin: says where it comes from, leads to its setting,
   expect(w.emitted('base')).toHaveLength(1)
   expect(w.get('[data-testid="env-errors"]').text()).toBe('list: missing')
   expect(w.find('[data-testid="env-approve"]').exists()).toBe(false)
+})
+
+it('Check recipe waits for a computer, sends what it showed, and follows it to the end', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    envMachine.value = undefined
+    const c = { id: 'ab', recipe: 'docker', machine: '', at: 1, state: 'creating' }
+    const { w, calls, press } = await mount([[200, view({ approved: 1 })], [200, [c]], [200, [{ ...c, state: 'destroying', stuck: 'no link', next: 2 }]], [200, [{ ...c, state: 'gone', error: 'create failed', unlimited: ['disk'] }]]])
+    const button = () => w.get('[data-testid="env-check"]'), said = () => w.get('[data-testid="env-check-state"]').text()
+    await press('env-read')
+    expect(button().attributes('disabled')).toBeDefined()
+    envMachine.value = ''
+    await flushPromises()
+    await press('env-check')
+    expect(calls.at(-1)).toEqual(['/api/pm/env-check', { key: 'WEB', name: 'docker', hash: 'h1' }])
+    expect([said(), button().attributes('disabled') !== undefined]).toEqual([expect.stringContaining('Making an environment'), true])
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(said()).toMatch(/ab is not removed.*no link/)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(said()).toMatch(/Check failed.*Nothing is left there.*create failed.*Not limited by this recipe: disk/)
+    expect(button().attributes('disabled')).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(calls).toHaveLength(4)
+  } finally { envMachine.value = undefined; vi.useRealTimers() }
 })

@@ -3,7 +3,8 @@ import { mountSuspended as mountNuxt, registerEndpoint } from '@nuxt/test-utils/
 import { getQuery, readBody, setResponseStatus } from 'h3'
 import { nextTick } from 'vue'
 import ProjectsSettings from '~/components/ProjectsSettings.vue'
-import { appConfig, hiddenAgents } from '~/composables/useHerdr'
+import { envMachine } from '~/composables/useEnvironments'
+import { appConfig, herdrState, hiddenAgents } from '~/composables/useHerdr'
 import { loadCoordinators, stopWokenCoordinators } from '~/composables/useCoordinators'
 import { settingsLoaded } from '~/composables/useSyncedSettings'
 import { NONE } from '~/utils/selectNone'
@@ -670,4 +671,19 @@ it('a workspace member chooses whether its wakes start the stopped coordinator; 
   settingsLoaded.value = true
   await vi.waitFor(() => expect(inSheet('member-stop-woken')!.textContent).toContain('Default (Off)'))
   coordinators = []
+})
+
+it('Environments run on: none by default, a computer that cannot be reached says so and cannot be chosen', async () => {
+  const before = herdrState.value
+  herdrState.value = { ...before, machines: [{ key: '', label: 'host-a', local: true, status: 'online', error: null }, { key: 'aa', label: 'laptop', local: false, status: 'offline', error: null }] }
+  state = { ...state, enabled: true }
+  settingsLoaded.value = true
+  const w = await mountSuspended(ProjectsSettings, { props: { active: true } })
+  mounted = w
+  const options = () => w.get('[data-testid="pm-env-machine"]').findAll('button').map(b => [b.text(), b.attributes('aria-checked') ?? b.attributes('aria-pressed'), b.attributes('disabled') !== undefined])
+  await vi.waitFor(() => expect(options()).toEqual([['None', 'true', false], ['host-a', 'false', false], ['laptop: cannot be reached', 'false', true]]))
+  await w.get('[data-testid="pm-env-machine"]').findAll('button')[1]!.trigger('click')
+  expect(envMachine.value).toBe('')
+  envMachine.value = undefined
+  herdrState.value = before
 })

@@ -1,5 +1,0 @@
-{
-  "version": 1,
-  "description": "A Docker container per task",
-  "env": ["DOCKER_HOST"]
-}

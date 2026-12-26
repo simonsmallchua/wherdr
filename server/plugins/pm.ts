@@ -12,7 +12,8 @@
 // automations fire (pmAutomations.ts). Every minute, one task's TL;DR is
 // written again after a significant change (pmSummary.ts). At start and every
 // 5 minutes, the processes left in the worktrees of tasks with no live agent
-// are killed (pmProcs.ts). A merge cut by the last restart goes on
+// are killed (pmProcs.ts). Every 30 s, environments a restart cut, or not removed yet, are
+// removed (pmEnvironment.ts). A merge cut by the last restart goes on
 // (resumeMerges), coordinators' first messages cut by it are typed (resumeFirst),
 // and a shutdown first waits a little for a merge that runs.
 import { coreAdminDeps } from '../utils/coreAdminDeps'
@@ -32,6 +33,7 @@ import { needsHumanTick } from '../utils/pmNeedsHuman'
 import { automationTick } from '../utils/pmAutomations'
 import { resumeMerges } from '../utils/pmBoard'
 import { mergesSettled } from '../utils/pmActions'
+import { envTick } from '../utils/pmEnvironment'
 import { sweepOrphans } from '../utils/pmProcs'
 import { summaryTick } from '../utils/pmSummary'
 import { Holds } from '../utils/pmHold'
@@ -87,8 +89,9 @@ export default defineNitroPlugin((nitroApp) => {
   const automations = every('automations', 30_000, () => automationTick({ ...coreAdminDeps(), store: pmStore() }))
   const summaries = every('summaries', 60_000, () => summaryTick({ store: pmStore() }))
   const orphans = every('orphans', 300_000, () => sweepOrphans({ ...coreAdminDeps(), store: pmStore() }))
+  const environments = every('environments', 30_000, () => envTick({ ...coreAdminDeps(), store: pmStore() }))
   nitroApp.hooks.hook('close', async () => {
-    clearInterval(timer); clearInterval(wakes); clearInterval(mechanic); clearInterval(coordinators); clearInterval(decisions); clearInterval(needsHuman); clearInterval(moves); clearInterval(automations); clearInterval(summaries); clearInterval(orphans)
+    clearInterval(timer); clearInterval(wakes); clearInterval(mechanic); clearInterval(coordinators); clearInterval(decisions); clearInterval(needsHuman); clearInterval(moves); clearInterval(automations); clearInterval(summaries); clearInterval(orphans); clearInterval(environments)
     await mergesSettled(MERGE_WAIT_MS)
   })
 })

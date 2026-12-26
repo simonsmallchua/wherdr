@@ -1,5 +1,0 @@
-#!/bin/sh
-# Removes the container of this id. Already gone: nothing to do.
-set -eu
-found=$(docker ps -aq --filter "label=wherdr.install=$WHERDR_INSTALL_ID" --filter "label=wherdr.env=$WHERDR_ENV_ID")
-[ -z "$found" ] || docker rm -f -v $found >&2

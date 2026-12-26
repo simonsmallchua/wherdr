@@ -1,0 +1,6 @@
+#!/bin/sh
+# Removes the container of this id. Already gone: nothing to do. The image stays, for the next one.
+set -eu
+. "$(dirname "$0")/engine"
+found=$($engine ps -aq --filter "label=wherdr.install=$WHERDR_INSTALL_ID" --filter "label=wherdr.env=$WHERDR_ENV_ID")
+[ -z "$found" ] || $engine rm -f -v $found >&2

@@ -1,0 +1,14 @@
+// A disposable environment made by a recipe (server/utils/pmEnvironment.ts). For now only
+// Check recipe makes one: it is removed at once, and stays recorded until it is proven gone.
+export type EnvState = 'checking' | 'creating' | 'destroying' | 'gone'
+// error: what failed first. stuck: why it is not gone yet, tried again at `next`.
+// unlimited: the limits its create does not apply. strays: ids the computer lists that no record names.
+export interface EnvCheck {
+  id: string, recipe: string, machine: string, at: number, state: EnvState
+  error?: string, stuck?: string, next?: number, endedAt?: number, unlimited?: string[], strays?: string[]
+}
+export const ENV_LIMITS = { memory: 6144, cpus: 2, disk: 20 } // MB, processors, GB
+export const MAX_ENVS = 2 // at once, over all projects, until each is proven gone
+
+// The setting `envMachine`: the computer environments run on, 'm:' and its key ('' is this one). Missing: none, nothing runs.
+export const readEnvMachine = (v: unknown) => (typeof v === 'string' && v.startsWith('m:') ? v.slice(2) : undefined)

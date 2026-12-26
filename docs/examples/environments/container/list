@@ -1,0 +1,5 @@
+#!/bin/sh
+# The ids of this wherdr's containers, stopped ones too, one per line.
+set -eu
+. "$(dirname "$0")/engine"
+$engine ps -a --filter "label=wherdr.install=$WHERDR_INSTALL_ID" --format '{{.Label "wherdr.env"}}'

@@ -12,7 +12,7 @@ import { projectView } from '../server/utils/pmProject'
 import { createPmStore } from '../server/utils/pmStore'
 import { envDiff } from '../app/utils/envDiff'
 
-const EXAMPLE = path.resolve(__dirname, '../docs/examples/environments/docker')
+const EXAMPLE = path.resolve(__dirname, '../docs/examples/environments/container')
 let dir: string, repo: string, clone: string
 
 const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=user@example.com', '-c', 'commit.gpgsign=false', ...a], { stdio: 'pipe' }).toString().trim()
@@ -57,12 +57,12 @@ describe('environment recipes', () => {
     expect(await read()).toEqual({ base: 'main', commit: git(repo, 'rev-parse', 'HEAD'), recipes: [] })
   })
 
-  it('reads the Docker example as valid', async () => {
-    fs.cpSync(EXAMPLE, path.join(repo, ENV_DIR, 'docker'), { recursive: true })
+  it('reads the example as valid', async () => {
+    fs.cpSync(EXAMPLE, path.join(repo, ENV_DIR, 'container'), { recursive: true })
     push()
     const { recipes } = await read()
-    expect(recipes).toMatchObject([{ name: 'docker', description: 'A Docker container per task', env: ['DOCKER_HOST'], errors: [] }])
-    expect(recipes[0]!.files.map(f => f.path)).toEqual(['Dockerfile', 'create', 'destroy', 'list', 'recipe.json'])
+    expect(recipes).toMatchObject([{ name: 'container', description: 'A container per task', errors: [] }])
+    expect(recipes[0]!.files.map(f => f.path)).toEqual(['Dockerfile', 'create', 'destroy', 'engine', 'list', 'recipe.json'])
   })
 
   it('reads the base branch on origin, never a task branch, a local commit or the working files', async () => {
@@ -95,11 +95,13 @@ describe('environment recipes', () => {
     recipe('list-json', '[]')
     recipe('fields', '{"version":2,"description":5,"env":["A=b"],"scripts":{}}')
     recipe('reserved', '{"version":1,"env":["WHERDR_TOKEN"]}')
+    recipe('login', '{"version":1,"env":["EDITOR","GH_HOST","NPM_TOKEN"]}')
     push()
     expect(await errorsOf('bad-json')).toEqual(['recipe.json: not valid JSON'])
     expect(await errorsOf('list-json')).toEqual(['recipe.json: a JSON object'])
     expect((await errorsOf('fields')).map(e => e.split(': ')[1])).toEqual(['version', 'scripts', 'description', 'env'])
     expect((await errorsOf('reserved'))[0]).toContain('none starting with WHERDR_')
+    expect((await errorsOf('login')).map(e => e.split(' ')[2])).toEqual(['GH_HOST', 'NPM_TOKEN'])
   })
 
   it('refuses a missing or non-executable script, and suspend without resume', async () => {
@@ -393,7 +395,7 @@ describe('envDiff', () => {
   })
 })
 
-describe('the Docker example, with a fake docker', () => {
+describe('the example, with a fake docker', () => {
   const run = (script: string, env: Record<string, string> = {}, ps = '') => {
     const bin = path.join(dir, 'bin'), log = path.join(dir, 'log')
     fs.mkdirSync(bin, { recursive: true })
@@ -404,12 +406,10 @@ describe('the Docker example, with a fake docker', () => {
     return { out, log: fs.readFileSync(log, 'utf8') }
   }
 
-  it('create prints only its JSON, with the Docker of another computer when set', () => {
+  it('create prints only its JSON', () => {
     const { out, log } = run('create')
     expect(JSON.parse(out)).toEqual({ via: 'docker exec -i env-1 sh -c', limits: ['memory', 'cpus'] })
     expect(log).toContain('--memory 6144m')
-    expect(JSON.parse(run('create', { DOCKER_HOST: 'ssh://user@host-b' }).out).via).toBe('docker -H ssh://user@host-b exec -i env-1 sh -c')
-    expect(() => run('create', { DOCKER_HOST: 'x; y' })).toThrow()
   })
 
   it('destroy removes its container, and succeeds when it is gone', () => {

@@ -1,6 +1,6 @@
 // An environment recipe: how to make and remove a disposable environment for one
 // task (docs/environments.md). A folder of the repository, ENV_DIR/<name>/, with
-// recipe.json and its scripts. This only checks one from its git tree; nothing runs it.
+// recipe.json and its scripts. This only checks one from its git tree; server/utils/pmEnvironment.ts runs it.
 import { posix as px } from 'node:path'
 import type { WorkflowError } from './workflow'
 
@@ -18,7 +18,7 @@ export interface EnvFile { path: string, size: number, mode: string, text?: stri
 export interface EnvRecipe {
   name: string
   description?: string
-  env?: string[] // variables of the wherdr host its scripts ask for, by name
+  env?: string[] // variables of the computer it runs on its scripts ask for, by name
   files: EnvFile[]
   errors: WorkflowError[] // none: the recipe is valid
 }
@@ -29,6 +29,8 @@ export interface EnvRecipeView extends EnvRecipe { hash?: string, approved?: num
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
 const PATH_RE = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/
 const VAR_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+// Names that usually hold a login: a recipe never gets one.
+const SECRET_RE = /TOKEN|SECRET|PASS|KEY|CREDENTIAL|AUTH|COOKIE|SESSION|DSN|_URL$|^(HC|HERDR|CLAUDE|ANTHROPIC|OPENAI|CODEX|GEMINI|OMP|GIT|GH|GITHUB|GITLAB|AWS|AZURE|GOOGLE|GCP|CLOUDSDK|CLOUDFLARE|CF|HCLOUD)_/i
 const LINK = '120000', FILE = '100644', PROGRAM = '100755'
 const isLink = (e: EnvEntry) => e.mode === LINK
 const isFile = (e?: EnvEntry) => e?.mode === FILE || e?.mode === PROGRAM
@@ -68,6 +70,7 @@ function readSettings(text: string, errors: WorkflowError[]): Pick<EnvRecipe, 'd
   if (description !== undefined && !text200) bad('text, up to 200 characters', `${ENV_FILE}: description`)
   const names = Array.isArray(env) && env.length <= 20 && env.every((v): v is string => typeof v === 'string' && VAR_RE.test(v) && !/^WHERDR_/i.test(v))
   if (env !== undefined && !names) bad('up to 20 variable names, without a value, none starting with WHERDR_', `${ENV_FILE}: env`)
+  for (const v of names ? env as string[] : []) if (SECRET_RE.test(v)) bad(`${v} may hold a login: a recipe never gets one`, `${ENV_FILE}: env`)
   return { ...(text200 ? { description: description as string } : {}), ...(names ? { env: [...new Set(env as string[])] } : {}) }
 }
 
