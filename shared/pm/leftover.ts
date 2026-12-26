@@ -1,12 +1,17 @@
-// A finished task's folder kept for the work left in it: which may be saved, then
-// removed, and why not. Pure; server/utils/pmLeftover.ts saves, removes and restores.
+// A finished task's folder kept for the work left in it: which may be saved, moved aside and
+// deleted a day later, and why not. Pure; server/utils/pmLeftover.ts does it, and restores.
 import { cleanupRefusal } from './cleanup'
 import type { Run, Task } from './run'
 
 // Where the work of a folder is saved, in the clone it belongs to: named after the
 // folder, so an attempt's (WH-9.b) has its own. No push or clone takes it (only --mirror).
 export const ARCHIVE = 'refs/wherdr-archive/'
+// Its second name, made before the folder is moved: one that is lost or changed loses nothing.
+export const ARCHIVE_COPY = 'refs/wherdr-archive-copy/'
 export const archiveRef = (worktree: string) => ARCHIVE + worktree.slice(worktree.lastIndexOf('/') + 1)
+
+// How long a folder moved aside stays there before it is deleted, in seconds.
+export const LEFTOVER_DAY = 24 * 60 * 60
 
 // New and changed files over this in total: the folder stays.
 export const LEFTOVER_MAX_KB = 100 * 1024
