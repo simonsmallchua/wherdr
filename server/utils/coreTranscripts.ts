@@ -274,7 +274,15 @@ export function createCoreTranscripts(deps: CoreTranscriptDeps) {
     }) as unknown as Fn<K>
 
   return {
-    chat: viaPane('chat'),
+    chat: (async (p, opts) => {
+      // The process there now, not the one seen a moment ago.
+      const address = opts?.exact ? deps.pane(p.id)?.coreAddress : undefined
+      if (address) {
+        details.delete(address)
+        psCache.delete(machineOfAddress(address))
+      }
+      return viaPane('chat')(p, opts)
+    }) as Fn<'chat'>,
     preview: viaPane('preview'),
     latestReply: viaPane('latestReply'),
     locate: viaPane('locate'),

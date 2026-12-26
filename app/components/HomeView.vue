@@ -71,13 +71,15 @@ const armHomeDeadline = () => { clearTimeout(homeDeadline); homeLate.value = fal
 // Counted from when the sections can read: herdr-core in, the list shown (its pollers mounted).
 watch([() => st.value.ok, homeShown], ([ok, shown]) => { if (ok && shown && !homeListReady.value) armHomeDeadline() }, { immediate: true })
 onBeforeUnmount(() => clearTimeout(homeDeadline))
-// Or once connecting lasts long enough to be said; it then stays through the sections' reads.
+// Or once connecting lasts long enough to be said: the agents alone, the other
+// sections joining in one paint when all are read, or giving way to the error.
 const connectingShown = useDelayedFlag(connecting, CONNECTING_TAG_MS)
 const savedShown = ref(false)
 watch(connectingShown, (v) => { if (v && cachedAt.value !== null) savedShown.value = true })
 const keptShown = computed(() => offlineView.value && netDown.value)
-const listShown = computed(() => homeListReady.value || savedShown.value || keptShown.value)
 const homeLoadError = computed(() => !homeListReady.value && !keptShown.value && !connecting.value && st.value.ok && (homeLoadFailed() || homeLate.value))
+const agentsOnly = computed(() => !homeListReady.value && !keptShown.value && savedShown.value && !homeLoadError.value)
+const listShown = computed(() => homeListReady.value || keptShown.value || agentsOnly.value)
 function retryHomeLoad() {
   resetHomeLoad()
   armHomeDeadline()
@@ -88,6 +90,8 @@ function retryHomeLoad() {
   if (p.quotas !== 'ok') reloadQuotas()
   homeRetryTick.value++
 }
+// Reads that failed for want of a connection start again with it.
+watch(liveNow, (live) => { if (live && homeShown.value && !homeListReady.value && homeLoadFailed()) retryHomeLoad() })
 const homeSkeleton = useDelayedFlag(computed(() => !listShown.value && !homeLoadError.value && !(linkShown.value && !st.value.ok && !!st.value.error)))
 const counts = computed(() => tabCounts(countedRows.value, countedCoordinators.value, machineBarSelection.value))
 
@@ -590,11 +594,11 @@ function resetListWidth() {
       </div>
       <div v-if="showCounters && agents.length" class="stats">
         <div v-for="c in stats" :key="c.s" class="stat" :class="[c.s, { zero: !c.n }]">
-          <b v-if="listShown">{{ c.n }}</b><USkeleton v-else as="b" class="stat-skel" aria-hidden="true" />
+          <b v-if="listShown && !agentsOnly">{{ c.n }}</b><USkeleton v-else as="b" class="stat-skel" aria-hidden="true" />
           <span><i />{{ c.label }}</span>
         </div>
       </div>
-      <template v-if="listShown">
+      <template v-if="listShown && !agentsOnly">
       <QuotaStrip :rows="listQuotas" :api="listApi" :class="{ 'after-stats': showCounters && agents.length }" />
       <MachineQuotaBlocks v-if="!oneMachine" :blocks="machineQuotaBlocks" />
       </template>
@@ -604,10 +608,12 @@ function resetListWidth() {
       <!-- Mounted while hidden: each section reads its data, shown once all have. -->
       <div v-show="listShown && !homeSkeleton" data-testid="home-sections">
       <!-- Reviews first: right under Alfred, above a long Coordinators section. -->
-      <AlfredRow v-if="st.ok" :home-hidden="!alfredOnBar" />
-      <NeedsYouCard v-if="st.ok" />
-      <ReviewCard v-if="st.ok" />
-      <CoordinatorsSection v-if="st.ok" />
+      <div v-show="!agentsOnly" data-testid="home-read-sections">
+        <AlfredRow v-if="st.ok" :home-hidden="!alfredOnBar" />
+        <NeedsYouCard v-if="st.ok" />
+        <ReviewCard v-if="st.ok" />
+        <CoordinatorsSection v-if="st.ok" />
+      </div>
 
       <LoginIncidentBanner v-if="st.ok" />
       <OpenNetworkBanner />
@@ -646,7 +652,7 @@ function resetListWidth() {
       </div>
       <p v-else-if="onlineMachines.length && !stateGroups.length" class="machine-empty state-empty">{{ t('No agents yet.') }}</p>
       <!-- No agent row (Alfred and coordinators have their own): the first project's setup, while there is none. -->
-      <HomeSetupHint v-if="st.ok && !stateGroups.length" />
+      <HomeSetupHint v-if="st.ok && !stateGroups.length && !agentsOnly" />
       </div>
       <div v-if="stateAway.length" class="state-away" role="group" :aria-label="tl('Machines not connected', 'Machines non connectées')">
         <div v-for="a in stateAway" :key="a.m.key" class="state-away-item" :class="a.m.status" :data-machine="a.m.key || 'local'"

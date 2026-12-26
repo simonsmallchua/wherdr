@@ -1763,7 +1763,7 @@ function queuedNow() {
 }
 const queuedBubbles = computed(() => queuedList.value.filter(q => !q.note))
 // An answer of a `choices` card on its way, or cancelled: the card follows (syncChoices).
-watch([() => queuedBubbles.value.map(q => q.raw).join('\0'), connecting], () => nextTick(syncChoices), { flush: 'post' })
+watch([() => queuedBubbles.value.map(q => q.raw).join('\0'), connecting, readOnly], () => nextTick(syncChoices), { flush: 'post' })
 // wherdr's own notes in Claude's queue (a card's outcome, a wake), tagged like
 // their row in the conversation: Claude's Send now has the message it sends (WHR-550).
 const queuedNotes = computed(() => queuedList.value.filter(q => q.note))
@@ -2214,7 +2214,7 @@ const RECENT_REPLIES = 5
 const recentTaskList = computed(() => blocks.value.filter(b => b.k === 'assistant').slice(-RECENT_REPLIES).some(b => hasTaskList(b as Block & { k: 'assistant' })))
 useChecklistSync(() => paneId.value, () => recentTaskList.value)
 
-defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch, gotoUnanswered })
+defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch, gotoUnanswered, file: computed(() => chat.value.file) })
 </script>
 
 <template>

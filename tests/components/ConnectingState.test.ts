@@ -5,6 +5,7 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import ChoicesPanel from '~/components/ChoicesPanel.vue'
 import Composer from '~/components/Composer.vue'
 import ConnectingTag from '~/components/ConnectingTag.vue'
+import OfflineNote from '~/components/OfflineNote.vue'
 import { connecting, herdrState, leaveEvents, linkShown, liveNow, locked, netDown, noteNoNetwork, offlineView, recoverEvents, showLock, start } from '~/composables/useHerdr'
 import { outboxFor } from '~/composables/useOutbox'
 import { useDraft } from '~/composables/useDraft'
@@ -40,6 +41,9 @@ let hidden = false
 let onLine = true
 let status: () => Promise<Response>
 const prompts: { text: string, client_id: string }[] = []
+// What the server says is in the pane, when asked before a send.
+let conversation: () => Promise<Response>
+const inFile = (file: string) => () => Promise.resolve(Response.json({ available: true, file }))
 const unlocked = () => Promise.resolve(Response.json({ enabled: true, unlocked: true, now: Date.now(), expiresAt: Date.now() + 3600_000 }))
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 const hide = () => { hidden = true; leaveEvents() }
@@ -57,11 +61,12 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn((url: string, opts?: RequestInit) => {
     if (url.startsWith('/api/auth/status')) return status()
     if (url === '/api/prompt') prompts.push(JSON.parse(String(opts!.body)))
+    if (url.startsWith('/api/chat?')) return conversation()
     return Promise.resolve(Response.json({}))
   }))
   showLock()
   locked.value = false
-  hidden = false; onLine = true; status = unlocked; saved.home = null
+  hidden = false; onLine = true; status = unlocked; saved.home = null; conversation = inFile('a.jsonl')
   sockets.length = 0; prompts.length = 0
   setOfflineAccess({ enabled: true, expiresAt: Date.now() + 3600_000 })
 })
@@ -170,6 +175,17 @@ describe('back in the foreground', () => {
     expect(offline()).toEqual(LIVE)
   })
 
+  it.each([['focus', async () => { await wait(1500); void recoverEvents() }], ['return to the foreground', async () => { hide(); await wait(1500); comeBack() }]])('a %s while still offline does not lose the network\'s return', async (_, meanwhile) => {
+    onLine = false
+    noteNoNetwork()
+    await meanwhile()
+    expect(offline()).toEqual(OFFLINE)
+    await wait(100)
+    onLine = true
+    void recoverEvents()
+    expect(offline()).toEqual(CONNECTING)
+  })
+
   it('an open socket delivering what waited since before the return is not live until it answers', async () => {
     const ws = last()
     hide()
@@ -240,6 +256,32 @@ describe('cold start', () => {
     expect(herdrState.value.panes).toHaveLength(1)
   })
 
+  it.each([['open but silent', 1], ['still connecting', 0]])('Retry replaces a socket %s, at once and once', async (_, readyState) => {
+    await start({ resume: true })
+    const stuck = last()
+    if (readyState) { stuck.readyState = 1; stuck.onopen?.() }
+    await wait(5100)
+    expect(offline()).toEqual(OFFLINE)
+    const w = await mountSuspended(OfflineNote)
+    const before = sockets.length
+    await w.find('.offline-retry').trigger('click')
+    expect(offline()).toEqual(CONNECTING)
+    expect([sockets.length - before, stuck.readyState]).toEqual([1, 3])
+    last().live()
+    expect(offline()).toEqual(LIVE)
+    w.unmount()
+  })
+
+  it('Retry without any network stays offline', async () => {
+    await start({ resume: true })
+    onLine = false
+    noteNoNetwork()
+    const w = await mountSuspended(OfflineNote)
+    await w.find('.offline-retry').trigger('click')
+    expect(offline()).toEqual(OFFLINE)
+    w.unmount()
+  })
+
   it('past the offline lease and unreachable: locked, nothing shown', async () => {
     setOfflineAccess({ enabled: true, expiresAt: Date.now() - 1 })
     status = () => Promise.reject(new TypeError('Failed to fetch'))
@@ -250,7 +292,7 @@ describe('cold start', () => {
 })
 
 describe('while connecting', () => {
-  const compose = async (p = pane()) => {
+  const compose = async (p = pane(), shownFile: string | null = 'a.jsonl') => {
     await start({ resume: true })
     last().live(state(p))
     await wait(2000)
@@ -260,7 +302,7 @@ describe('while connecting', () => {
     const live = ref(p)
     const Host = defineComponent(() => {
       watch(herdrState, (s) => { const now = s.panes.find(x => x.id === p.id); if (now) live.value = now })
-      return () => h(Composer, { pane: live.value, paneId: p.id, sendKeys: async () => {} })
+      return () => h(Composer, { pane: live.value, paneId: p.id, shownFile, sendKeys: async () => {} })
     })
     const w = await mountSuspended(Host)
     const send = async (text?: string) => {
@@ -308,6 +350,9 @@ describe('while connecting', () => {
     ['an agent now waiting for an answer', async () => last().live(state({ status: 'blocked', prompt: { question: 'Go?', options: [{ label: 'Yes' }] } as never }))],
     ['another agent there', async () => last().live(state({ agent: 'claude' }))],
     ['another session there', async () => last().live(state({ agentSession: 'other' }))],
+    ['another conversation, which the state does not tell', async () => { conversation = inFile('b.jsonl'); last().live() }],
+    ['no conversation found', async () => { conversation = () => Promise.resolve(Response.json({ available: false })); last().live() }],
+    ['the conversation unreadable', async () => { conversation = () => Promise.reject(new TypeError('Failed to fetch')); last().live() }],
     ['herdr-core unreadable', async () => last().live({ ...state(), ok: false, error: 'down' })],
   ])('then %s: not sent, the text is still in the field', async (_, then) => {
     const { w, send, marked, draft } = await compose()
@@ -317,6 +362,39 @@ describe('while connecting', () => {
     expect([draft.text, marked()]).toEqual(['Fix the cache', false])
     last().live()
     await wait(5000)
+    expect(prompts).toHaveLength(0)
+    draft.text = ''
+    w.unmount()
+  })
+
+  it.each([
+    ['cancelled', async (c: Awaited<ReturnType<typeof compose>>) => { await c.w.find('[data-testid="sends-once-connected"]').trigger('click') }, 0],
+    ['another agent arriving', async () => { last().push(state({ agent: 'claude' })) }, 0],
+    ['cut and back', async () => { hide(); last().close(); comeBack(); await wait(100); last().live(); await wait(100) }, 1],
+    ['cut and back on another conversation', async () => { hide(); last().close(); comeBack(); await wait(100); conversation = inFile('b.jsonl'); last().live() }, 0],
+  ])('%s while the server checks the conversation: %s', async (_, meanwhile, sent) => {
+    const c = await compose()
+    await c.send('Fix the cache')
+    const answers: (() => void)[] = []
+    conversation = () => new Promise((done) => { answers.push(() => done(Response.json({ available: true, file: 'a.jsonl' }))) })
+    last().live()
+    await wait(100)
+    expect([answers.length, c.marked(), prompts.length]).toEqual([1, true, 0])
+    await meanwhile(c)
+    for (let i = 0; i < answers.length; i++) { answers[i]!(); await wait(100) }
+    await wait(2000)
+    expect(prompts).toHaveLength(sent)
+    expect(c.draft.text).toBe(sent ? '' : 'Fix the cache')
+    c.draft.text = ''
+    c.w.unmount()
+  })
+
+  it('with no known conversation on screen the message does not wait', async () => {
+    const { w, send, marked, draft } = await compose(pane(), null)
+    await send('Fix the cache')
+    expect([draft.text, marked()]).toEqual(['Fix the cache', false])
+    last().live()
+    await wait(2000)
     expect(prompts).toHaveLength(0)
     draft.text = ''
     w.unmount()

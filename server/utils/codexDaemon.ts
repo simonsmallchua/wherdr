@@ -29,7 +29,7 @@ interface Entry {
   }
 }
 interface Page<T> { data: T[], nextCursor?: string | null }
-interface Options { since?: string, from?: number | null, before?: number | null, signal?: AbortSignal }
+interface Options { since?: string, from?: number | null, before?: number | null, signal?: AbortSignal, exact?: boolean }
 export interface CodexHistory { chat: (pane: TranscriptPane, options?: Options) => Promise<ChatResponse | null> }
 interface Cursor { thread: string, cursor: string, anchor: string | undefined }
 interface Pin { identity: string, bornAt?: number, thread: Thread, last: ChatResponse }
@@ -192,6 +192,8 @@ export function createCodexDaemonHistory({ rpc, now = Date.now }: { rpc: CodexRp
     // an already-established binding; initial lookup still requires an exact name.
     const name = codexPaneName(pane)?.replace(/^[\u2800-\u28ff\u25d0-\u25d3]\s*/, '')
     const identity = JSON.stringify([pane.cwd, pane.agentSession || null, pane.agentSession ? null : name])
+    // Nothing names the thread the pane shows now: the one bound before proves nothing.
+    if (options.exact && !pane.agentSession && !name) return null
     let pin = pins.get(pane.id)
     const sameBirth = pin && (pin.bornAt == null || pane.bornAt == null || pin.bornAt === pane.bornAt)
     const sameContext = pin && sameBirth && pane.cwd === pin.thread.cwd && (pane.agentSession

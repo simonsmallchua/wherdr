@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import ChatView from '~/components/ChatView.vue'
-import { cachedAt, connecting, herdrState } from '~/composables/useHerdr'
+import { cachedAt, connecting, herdrState, netDown } from '~/composables/useHerdr'
 import type { ChatItem, Pane } from '#shared/types'
 
 const pane: Pane = { id: 'w1:p1', workspace: 'w1', tab: 'w1:t1', tabLabel: null, agent: 'claude', name: null, label: null, status: 'idle', title: null, cwd: '/tmp/demo', agentSession: null }
@@ -73,7 +73,11 @@ describe('choice buttons in the conversation', () => {
       expect(last().classes()).not.toContain('done')
       connecting.value = false
       await expect.poll(() => live(last())).toBe(true)
-    } finally { connecting.value = false; w.unmount() }
+      // Offline straight from there.
+      cachedAt.value = Date.now()
+      netDown.value = true
+      await expect.poll(() => live(last())).toBe(false)
+    } finally { connecting.value = netDown.value = false; cachedAt.value = null; w.unmount() }
   })
 
   // WHR-283: a single option is a one-click confirm.

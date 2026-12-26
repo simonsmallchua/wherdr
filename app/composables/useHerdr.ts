@@ -619,7 +619,9 @@ export async function recoverEvents() {
     // that focuses the window finds its button enabled.
     if (away || netBack || evWs?.readyState !== 1) awaitLive()
     evOld ||= (away || netBack) && evWs?.readyState === 1
-    away = lostNet = false
+    away = false
+    // A focus with the network still off is no return: the online event to come is.
+    if (navigator.onLine) lostNet = false
     // Started before the return: it may hang until its deadline.
     if (evWs?.readyState === 0) return reconnectEvents()
   }
@@ -746,10 +748,11 @@ export function connectEvents() {
     evTimer = setTimeout(connectEvents, restarting() ? 500 : Math.min(8000, 500 * 2 ** evRetry++))
   }
 }
+// The Retry button: a new wait on a new socket, since the current one may be open but silent.
 export function retryEvents() {
-  evRetry = 0
-  clearTimeout(evTimer)
-  connectEvents()
+  if (locked.value) return
+  awaitLive()
+  reconnectEvents()
 }
 
 // Visible, focused and recently used: renew a 30-second server lease.

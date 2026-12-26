@@ -5,7 +5,7 @@
 // Photos shrunk in the browser (2048 px, JPEG) then stored on the server;
 // their path goes with the message. Other files the agent can read (PDF,
 // text, code, notebooks) are stored on its machine as they are (/api/attach).
-import type { Pane, QueuedMessage } from '#shared/types'
+import type { ChatResponse, Pane, QueuedMessage } from '#shared/types'
 import type { DraftAtt } from '~/composables/useDraft'
 import { unreference } from '#shared/reference'
 import { quotesIn, removeQuote } from '~/utils/questionReply'
@@ -33,7 +33,8 @@ import { firstSlash, matchSlash, slashKey, slashToken } from '~/utils/slashList'
 // `termShown`: the terminal is on screen, so no notice offers to open it.
 // `takeBack`: conversation view; a prompt Claude puts back into its field on Stop
 // comes back here instead (never in the terminal view, where the user sees Claude's field).
-const props = defineProps<{ pane: Pane | undefined, paneId: string, sendKeys: (keys: string[]) => Promise<void>, conversation?: boolean, escStops?: boolean, takeBack?: boolean, unanswered?: number, termShown?: boolean }>()
+// `shownFile`: the transcript of the conversation on screen, when one is.
+const props = defineProps<{ pane: Pane | undefined, paneId: string, sendKeys: (keys: string[]) => Promise<void>, conversation?: boolean, escStops?: boolean, takeBack?: boolean, unanswered?: number, termShown?: boolean, shownFile?: string | null }>()
 const emit = defineEmits<{ sent: [queued: QueuedMessage | null], showTerminal: [], showUnanswered: [] }>()
 
 // Text left in Codex's field (pane.codexField): it would be sent glued before
@@ -282,23 +283,46 @@ const hint = computed(() => desk.value && !stopMode.value)
 const answered = (p?: Pane) => { if (p?.task && p.coreAddress) api('/api/pm/answer', { id: p.task, terminal: p.coreAddress }).then(taskChanged, () => {}) }
 const CONNECTING_WAIT = 'Still connecting: try again in a moment'
 // Send while connecting: the text stays in the field, marked, and goes by the ordinary
-// send, once, when the live state shows the same agent (paneIdentity). Another tap or an
-// edit cancels it; offline, or another agent there, it stays as a draft.
-const waitingFor = ref<string | null>(null)
+// send, once, when the live state shows the same agent (paneIdentity) and the server
+// confirms it is still in the conversation that was on screen: core's state does not tell
+// one session of a terminal from the next. Another tap or an edit cancels it; offline, or
+// anything else there, it stays as a draft.
+interface Waiting { agent: string, file: string, check?: symbol }
+const waitingFor = shallowRef<Waiting | null>(null)
+const IDENTITY_WAIT_MS = 8000
 let waitingSince = 0
 const DOUBLE_TAP_MS = 600
 watch([text, attachments], () => { waitingFor.value = null }, { deep: true, flush: 'sync' })
 // After the render: `pane` is then the live one.
-watch([connecting, readOnly, () => props.pane], () => {
-  if (!waitingFor.value || connecting.value) return
-  const p = props.pane
-  const same = p && waitingFor.value === paneIdentity(p, herdrState.value.session) && p.status !== 'blocked' && viaPrompt(p)
+watch([connecting, readOnly, () => props.pane], async () => {
+  const w = waitingFor.value
+  // Cut again: what the server is answering is about before the cut.
+  if (w && connecting.value) w.check = undefined
+  if (!w || !stillWaiting(w) || w.check) return
+  const check = w.check = Symbol()
+  const file = await api<ChatResponse>(`/api/chat?pane=${encodeURIComponent(props.paneId)}&identity=1`, undefined, AbortSignal.timeout(IDENTITY_WAIT_MS))
+    .then(r => (r.available ? r.file : null), () => null)
+  // Cancelled, edited, cut or gone while the server answered.
+  if (waitingFor.value !== w || w.check !== check || !stillWaiting(w)) return
   waitingFor.value = null
-  if (same && !readOnly.value && herdrState.value.ok) void submit()
-  else toast(readOnly.value || !herdrState.value.ok
-    ? tl('No connection: your message was not sent, it is still in the field', 'Pas de connexion : ton message n’est pas parti, il est toujours dans le champ')
-    : tl('The agent changed meanwhile: your message was not sent, it is still in the field', 'L’agent a changé entre-temps : ton message n’est pas parti, il est toujours dans le champ'), true)
+  if (file === w.file) void submit()
+  else if (file) keepDraft(tl('The conversation changed meanwhile: your message was not sent, it is still in the field', 'La conversation a changé entre-temps : ton message n’est pas parti, il est toujours dans le champ'))
+  else keepDraft(tl('Could not check the conversation: your message was not sent, it is still in the field', 'Conversation non vérifiée : ton message n’est pas parti, il est toujours dans le champ'))
 }, { flush: 'post' })
+// Live, with the same agent ready for it. Connecting again: it waits on; anything else ends the wait.
+function stillWaiting(w: Waiting) {
+  if (connecting.value) return false
+  const p = props.pane
+  if (readOnly.value || !herdrState.value.ok) keepDraft(tl('No connection: your message was not sent, it is still in the field', 'Pas de connexion : ton message n’est pas parti, il est toujours dans le champ'))
+  else if (!p || w.agent !== paneIdentity(p, herdrState.value.session) || p.status === 'blocked' || !viaPrompt(p)) keepDraft(tl('The agent changed meanwhile: your message was not sent, it is still in the field', 'L’agent a changé entre-temps : ton message n’est pas parti, il est toujours dans le champ'))
+  else return true
+  return false
+}
+function keepDraft(why: string) {
+  waitingFor.value = null
+  toast(why, true)
+}
+onBeforeUnmount(() => { waitingFor.value = null })
 async function submit() {
   if (readOnly.value) return toast(t('Sending unavailable offline'), true)
   if (stopMode.value) return interrupt()
@@ -317,9 +341,9 @@ async function submit() {
     return
   }
   if (connecting.value) {
-    // Only a message waits, never an answer nor a command: the screen may be old.
-    if (isSlashCommand(body) || props.pane?.status === 'blocked' || !viaPrompt(props.pane)) return toast(t(CONNECTING_WAIT), true)
-    waitingFor.value = paneIdentity(props.pane!, herdrState.value.session)
+    // Only a message to a known conversation waits, never an answer nor a command: the screen may be old.
+    if (isSlashCommand(body) || props.pane?.status === 'blocked' || !viaPrompt(props.pane) || !props.shownFile) return toast(t(CONNECTING_WAIT), true)
+    waitingFor.value = { agent: paneIdentity(props.pane!, herdrState.value.session), file: props.shownFile }
     waitingSince = Date.now()
     haptic()
     return

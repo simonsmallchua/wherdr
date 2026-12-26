@@ -6,7 +6,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { readBody } from 'h3'
 import ChatMarkdown from '~/components/ChatMarkdown.vue'
 import Composer from '~/components/Composer.vue'
-import { eventsOpen } from '~/composables/useHerdr'
+import { connecting, eventsOpen, herdrState } from '~/composables/useHerdr'
 import { md } from '~/utils/markdown'
 import { applySent, applyToggle } from '#shared/checklist'
 import type { ChecklistState } from '#shared/checklist'
@@ -30,6 +30,7 @@ registerEndpoint('/api/checklist', async (event) => {
       : applySent(state, body.marks)
     return { state: stored[body.pane_id] }
 })
+registerEndpoint('/api/chat', () => ({ available: true, file: 'a.jsonl' }))
 registerEndpoint('/api/prompt', { method: 'POST', handler: async (event) => { prompts.push((await readBody<{ text: string }>(event)).text); return { ok: true } } })
 registerEndpoint('/api/input', { method: 'POST', handler: async () => { others.push('input'); return { ok: true } } })
 
@@ -110,6 +111,25 @@ describe('Composer + checklist', () => {
     await vi.waitFor(() => expect(prompts).toHaveLength(2))
     expect(prompts[1]).toBe('Thanks')
     w.unmount()
+  })
+
+  it('a message waiting for the connection takes the ticks with it, once', async () => {
+    stored['w1:wait'] = ticked()
+    herdrState.value = { ok: true, workspaces: [], panes: [pane('w1:wait')] }
+    connecting.value = true
+    const w = await mountSuspended(Composer, { props: { pane: pane('w1:wait'), paneId: 'w1:wait', shownFile: 'a.jsonl', sendKeys: async () => {} } })
+    try {
+      await vi.waitFor(() => expect(w.find('[data-testid=checklist-chip]').exists()).toBe(true))
+      await send('w1:wait', 'Looks good', w)
+      expect(w.find('[data-testid="sends-once-connected"]').exists()).toBe(true)
+      expect([prompts, writes, w.find('[data-testid=checklist-chip]').exists()]).toEqual([[], [], true])
+      connecting.value = false
+      await vi.waitFor(() => expect(prompts).toHaveLength(1))
+      expect(prompts[0]).toMatch(/^Looks good\n\nChecklist from your .+ message:\n\[x\] Header$/)
+      await vi.waitFor(() => expect(writes.filter(b => b.op === 'sent')).toHaveLength(1))
+      await vi.waitFor(() => expect(w.find('[data-testid=checklist-chip]').exists()).toBe(false))
+      expect(prompts).toHaveLength(1)
+    } finally { connecting.value = false; herdrState.value = { ok: false, workspaces: [], panes: [] }; w.unmount() }
   })
 
   it('counts only the user\'s ticks, not the agent\'s own', async () => {

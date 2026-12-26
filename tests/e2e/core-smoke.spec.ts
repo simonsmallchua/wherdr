@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type WebSocketRoute } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { fixture, startCore } from './core'
 
@@ -7,6 +7,8 @@ import { fixture, startCore } from './core'
 // machine, the phone key bar's navigation keys reach core by the names terminal.keys
 // accepts (home, pageup…, not v2 Herdr's CSI bytes), and the terminal attaches.
 // An idle Devin then keeps Conversation visible without a terminal overlay.
+// Coming back to the app there, its connection cut meanwhile and the first state late,
+// shows "Connecting…" over the conversation, never the offline bar.
 // Merges the former core-attach and core-keybar specs: same agent, same opening steps.
 // Also runs on webkit-phone (playwright.config.ts): the events WebSocket must open and
 // deliver a state frame there, since iOS Safari can reject a handshake Chromium accepts.
@@ -105,6 +107,46 @@ test('core smoke: home, conversation attach and key bar, terminal attach', async
       const state = await (await page.request.get(core.url + '/api/state')).json()
       return state.panes.find((p: { coreAddress: string }) => p.coreAddress === devin.address)?.interaction
     }).toBe('input')
+
+    // Routed from here only: the steps above need the browser's own handshake.
+    let holding = false
+    let events: WebSocketRoute | undefined
+    const held: (() => void)[] = []
+    await page.routeWebSocket(/\/ws\/events$/, (ws) => {
+      events = ws
+      ws.connectToServer().onMessage((message) => {
+        if (holding) held.push(() => ws.send(message))
+        else ws.send(message)
+      })
+    })
+    await page.reload()
+    await expect(reply).toBeVisible()
+    const attach = page.getByRole('button', { name: 'Photo, file, paste, commands', exact: true })
+    await expect(attach).toBeEnabled()
+    const connecting = page.getByTestId('connecting')
+    await expect(connecting).toHaveCount(0)
+    const visibility = (state: 'hidden' | 'visible') => page.evaluate((state) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => state === 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, state)
+    await visibility('hidden')
+    holding = true
+    await events!.close()
+    // Longer than a cut on screen takes to say offline.
+    await page.waitForTimeout(3000)
+    await expect(page.locator('.offline-note')).toHaveCount(0)
+    await visibility('visible')
+    await expect(connecting).toBeVisible()
+    await expect(reply).toBeVisible()
+    await expect(page.locator('.offline-note')).toHaveCount(0)
+    await expect.poll(() => held.length).toBeGreaterThan(0)
+    holding = false
+    for (const deliver of held.splice(0)) deliver()
+    await expect(connecting).toHaveCount(0)
+    await expect(page.locator('.offline-note')).toHaveCount(0)
+    await expect(attach).toBeEnabled()
+
     await page.clock.install()
     await page.clock.fastForward(1000)
     await expect(page.locator('.interactive-terminal')).toHaveCount(0)

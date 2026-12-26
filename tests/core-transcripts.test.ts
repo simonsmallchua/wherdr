@@ -94,6 +94,25 @@ describe('conversations of core terminals', () => {
     expect(r.file).toContain(CODEX_ID)
   })
 
+  // Asked before a message that waited is sent: what was found a moment ago is not an answer.
+  it('tells the conversation there now when asked exactly, and none when it cannot look', async () => {
+    const now = { t1: { pid: 4242, argv: ['claude'], foreground: { pid: 4242, name: 'claude', argv: ['claude'], cwd } } }
+    const next = '99999999-2222-4333-8444-555555555555'
+    writeFileSync(path.join(home, '.claude/sessions', '4343.json'), JSON.stringify({ pid: 4343, sessionId: next, cwd }))
+    writeFileSync(path.join(home, '.claude/projects', cwd.replace(/[^A-Za-z0-9]/g, '-'), `${next}.jsonl`), fx('claude-session.jsonl'))
+    let down = false
+    const core = fakeCore(now)
+    const call: typeof core.call = (m, p) => (down ? Promise.reject(new CoreError('unavailable', 'x')) : core.call(m, p))
+    const t3 = createCoreTranscripts({ call, pane: id => panes.find(p => p.id === id), localHome: home })
+    const p = { id: 'p1', agent: 'claude', cwd }
+    expect((await t3.chat(p, {})).file).toBe(`${SESSION}.jsonl`)
+    now.t1 = { pid: 4343, argv: ['claude'], foreground: { pid: 4343, name: 'claude', argv: ['claude'], cwd } }
+    expect((await t3.chat(p, { exact: true })).file).toBe(`${next}.jsonl`)
+    down = true
+    expect(await t3.chat(p, { exact: true })).toEqual({ available: false, reason: 'not_found' })
+    expect((await t3.chat(p, {})).file).toBe(`${next}.jsonl`)
+  })
+
   it('has no conversation for a Claude whose process left no session', async () => {
     const lone = fakeCore({ t1: { pid: 7, argv: ['claude'], foreground: { pid: 7, name: 'claude', argv: ['claude'], cwd } } })
     const t2 = createCoreTranscripts({ call: lone.call, pane: id => panes.find(p => p.id === id), localHome: home })
