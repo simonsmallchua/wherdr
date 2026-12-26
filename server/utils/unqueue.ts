@@ -70,6 +70,23 @@ export function inputBox(ansi: string): string | null {
   return bash ? `!${box && ' '}${box}` : box
 }
 
+// What is typed in the input field of Claude, Codex ("› ") or omp ("╰─ "), '' when empty, null when
+// not found. omp's grey suggestion is no dim text: its cursor stays before it, and its colour is one
+// of its status line's (the line above).
+export function ownInput(ansi: string, program: string): string | null {
+  if (program === 'claude') return inputBox(ansi)
+  const lines = ansi.split('\n'), plain = lines.map(l => l.replace(SGR, '').replace(/[\r\u001b].*$/, ''))
+  const mark = program === 'codex' ? '› ' : '╰─ ', at = plain.findLastIndex(l => l.startsWith(mark))
+  if (at < 0) return null
+  if (program === 'codex') return undimmed(lines[at]!).replace(/^› ?/, '').replace(/[\r\u001b].*$/, '').trim()
+  const text = plain[at]!.slice(mark.length).replace(/[\s─╯]+$/, '')
+  const color = lines[at]!.slice(0, lines[at]!.indexOf(text[0] ?? '\n', lines[at]!.indexOf(mark.trim()) + 2)).match(COLOR_SGR_ALL)?.at(-1)
+  const cursor = [...ansi.matchAll(CURSOR)].at(-1)?.[1]
+  return text && color && cursor === String(mark.length + 1) && lines[at - 1]?.includes(color) ? '' : text
+}
+const COLOR_SGR_ALL = new RegExp(COLOR_SGR, 'g')
+const CURSOR = new RegExp(`${ESC}\\[\\d+;(\\d+)H`, 'g')
+
 // Keys that empty a field of `lines` lines.
 export function clearKeys(lines: number): string[] {
   const keys: string[] = []

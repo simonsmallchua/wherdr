@@ -17,7 +17,7 @@ import { cleanLabel } from '../../shared/spaceActions'
 import { fmt } from '../../shared/message'
 import { placementLabels, splitLabels } from '../../shared/coreLayout'
 import { codexInstalling, codexLine } from '../../shared/codexLaunch'
-import { KEEP, KEEPER_LABEL, keeperSetup, kept } from '../../shared/sleepKeeper'
+import { KEEP, KEEPER_ID, KEEPER_LABEL, keeperSetup, kept } from '../../shared/sleepKeeper'
 import { coreCapabilities, hasPort, type CoreCapabilities } from '../../shared/coreCapabilities'
 import type { ChatItem, DirEntry, DirListing, MachineConfig, MachineInfo, Pane, QueuedMessage, Workspace } from '../../shared/types'
 
@@ -265,7 +265,7 @@ export async function coreCreate(deps: CoreAdminDeps, body: CreateBody) {
   if (run.length > 4096 || /[\0\n\r]/.test(run)) throw new HerdrError('bad_command', 'Invalid command')
   const request = crypto.randomBytes(8).toString('hex')
   const placement = body.beside ? await besideLabels(deps, m, String(body.beside)) : creationLabels(deps, m, cwd, body.workspace)
-  const keeper = kept(kind) ? newId('k') : undefined
+  const keeper = kept(kind) ? newId(KEEPER_ID) : undefined
   const params = {
     cwd, ...(on ? { on } : {}), ...(name ? { name } : {}), no_parent: true, wait: false,
     labels: { [REQUEST_LABEL]: request, ...placement, ...(keeper ? { [KEEPER_LABEL]: keeper } : {}) }, ...(kind === 'shell' ? (run ? { line: `${PATH_SETUP}; "\${SHELL:-/bin/sh}" -lc ${shq(run)}; exec "\${SHELL:-/bin/sh}" -l` } : {}) : { line: `${PATH_SETUP}; ${launchLine(kind, body.resume === true ? RESUME_ARGS[kind] || [] : [], keeper)}` }),

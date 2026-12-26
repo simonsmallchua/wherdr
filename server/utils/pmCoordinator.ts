@@ -43,7 +43,7 @@ import { CREATE_SCRIPT, WRITE_SCRIPT, exec, launched, startTask } from './pmLaun
 import { agyModelCheck, agyTrustKeys } from './agyLaunch'
 import { actionShell } from './pmActions'
 import { SCRIPT } from '../../shared/pm/actions'
-import { KEEP, KEEPER_LABEL, keeperSetup, kept } from '../../shared/sleepKeeper'
+import { KEEP, KEEPER_ID, KEEPER_LABEL, keeperSetup, kept } from '../../shared/sleepKeeper'
 import { PR_FIELDS, prMergeAskRefusal, prMergeRefusal, type ContributorPr } from '../../shared/pm/contributorPr'
 import { countedCards, userEvent, userStep } from './pmBoard'
 import { ensureVisibility } from './pmVisibility'
@@ -1215,7 +1215,7 @@ export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAg
   // Codex takes one [PROMPT] argument: its messages go as one.
   const argv = asArg && prompt.length ? withFirstMessage(program, c.argv, prompt.join('\n\n')) : c.argv
   const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
-  const keeper = kept(program) ? `k${randomBytes(16).toString('hex')}` : undefined
+  const keeper = kept(program) ? `${KEEPER_ID}${randomBytes(16).toString('hex')}` : undefined
   // One start at a time (coordinatorFirst.ts): the one before is up first.
   const up = await startTurn(deps)
   let address: string

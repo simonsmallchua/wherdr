@@ -1840,6 +1840,9 @@ function statusNow() {
   if (p.pendingPrompt && p.status !== 'working') {
     return { typing: true, text: tl(`Your first message will be sent when ${kindLabel(p.agent)} is ready`, `Ton premier message partira dès que ${kindLabel(p.agent)} sera prêt`) }
   }
+  if (p.asleep === 'asleep') return { typing: false, calm: true, text: t('Asleep. Your next message wakes it.') }
+  if (p.asleep === 'waking') return { typing: true, text: t('Waking up…') }
+  if (p.asleep === 'failed') return { typing: false, error: true, text: t('It could not be woken. Your message is kept: press Enter in its terminal to try again.') }
   // Claude: its current verb ("✻ Orbiting…"), read from the screen by the server;
   // the spinning star in front is animated on the app side (ClaudeSpinner).
   if (liveRun.value) return { typing: true, text: tl('Command running…', 'Commande en cours…') }

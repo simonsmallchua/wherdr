@@ -21,6 +21,15 @@ describe('core state for the existing interface', () => {
   })
 })
 
+it('says which agents can sleep, and which conversation a sleeping one is in', () => {
+  const agent = (id: string, keeper: string | undefined, msg?: string, labels = {}) => terminal(id, { agent: 'claude', status: { state: 'idle', msg }, labels: { ...(keeper ? { 'wherdr.keeper': keeper } : {}), 'wherdr.asleep': 'S', ...labels } })
+  const panes = coreState([agent('t1', 's1', 'Asleep'), agent('t2', 's2'), agent('t3', 'k3', 'Asleep'), agent('t4', undefined), agent('t5', 's5', 'Not resumed'),
+    agent('t6', undefined, undefined, { 'wherdr.task': 'x' }), terminal('t7')], []).panes
+  expect(panes.map(p => [p.sleeps, p.asleep, p.agentSession])).toEqual([
+    [true, 'asleep', 'S'], [true, undefined, null], [false, undefined, null], [false, undefined, null], [true, 'failed', 'S'], [undefined, undefined, null], [undefined, undefined, null],
+  ])
+})
+
 it('groups every reported program by status and lifts mixed workspaces', async () => {
   const { spaceRows, rowGroup, tabStates } = await import('../shared/spaces')
   const state = coreState([

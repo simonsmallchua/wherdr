@@ -210,7 +210,7 @@ export function createCoreScreens(deps: CoreScreenDeps) {
     // reports are not read: normal activity is not a question. An open Claude
     // conversation still is, for its queue's "send now".
     async enrich(panes: Pane[]): Promise<void> {
-      const agents = panes.filter(p => p.coreAddress && p.agent && hasTranscript(p.agent)
+      const agents = panes.filter(p => p.coreAddress && p.agent && !p.asleep && hasTranscript(p.agent)
         && (p.status !== 'working' || (p.agent === 'claude' && deps.viewed(p.id))))
       // A working omp is read too, for its context gauge only.
       const ompWorking = panes.filter(p => p.coreAddress && p.agent === 'omp' && p.status === 'working')

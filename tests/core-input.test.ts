@@ -40,6 +40,18 @@ describe('core input routes', () => {
     await expect(coreSend(t.d, { pane_id: 'nope', text: 'x' })).rejects.toMatchObject({ code: 'bad_pane' })
   })
 
+  it('gives a sleeping Claude its message as it is, once: it has no field to look at', async () => {
+    const t = deps(() => ({ started: false }))
+    t.d.field = vi.fn(async () => 'Asleep. A message wakes it.')
+    // Put to sleep while the message waited its turn.
+    const p = t.d.pane('t1')!, asleep = { ...p, asleep: 'asleep' } as Pane
+    let looks = 0
+    t.d.pane = () => (looks++ ? asleep : p)
+    expect(await coreSend(t.d, { pane_id: 't1', text: 'look\n/srv/core/files/t1/2026-01-01T10-00-00-000Z-a1b2c3.png' })).toEqual({ ok: true, started: false })
+    expect(t.calls).toEqual([['terminal.send', { terminal: 'm/t1', text: 'look\n/srv/core/files/t1/2026-01-01T10-00-00-000Z-a1b2c3.png' }, 30000]])
+    expect(t.d.field).not.toHaveBeenCalled()
+  })
+
   it('presses Enter once when a multi-line send was left in the input (no turn started)', async () => {
     const t = deps((m) => m === 'terminal.send' ? { started: false } : m === 'terminal.get' ? { status: 'idle' } : {})
     t.d.settleMs = 1

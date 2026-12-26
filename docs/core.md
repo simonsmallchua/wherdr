@@ -491,14 +491,28 @@ keeper there. Where Perl is missing or the keeper fails to start, the agent runs
 handed over in the line itself, so it needs neither wherdr nor a file: agents go on through a wherdr
 restart, update or rollback. Task workers never go through it.
 
-It is there so that an idle agent can later give its memory back. **Nothing puts an agent to sleep
-yet.** When an agent ends while `~/.local/state/wherdr/sleep/<id>` exists on its machine
+It is there so that an idle agent can give its memory back. **Put to sleep**, in the agent's **…** menu,
+ends the agent and keeps its terminal, address and draft; its conversation stays readable, and the next
+message wakes it in the same conversation. Nothing else puts an agent to sleep: no timer, no rule, and
+an agent's or a coordinator's token is refused. An agent started before this version must be restarted
+once first, and the entry says so.
+
+wherdr refuses, with the reason, unless it can prove the agent is at rest: no turn, tool, background job,
+question, permission or update, nothing typed in its own input, no message on its way, no agent it
+started still running, and a conversation known for certain (`server/utils/agentSleep.ts`). It then
+freezes the agent, checks that its input is empty and its screen has not moved, writes the sleep record
+and ends it. If wherdr stops halfway, the keeper lets the agent go on after 10 s.
+
+When an agent ends while `~/.local/state/wherdr/sleep/<id>` exists on its machine
 (`<id>` is the terminal's `wherdr.keeper` label; the file holds the words of the command that takes
 the conversation up again, separated by NUL bytes), the keeper stays:
 
 - the terminal keeps its address, and core reports it idle;
 - the next message (a paste or typed text, then Enter) deletes the file and starts that command once,
-  with the message as its prompt. Opening the terminal, focus, mouse and arrow keys do not wake it;
+  with the message as its prompt. Opening the terminal, focus, mouse, arrow keys and Enter alone do not
+  wake it;
+- when the agent cannot start again, the message is kept, also in `<id>.txt` beside the record. Enter in
+  the terminal tries again; a new message goes with the kept one;
 - only the first message is the prompt. What comes after its Enter is held until the agent reports that
   it is idle or working, then typed as it came. While it shows a dialog or reports nothing for 15 s,
   keys go through to answer it, and messages still wait. For this a woken agent runs in a terminal of
@@ -508,7 +522,7 @@ the conversation up again, separated by NUL bytes), the keeper stays:
 ## Agent actions
 
 The **…** menu of an agent holds Take control of this terminal, Reconnect, **Rename pane**,
-**Browse files**, **Keep after restart** and Close. These go through core and are shared with
+**Browse files**, **Put to sleep** ([the keeper](#the-keeper)), **Keep after restart** and Close. All but Put to sleep are shared with
 the other hc clients:
 
 - **Rename** writes the `herdr.title` label; an empty name brings the automatic one back.

@@ -25,6 +25,7 @@ def size(*_): log('size', *os.get_terminal_size(0))
 def hup(*_): log('hup'); os._exit(0)
 signal.signal(signal.SIGHUP, hup); signal.signal(signal.SIGINT, signal.SIG_DFL); mode = termios.tcgetattr(0)
 if sys.argv[1:] == ['--version']: print(open(os.environ['ALOG'] + '.v').read()); sys.exit()
+if len(sys.argv) > 1 and os.path.exists(os.environ['ALOG'] + '.gone'): log('refused', sys.argv[1:]); print('No conversation found'); sys.exit(1)
 log('start', sys.argv[1:], sorted(k for k in os.environ if k.startswith('WHERDR')))
 signal.signal(signal.SIGWINCH, size); size()
 if os.tcgetpgrp(0) != os.getpgrp(): log('background')
@@ -53,7 +54,7 @@ while True:
 
 // Runs argv[1] in a terminal through argv[2]'s steps: [until, text, times] in the output or the
 // log, [send, text], [size, rows, columns], [wait, seconds], [kill] (SIGKILL to the terminal's own
-// process), [link, to, from]. Prints the output and how it ended.
+// process), [link, to, from], [touch, file], [rm, file], [freeze] (the agent). Prints the output and how it ended.
 const DRIVER = String.raw`
 import fcntl, json, os, pty, select, struct, sys, termios, time
 pid, fd = pty.fork()
@@ -87,6 +88,9 @@ for s in json.loads(sys.stdin.read()):
     elif s[0] == 'size': size(s[1], s[2])
     elif s[0] == 'kill': os.kill(pid, 9)
     elif s[0] == 'link': os.symlink(s[1], s[2])
+    elif s[0] == 'touch': open(s[1], 'w').close()
+    elif s[0] == 'rm': os.unlink(s[1])
+    elif s[0] == 'freeze': os.killpg(os.tcgetpgrp(fd), 19 if sys.platform == 'linux' else 17)
     else:
         end = time.time() + s[1]
         while time.time() < end: pump(0.02)
@@ -99,7 +103,7 @@ while True:
 print(json.dumps({'out': out.decode(errors='replace'), 'code': os.WEXITSTATUS(st) if os.WIFEXITED(st) else None, 'signal': os.WTERMSIG(st) if os.WIFSIGNALED(st) else None}))
 `
 
-type Step = ['until', string, number?] | ['send', string] | ['size', number, number] | ['wait', number] | ['kill'] | ['link', string, string]
+type Step = ['until', string, number?] | ['send', string] | ['size', number, number] | ['wait', number] | ['kill'] | ['link', string, string] | ['touch' | 'rm', string] | ['freeze']
 const record = () => path.join(dir, SLEEP_DIR, ID)
 const words = (argv: string[]) => argv.map(quote).join(' ')
 const keptLine = (...argv: string[]) => `${keeperSetup(ID)}; exec ${KEEP} ${words(argv)}`
@@ -111,7 +115,7 @@ async function run(line: string, steps: Step[], env: Record<string, string> = {}
   const end = JSON.parse((await child).stdout) as { out: string, code: number | null, signal: number | null }
   const log = fs.readFileSync(path.join(dir, 'log'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as [string, ...unknown[]])
   const of = (what: string) => log.filter(l => l[0] === what).map(l => l.slice(1))
-  return { ...end, starts: of('start').map(l => l[0]), env: of('start').map(l => l[1]), sizes: of('size'), got: of('got').map(l => l[0]), dialog: of('dialog').map(l => l[0]), background: of('background').length }
+  return { ...end, refused: of('refused').map(l => l[0]), starts: of('start').map(l => l[0]), env: of('start').map(l => l[1]), sizes: of('size'), got: of('got').map(l => l[0]), dialog: of('dialog').map(l => l[0]), background: of('background').length }
 }
 // Asleep: the agent's session is recorded, then it is ended.
 const sleep = (argv: string[]) => { fs.mkdirSync(path.dirname(record()), { recursive: true }); fs.writeFileSync(record(), sleepRecord(argv)) }
@@ -293,12 +297,42 @@ describe('an agent asleep', { timeout: 40_000 }, () => {
     expect(r.got.slice(1).join('')).toBe('\x1b[200~two\x1b[201~\r\x1b[200~three\x1b[201~\r\x1b[200~exit7\x1b[201~\r')
   })
 
+  it('is not woken by Enter alone', async () => {
+    expect((await asleep('omp', [['send', '\r'], ['wait', 0.1], ['send', ' \r'], ['wait', 1], ...paste('hi'), ...bye])).starts).toEqual([[], ['--resume', 'id 1', 'hi']])
+  })
+
+  it('keeps the message that could not wake it: Enter tries again, a new message goes with it', async () => {
+    const gone = path.join(dir, 'log.gone')
+    const r = await asleep('claude', [['touch', gone], ...paste('one'), ['until', 'state=error'], ['send', '\x1b[I'], ['wait', 0.5], ['send', '\r'], ['until', 'state=error', 2],
+      ['rm', gone], ...paste('two'), ...bye])
+    expect(r.refused).toEqual(Array(2).fill(['--resume', 'id 1', '--', 'one']))
+    expect(r.starts).toEqual([[], ['--resume', 'id 1', '--', 'one\n\ntwo']])
+    expect(r).toMatchObject({ code: 7 })
+    expect(fs.readdirSync(path.dirname(record()))).toEqual([])
+  })
+
+  it('leaves the message that could not wake it on disk when its terminal is closed', async () => {
+    fs.writeFileSync(path.join(dir, 'log.gone'), '')
+    await asleep('claude', [...paste('one'), ['until', 'state=error'], ['kill']])
+    expect(fs.readFileSync(`${record()}.txt`, 'utf8')).toBe('one')
+  })
+
   it('is given a message too long for a command line as a file', async () => {
     const long = 'é0123456789\n'.repeat(12_000)
     const r = await asleep('omp', [...paste(long), ...bye])
     expect((r.starts[1] as string[])[2]).toContain(`${record()}.txt`)
     expect(fs.readFileSync(`${record()}.txt`, 'utf8').trim()).toBe(long.trim())
   })
+})
+
+// Frozen, its record written, and wherdr gone before it ended it.
+it('goes on, awake, when wherdr stops while putting it to sleep', { timeout: 40_000 }, async () => {
+  otherPerl('s/ < 10;/ < 1;/')
+  sleep(['claude', '--resume', 'id 1'])
+  const r = await run(keptLine('claude'), [['until', 'ready'], ['touch', `${record()}.hold`], ['freeze'], ...paste('hi'), ['until', '"got"'], ...paste('exit7')])
+  expect(r).toMatchObject({ code: 7, starts: [[]] })
+  expect(r.got.join('')).toContain('hi')
+  expect(fs.readdirSync(path.dirname(record()))).toEqual([])
 })
 
 it('keeps the agents that can take a conversation up again with a message, no other program', () => {

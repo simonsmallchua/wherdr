@@ -159,6 +159,9 @@ export interface Pane {
   title: string | null
   cwd: string | null
   agentSession: string | null
+  // herdr-core: put to sleep (shared/sleepKeeper.ts), and whether it can be; `sleeps` missing: not this kind of agent.
+  asleep?: 'asleep' | 'waking' | 'failed'
+  sleeps?: boolean
   // herdr-core: a project coordinator's terminal (its wherdr.coordinator label).
   coordinator?: true
   bornAt?: number

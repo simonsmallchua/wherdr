@@ -14,6 +14,8 @@ export interface CoreMenuContext {
   pane: Pane | undefined
   /** "Keep after restart" of the pane (WHR-252): absent until its state is read. */
   keep?: { on: boolean, toggle: () => void }
+  /** Puts the pane's agent to sleep. */
+  sleep?: () => void
   /** Take control of the terminal / reconnect it (they live in AgentView). */
   takeControl: () => void
   reconnect: () => void

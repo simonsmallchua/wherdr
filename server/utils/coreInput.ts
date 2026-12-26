@@ -312,7 +312,9 @@ const unread = new Map<string, string>()
 const screenOf = async (deps: CoreInputDeps, p: Pane) => deps.screen?.(p).catch(() => undefined)
 
 async function typeIn(deps: CoreInputDeps, p: Pane, text: string, pastes: unknown, waited: boolean, startBy = Infinity, until = Infinity, turn?: Pick<Turn, 'paste' | 'none'>) {
-  const field = p.agent === 'claude' ? deps.field : undefined
+  // Asleep since it was looked up, maybe: its keeper takes the message, there is no field.
+  const asleep = !!deps.pane(p.id)?.asleep
+  const field = p.agent === 'claude' && !asleep ? deps.field : undefined
   for (let left = unread.get(p.coreAddress!); field && left !== undefined; left = unread.get(p.coreAddress!)) {
     const now = await screenOf(deps, p)
     if (now !== undefined && now !== left) unread.delete(p.coreAddress!)
@@ -366,7 +368,7 @@ async function typeIn(deps: CoreInputDeps, p: Pane, text: string, pastes: unknow
     if (field) {
       const enters = await submitLeftInput(deps, p, field, text, async (hold) => { await send(hold) }, pastedAt, until, before)
       if (enters || unread.has(p.coreAddress!)) started = null // unconfirmed: Enter pressed, no turn observed yet
-    } else if (started === false && text.includes('\n')) {
+    } else if (started === false && text.includes('\n') && !asleep) {
       // Without a field reading: on an empty input, one more Enter is harmless.
       await new Promise(res => setTimeout(res, deps.settleMs ?? 400))
       const t = await deps.call<{ status?: string | { state?: string } | null }>('terminal.get', { terminal: p.coreAddress }, 3000).catch(() => null)
