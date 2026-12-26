@@ -30,7 +30,7 @@ import type { Template } from '../../shared/pm/workflow'
 import { allowedMachines, machineNamed, taskMachine, type Project } from '../../shared/pm/project'
 import { projectOf, showIds, shownKey, shownTaskId, storedTaskId } from '../../shared/pm/projectKey'
 import { modelRefusal, taskPlan, trustKeys, waitOf, type Task } from '../../shared/pm/run'
-import { taskRun } from '../../shared/pm/attempts'
+import { attemptsText, taskRun } from '../../shared/pm/attempts'
 import { isThrottleHold } from '../../shared/pm/throttle'
 import { HerdrError } from './herdr'
 import { cardNotesMessage, tellCardOutcome } from './cardOutcome'
@@ -51,6 +51,7 @@ import { refreshGit } from './pmFolder'
 import { boardOrder, orderTasks } from '../../shared/pm/boardOrder'
 import { moveTask } from './pmMove'
 import { endAgents, pauseForRoom, removeTask, resumeTask, stopTask } from './pmStop'
+import { startAttempts } from './pmAttemptStart'
 import { checkOnGithub } from './pmGhCheck'
 import { noteBack } from './pmStall'
 import { reviveWorker, startQueuedRevive } from './pmRelease'
@@ -184,7 +185,7 @@ const planOf = (t: Template, task: Task, p?: Project) => taskPlan(t, task, p)
 const summary = (t: Template | null, task: Task, p?: Project) => {
   const step = t ? currentStep(planOf(t, task, p), task.step ?? initialState()) : undefined
   const queued = task.state === 'todo' && (isThrottleHold(task.held) || !!task.startWait || !!task.recovery?.waits)
-  return { id: p ? shownTaskId([p], task.id) : task.id, title: task.title, type: task.type, state: task.step?.abandoned ? 'abandoned' : task.step?.done ? 'done' : task.stopped && !queued ? 'stopped' : task.state, ...(task.stopped && !queued ? { stopped: task.stopped } : {}), ...(queued && task.held ? { held: task.held } : {}), step: step?.id, holder: step?.holder, yourTurn: queued ? undefined : task.step?.yourTurn?.badge, tags: task.tags, links: task.links, ...(task.after ? { after: task.after } : {}), ...(task.parked ? { parked: { on: task.parked.on, need: task.parked.need } } : {}), ...(task.mergeAfter ? { mergeAfter: task.mergeAfter } : {}), ...(task.files ? { files: task.files } : {}), ...(task.sameFiles ? { sameFiles: task.sameFiles } : {}), ...(task.plan?.file ? { planFile: task.plan.file } : {}), ...(task.refs ? { refs: task.refs } : {}), ...(task.planTick ? { planTick: task.planTick } : {}) }
+  return { id: p ? shownTaskId([p], task.id) : task.id, title: task.title, type: task.type, state: task.step?.abandoned ? 'abandoned' : task.step?.done ? 'done' : task.stopped && !queued ? 'stopped' : task.state, ...(task.stopped && !queued ? { stopped: task.stopped } : {}), ...(queued && task.held ? { held: task.held } : {}), step: step?.id, holder: step?.holder, yourTurn: queued ? undefined : task.step?.yourTurn?.badge, ...(task.attempts ? { attempts: attemptsText(task) } : {}), tags: task.tags, links: task.links, ...(task.after ? { after: task.after } : {}), ...(task.parked ? { parked: { on: task.parked.on, need: task.parked.need } } : {}), ...(task.mergeAfter ? { mergeAfter: task.mergeAfter } : {}), ...(task.files ? { files: task.files } : {}), ...(task.sameFiles ? { sameFiles: task.sameFiles } : {}), ...(task.plan?.file ? { planFile: task.plan.file } : {}), ...(task.refs ? { refs: task.refs } : {}), ...(task.planTick ? { planTick: task.planTick } : {}) }
 }
 
 const queuedByThrottle = (hold: string) => `Queued behind the throttle: ${hold}. It starts by itself once an eligible machine drops below the throttle.`
@@ -602,6 +603,12 @@ async function command(deps: Deps, token: unknown, body: CliBody, visit: { on?: 
       // The user's start goes past the autopilot's limits, and says so.
       const userLimits = wake ? undefined : await limits()
       const past = userLimits && pastLimit(pilot, userLimits.mine, userLimits.runs, now, userLimits.holds)
+      if (cmd.attempts !== undefined) {
+        const chain = coordinatorStartRefusal(pilot, task, userLimits?.mine ?? [], userLimits?.runs ?? [], now, wake, { holds: userLimits?.holds })
+        if (chain) throw new HerdrError('refused', chain)
+        const started = await startAttempts(deps, task.id, who, by, cmd.attempts, cmd.with)
+        return { task: started, attempts: attemptsText(started), ...(past ? { note: `started; ${past}` } : {}) }
+      }
       // A queued revive was already authorized; a retry is not a fresh start.
       const revived = await startQueuedRevive(deps, task)
       if (revived) {

@@ -11,8 +11,8 @@ const last = (out: string) => out.split('\n').pop()!.trim()
 
 // The commit the attempts start from: the base branch ($2, '' the repository's current one)
 // as origin has it now, else the local one when origin has none. Origin out of reach:
-// no commit, never an older one.
-export const START_COMMIT_SCRIPT = `ref=HEAD
+// no commit, never an older one. Built when called: pmLaunch.ts imports this file too.
+const startCommitScript = () => `ref=HEAD
 if [ -n "$2" ]; then
   ref=$(${START_BRANCH_SCRIPT}
 ) || { c=$?; [ $c = 2 ] || { echo "$ref"; exit $c; }; ref=refs/heads/$2; }
@@ -22,7 +22,7 @@ git -C "$1" rev-parse -q --verify "$ref^{commit}" || { echo "no branch $2"; exit
 
 // Read once, for the caller to keep: every attempt gets this same one (placeAttempt).
 export async function startCommit(deps: Deps, on: string | undefined, repo: string, base: string): Promise<{ commit: string } | { why: string }> {
-  const r = await exec(deps, on, START_COMMIT_SCRIPT, [repo, base]), commit = last(r.out)
+  const r = await exec(deps, on, startCommitScript(), [repo, base]), commit = last(r.out)
   return r.code === 0 && /^[0-9a-f]{40,64}$/.test(commit) ? { commit } : { why: `Could not read the commit to start from: ${commit || 'timeout'}` }
 }
 

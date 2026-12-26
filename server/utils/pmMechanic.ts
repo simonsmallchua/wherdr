@@ -12,7 +12,7 @@ import { MAIN } from '../../shared/pm/coordinator'
 import { inMergeQueue, mergeAfterWake, mergeOrder, ordinal, queueOut } from '../../shared/pm/mergeQueue'
 import { awaitsHolder } from '../../shared/pm/blocked'
 import { caughtUpSettled, onEvent, reviewedCommit, waitsToMerge, type PlannedStep, type StepEvent } from '../../shared/pm/steps'
-import { taskRun, taskWorker } from '../../shared/pm/attempts'
+import { racing, taskRun, taskWorker } from '../../shared/pm/attempts'
 import { LABEL, followsPr, isLoginPrompt, refusedModelOf, linkedMerge, linkedPr, prLink, taskPlan, trustKeys, waitOf, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { agyTrustKeys } from './agyLaunch'
 import { PATH_SETUP } from './coreCreate'
@@ -45,6 +45,7 @@ import { isRoomHold, waitsForRoom } from '../../shared/pm/placement'
 import { isThrottleHold, throttleOf } from '../../shared/pm/throttle'
 import { byBoardOrder } from '../../shared/pm/boardOrder'
 import { resumeTask } from './pmStop'
+import { attemptsTick } from './pmAttemptStart'
 import { stoppedText } from '../../shared/pm/stop'
 import { isPaused, type Project } from '../../shared/pm/project'
 import { noteBack, noteStall } from './pmStall'
@@ -519,6 +520,7 @@ export async function mechanicTick(deps: PmLaunchDeps, now = Date.now(), doing: 
   if (resumes) await stage('wakeIncidents', () => wakeIncidents(deps, resumes.busy, now))
   await stage('releaseIdle', () => releaseIdle(deps, now))
   await stage('resumeParked', () => resumeParked(deps, now))
+  await stage('attempts', () => attemptsTick(deps))
   await stage('startChained', () => startChained(deps, now))
   await stage('startHeld', () => startHeld(deps, now))
   await stage('syncFiles', () => syncFiles(deps, now))
@@ -551,6 +553,7 @@ async function followTask(deps: PmLaunchDeps, id: string, runs: Run[], now: numb
   const { task: current, p, t } = await store.taskWorkflow(id)
   if (!current) return
   let task = current
+  if (racing(task)) return
   if (task.state === 'todo' || task.step?.done) {
     prSeen.delete(task.id)
     if (task.queue) { const { queue: _, queueOut: __, ...t } = task; await store.saveTask(t) }

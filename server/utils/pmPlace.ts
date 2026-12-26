@@ -15,6 +15,7 @@ import { agentsMissing } from '../../shared/pm/namedAgents'
 import { namedAgents } from './settings'
 import { busyNext, busyQueue, coordinatorStartRefusal, holdsSlot, type SlotOf } from '../../shared/pm/autopilot'
 import { byBoardOrder } from '../../shared/pm/boardOrder'
+import { racingRefusal } from '../../shared/pm/attempts'
 import { sameFilesText } from '../../shared/pm/files'
 import { showIds, shownTaskId } from '../../shared/pm/projectKey'
 import type { PmStore } from './pmStore'
@@ -119,6 +120,8 @@ async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, 
 // machines that take nothing now (paceOf). weight: work this start does when
 // not the task's usual weight (reviveWeight).
 export async function placeFor(deps: PmLaunchDeps, task: Task, opts: PlaceOptions = {}): Promise<Placement> {
+  const race = racingRefusal(task)
+  if (race) throw new HerdrError('refused', race)
   const p = (await deps.store.projects()).find(x => x.key === task.project)
   if (!p) throw new HerdrError('not_found', 'Unknown project')
   const placed = await placementOf(deps, p, task, opts)

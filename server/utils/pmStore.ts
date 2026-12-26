@@ -28,7 +28,7 @@ import { WEIGHTS, checkSetup, defaultWorkflow, isContextError, isWeight, readCon
 import { checkTaskContext } from '../../shared/pm/context'
 import { templateChanges, type LogEntry } from '../../shared/pm/templateText'
 import { taskPlan, taskPrefsOf, type Run, type Task, type TaskLogEntry } from '../../shared/pm/run'
-import { runEnded } from '../../shared/pm/attempts'
+import { racing, racingRefusal, runEnded } from '../../shared/pm/attempts'
 import { replan } from '../../shared/pm/steps'
 import { renameWorkflowTypes as renamedWorkflow } from '../../shared/pm/workflowNames'
 import { afterIds } from '../../shared/pm/advance'
@@ -545,6 +545,14 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     const task = ends ? await readJson<Task>(path.join(files.tasks, `${r.task}.json`)) : null
     for (const x of task ? runEnded(all, task, r) : [r]) await writeJson(file(x), x)
   }
+  // A task whose attempts have it: its step moves only once one is chosen (an archive ends it), and a
+  // caller's older copy of the task (`change`: not one) never undoes what its attempts did since.
+  const raced = async (t: Task, change = false): Promise<Task> => {
+    const disk = await readTask(t.id)
+    if (!disk?.attempts) return t
+    if (racing(disk) && (t.step?.at !== disk.step!.at || (t.step.done && !t.step.abandoned))) throw new HerdrError('refused', racingRefusal(disk)!)
+    return change ? t : { ...t, attempts: disk.attempts }
+  }
   const readTaskWorkflow = async (id: unknown) => {
     const task = await readTask(id)
     if (!task) return { task, p: undefined, t: null }
@@ -712,7 +720,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       return { workflow, p: effectiveProject(edit.p, edit.ws), before: edit.current, after }
     }),
     runs,
-    saveTask: (t: Task) => write(() => writeTask(t)),
+    saveTask: (t: Task) => write(async () => writeTask(await raced(t))),
     onStateChanges: (fn: typeof onStates) => { onStates = fn },
     // A screenshot of the task: `change` gives the task with it, from the task
     // read in the same write (refused: it throws, nothing is kept).
@@ -738,11 +746,12 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       if (!task) return null
       const next = await change(task, tasks)
       if (!next) return null
+      await raced(next, true)
       return writeTask(log ? { ...next, log: [...(next.log ?? []), { at: Date.now(), by: log.by, text: showIds(await readProjects(), log.text) }].slice(-200) } : next)
     }),
     // A line of the task's log, saved with the task.
     logTask: (t: Task, by: string, text: string) => write(async () => {
-      return writeTask({ ...t, log: [...(t.log ?? []), { at: Date.now(), by, text: showIds(await readProjects(), text) }].slice(-200) })
+      return writeTask({ ...await raced(t), log: [...(t.log ?? []), { at: Date.now(), by, text: showIds(await readProjects(), text) }].slice(-200) })
     }),
     // A task removed for good (never started: nothing else to clean up), and a
     // line of its project's log, since its own log goes with it.

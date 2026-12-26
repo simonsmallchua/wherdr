@@ -1,8 +1,9 @@
 // The one answer to "which of a task's runs": no file picks the newest worker by itself.
 // And where an attempt at a task works, when several run side by side.
 import type { Run, Task } from './run'
+import type { Prefs } from './workflow'
 
-type RunFacts = Pick<Run, 'id' | 'task' | 'role' | 'state' | 'startedAt' | 'spare'>
+type RunFacts = Pick<Run, 'id' | 'task' | 'role' | 'state' | 'startedAt' | 'spare' | 'variant'>
 type Tracked = Pick<Task, 'id' | 'run'>
 
 // First one that has not ended: the run the task records, as duplicateAgents (run.ts)
@@ -26,7 +27,9 @@ export function taskRun<R extends RunFacts>(runs: readonly R[], task: Tracked, r
 // `r`, one of the task's `runs` that had not ended, now has: the runs to write. The one
 // that had the task when the last of its role ended is taken up again, whatever ended
 // the others and when: they are spare. Ending several at once, that one goes last (ownLast).
-export function runEnded<R extends RunFacts>(runs: readonly R[], task: Tracked, r: R): R[] {
+// Among the runs of its own attempt: another attempt's is never spare for it.
+export function runEnded<R extends RunFacts>(all: readonly R[], task: Tracked, r: R): R[] {
+  const runs = all.filter(x => x.variant === r.variant)
   if (taskRun(runs, task, r.role)?.id !== r.id) return [{ ...r, spare: true }]
   return [r, ...runs.filter(x => x.task === task.id && x.role === r.role && x.state === 'ended' && !x.spare && x.startedAt > r.startedAt).map(x => ({ ...x, spare: true as const }))]
 }
@@ -45,6 +48,27 @@ export const taskWorker = <R extends RunFacts>(runs: readonly R[], task: Tracked
 export const ATTEMPTS = ['a', 'b', 'c', 'd'] as const
 export type AttemptKey = (typeof ATTEMPTS)[number]
 export const attemptName = (name: string, key: AttemptKey = 'a') => key === 'a' ? name : `${name}.${key}`
+
+// One of the attempts of a task: held until a machine has room for it; ready once its agent
+// reported; failed when that one ended otherwise. Its own machine, run and branch are here:
+// the task has none of them until an attempt is chosen.
+export interface Attempt { key: AttemptKey, state: 'held' | 'working' | 'ready' | 'failed', prefs?: Prefs, machine?: string, run?: string, branch?: string, why?: string }
+// from: the one commit they all start from. by: who started them.
+export interface Attempts { from: string, at: number, by: string, list: Attempt[] }
+
+// Its attempts have the task: what follows a task's one worker leaves it alone.
+export const racing = (t: Pick<Task, 'attempts' | 'step'>) => !!t.attempts && !t.step?.done
+export const openAttempts = (t: Pick<Task, 'attempts'>) => t.attempts?.list.filter(a => a.state === 'held' || a.state === 'working') ?? []
+export const attemptsText = (t: Pick<Task, 'attempts'>) => (t.attempts?.list ?? []).map(a => `${a.key.toUpperCase()} ${a.state}${a.why ? ` (${a.why})` : ''}`).join(', ')
+export const racingRefusal = (t: Pick<Task, 'id' | 'attempts' | 'step'>) =>
+  racing(t) ? `${t.id} runs ${t.attempts!.list.length} attempts, and this wherdr cannot choose one yet: stop it, then archive it` : undefined
+
+// The task as if that attempt were its only worker, not started or at work: what places and starts it.
+export function attemptTask(task: Task, key: AttemptKey): Task {
+  const { attempts, step: _step, held: _held, sameFiles: _same, startOn: _on, ...rest } = task
+  const a = attempts!.list.find(x => x.key === key)!
+  return { ...rest, state: a.state === 'working' ? 'working' : 'todo', prefs: a.prefs, machine: a.machine, run: a.run, branch: a.branch }
+}
 
 // The task and the attempt a folder of the pm folders (worktrees/, tasks/) is named after.
 export function folderTask(folder: string): { task: string, key: AttemptKey } {

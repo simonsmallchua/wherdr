@@ -22,7 +22,7 @@ import { uiGuide } from './uiGuide'
 import type { StateEvent } from './onState'
 import type { RepliedMark } from './elsewhere'
 import type { ReleaseIdle } from './releaseIdle'
-import { attemptName, type AttemptKey } from './attempts'
+import { attemptName, type AttemptKey, type Attempts } from './attempts'
 
 // Who made a task: the user (the board, their turn), the coordinator in a
 // wake, an automation, a mission.
@@ -53,6 +53,7 @@ export interface Task {
   selfFix?: { step: string, block: string, tried: string[], at: number, woke?: number } // the engine's tries on a block in this step (selfFix.ts)
   fixes?: { step: string, n: number } // mechanical fixes the coordinator's wakes made in this step (tell --fix)
   run?: string // the current run
+  attempts?: Attempts // several workers try it side by side (attempts.ts): each has its own run, machine and branch, the task none
   weight?: Weight // light, standard or heavy, set by the user or the coordinator (weight.ts); else from its type
   machine?: string // where its first start put it, or its last move: it goes back there (none, once started: its project's machine)
   move?: Move // it is moving to another machine (move.ts), or its last move failed
@@ -187,6 +188,7 @@ export interface Run {
   instructions: string // file the agent reads first
   terminal?: string // herdr-core address, once started
   attempt: number // 1, or 2 after an agent that exited at once
+  variant?: AttemptKey // which of the task's attempts it works on (attempts.ts)
   state: 'starting' | 'running' | 'ended'
   endedBy?: 'exit' | 'lost' | 'stopped' | 'released' // released: idle while its task waited for the user (release.ts)
   startedAt: number
@@ -529,7 +531,8 @@ export function duplicateAgents(terminals: LabelledTerminal[], runs: Run[], task
   for (const x of terminals) {
     const l = x.labels
     if (x.state === 'finished' || l?.[LABEL.install] !== install || !l[LABEL.task] || !l[LABEL.role]) continue
-    const k = `${l[LABEL.task]}\u0000${l[LABEL.role]}`
+    // Each attempt at a task has its own worker.
+    const k = `${l[LABEL.task]}\u0000${l[LABEL.role]}\u0000${runs.find(r => r.id === l[LABEL.run])?.variant ?? ''}`
     groups.set(k, [...(groups.get(k) ?? []), x])
   }
   return [...groups.values()].filter(g => g.length > 1).map(g => {

@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { DONE_CMD, READ_SEP, appendLine, dueText, parseRead, reviewFile, runFiles, runsNow, signalEvent, signalKept, type SignalRead } from '../../shared/pm/advance'
 import { landed, onEvent, type PlannedStep } from '../../shared/pm/steps'
 import { followedBranch } from '../../shared/pm/branchName'
-import { taskRun, taskWorker } from '../../shared/pm/attempts'
+import { racing, taskRun, taskWorker } from '../../shared/pm/attempts'
 import { LABEL, agentEnv, agentLine, duplicateAgents, prefOf, programName, quotaOut, reviewerPlan, runLabels, startBase, taskPlan, tmpDirs, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { accountOut } from '../../shared/pm/pace'
 import { codexError } from '../../shared/codexError'
@@ -44,6 +44,7 @@ import { isNoChange, noChangeCmd, noChangeText, parseNoChange, skippedByNoChange
 import { isNeedsHuman } from '../../shared/pm/needsHuman'
 import { needsHumanReport } from './pmNeedsHuman'
 import { blockedOn } from './pmPark'
+import { endAttempt } from './pmAttemptStart'
 import { holdStart, throttleFor } from './pmPlace'
 import { forgetMemory } from './pmMemory'
 import { throttleOf } from '../../shared/pm/throttle'
@@ -149,6 +150,11 @@ export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
   await endGoneBeside(deps, alive).catch(() => {})
   for (const run of await store.runs()) {
     const said = alive(run)?.labels?.[LABEL.report]
+    // One of several attempts: it ends there, the task's step stays (a failure leaves the signal for the next tick).
+    if (run.variant && said && (said === 'done' || isNoChange(said) || isBlockedOn(said))) {
+      const task = await store.task(run.task)
+      if (task && racing(task)) { if (!task.stopped) await endAttempt(deps, run, said).catch(() => {}); continue }
+    }
     // Blocked on another task or repository: parked (park.ts), its signal cleared once handled.
     if (isBlockedOn(said)) { if (await blockedOn(deps, run, said!, now).then(() => true, () => false)) await clearSignal(deps, run.terminal!); continue }
     if (isNeedsHuman(said)) { if (await needsHumanReport(deps, run, said!, now).then(() => true, () => false)) await clearSignal(deps, run.terminal!); continue }
@@ -267,7 +273,7 @@ async function endGoneBeside({ store }: PmLaunchDeps, alive: (r?: Run) => Labell
   const live = (await store.runs()).filter(r => r.state !== 'ended')
   for (const r of live.filter(r => r.terminal && !alive(r))) {
     const task = await store.task(r.task)
-    if (task && taskRun(live, task, r.role) !== r) await store.saveRun({ ...r, state: 'ended', endedBy: 'lost' })
+    if (task && !racing(task) && taskRun(live, task, r.role) !== r) await store.saveRun({ ...r, state: 'ended', endedBy: 'lost' })
   }
 }
 
@@ -276,6 +282,7 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
   const c = await context(deps, id)
   if (!c) return
   const { task, plan } = c, s = task.step!
+  if (racing(task)) return
   const runs = await deps.store.runs()
   if (s.done) {
     for (const r of runs.filter(x => x.task === id && x.state !== 'ended')) {

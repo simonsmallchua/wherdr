@@ -5,7 +5,7 @@
 // refused: the status line says why; at the second failure the coordinator is
 // woken once. The rules are in shared/pm/watchdog.ts.
 import { LABEL, staleStarts, taskPlan, type LabelledTerminal, type Task } from '../../shared/pm/run'
-import { taskRun, taskWorker } from '../../shared/pm/attempts'
+import { racing, taskRun, taskWorker } from '../../shared/pm/attempts'
 import { MACHINE_OFFLINE, MACHINE_PAUSED } from '../../shared/pm/release'
 import { isReadHold } from '../../shared/pm/sentinel'
 import { AGENTLESS_WHY, agentlessText, agentNeeded, reviewRestartRefusal, reviewRestarted, watchAgent, watchFailed, type AgentWatch } from '../../shared/pm/watchdog'
@@ -62,7 +62,7 @@ export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: st
     const [templates, tasks] = await Promise.all([Promise.all(projects.map(async p => [p.key, await read.workflow(p.key).catch(() => null)] as const)), read.tasks()])
     return { projects, workflows: new Map(templates), tasks }
   })
-  for (const task of tasks) {
+  for (const task of tasks.filter(x => !racing(x))) {
     const p = projects.find(x => x.key === task.project), t = workflows.get(task.project)
     const role = p && t ? agentNeeded(task, taskPlan(t, task, p)) : undefined
     const run = role && taskRun(runs, task, role)

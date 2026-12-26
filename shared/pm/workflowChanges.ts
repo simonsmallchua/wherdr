@@ -103,7 +103,7 @@ export function workflowChanges(old: Template | null, next: Template): WorkflowC
   const types: TypeChange[] = []
   for (const type of new Set([...Object.keys(o.taskTypes), ...Object.keys(next.taskTypes)])) {
     const a = o.taskTypes[type], b = next.taskTypes[type]
-    const fields = compare({ ...ownFields(a), allowNoChange: text(a?.allowNoChange) }, { ...ownFields(b), allowNoChange: text(b?.allowNoChange) })
+    const fields = compare({ ...ownFields(a), allowNoChange: text(a?.allowNoChange), attempts: text(a?.attempts) }, { ...ownFields(b), allowNoChange: text(b?.allowNoChange), attempts: text(b?.attempts) })
     const steps = stepChanges(a ? stepsOf(o, a) : [], b ? stepsOf(next, b) : [])
     const kind = !a ? 'added' : !b ? 'removed' : 'changed'
     if (kind !== 'changed' || fields.length || steps.some(s => s.kind !== 'same')) types.push({ type, kind, fields, steps, ...(kind === 'added' ? { about: typeAbout(next, b!) } : {}) })

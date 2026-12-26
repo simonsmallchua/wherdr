@@ -561,6 +561,29 @@ its type's), and the worker may end the task there with its reason instead of
   compared with it, for example when origin does not answer). The base is
   origin's working branch, or its default branch when none is set.
 
+<a id="attempts"></a>**Several attempts at one task.** A task type may set
+`"attempts"` to 2, 3 or 4: the most workers that may try one of its tasks side
+by side. It is off by default. Leave it off for a type whose worker deploys or
+changes something shared inside its own step.
+`wherdr pm task start WEB-3 --attempts 2 --with claude:opus,codex:gpt-5` starts
+them, in a turn of the user only, never in a wake (without `--with`, all run the
+task's own agent). It stays one task on the board:
+
+- **One commit.** They all start from the base's commit read at that moment,
+  one that starts later too. Attempt A has the task's own worktree and branch;
+  the others have theirs beside it (`WEB-3.b`, `task/WEB-3.b`). Their pushes are
+  refused.
+- **Room.** Each is placed on its own. One without room waits, the card says
+  why, and starts by itself. Each one still open counts in the autopilot's
+  *tasks at once*.
+- **The end.** An attempt that reports is *ready*: its agent ends, its work
+  stays. One whose agent is gone, or is blocked on something else, has *failed*;
+  the others go on. The task's step does not move: no review, PR or merge.
+
+Choosing an attempt is not possible yet: once all are over the task waits for
+you, and you stop it, then archive it. An attempt's branch with work found
+nowhere else stays.
+
 <a id="promotion-branches"></a>**Promotion branches.** A task type may set
 `start` to a branch (`"start": "develop"`): its tasks start from that branch's
 tip on origin (the local branch when there is no origin) instead of the working

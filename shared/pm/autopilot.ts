@@ -2,6 +2,7 @@
 // limits, stored with the coordinator. Only the user changes it (Settings, the
 // passkey session); the coordinator reads it with `wherdr pm autopilot show`.
 import { byBoardOrder } from './boardOrder'
+import { openAttempts, racing } from './attempts'
 import type { Run, Task } from './run'
 import type { PlannedStep } from './steps'
 import { chainState } from './advance'
@@ -165,14 +166,14 @@ export type SlotOf = (t: Task) => boolean
 
 // What is left of today's limits. Started today: tasks whose first worker run
 // started since local midnight. Working: only tasks that hold a slot (holds:
-// holdsSlot with each task's plan), never a parked one.
+// holdsSlot with each task's plan), never a parked one; each attempt still open is one.
 export function limitsLeft(ap: Autopilot, tasks: Task[], runs: Run[], now: number, holds: SlotOf = () => true) {
   const midnight = new Date(now).setHours(0, 0, 0, 0)
   const ids = new Set(tasks.map(t => t.id))
   const first = new Map<string, number>()
   for (const r of runs) if (ids.has(r.task) && r.role === 'worker') first.set(r.task, Math.min(first.get(r.task) ?? Infinity, r.startedAt))
   const started = [...first.values()].filter(at => at >= midnight).length
-  const working = tasks.filter(t => ['working', 'stalled'].includes(taskStatus(t)) && !t.parked && holds(t)).length
+  const working = tasks.filter(t => ['working', 'stalled'].includes(taskStatus(t)) && !t.parked && holds(t)).reduce((n, t) => n + (racing(t) ? openAttempts(t).length : 1), 0)
   return { started, perDay: ap.perDay, startLeft: Math.max(0, Math.min((ap.perDay ?? Infinity) - started, (ap.atOnce ?? Infinity) - working)), working, atOnce: ap.atOnce }
 }
 
