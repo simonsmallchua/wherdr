@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Settings › Notifications: a default for everything, and exceptions to it.
-import { LEVEL_EVENTS, compareEvents, exceptionLive, levelOf, sameNotificationTarget, type NotificationEvent, type NotificationException, type NotificationTarget } from '#shared/notificationRules'
+import { LEVEL_EVENTS, chooseLevel, compareEvents, exceptionLive, sameNotificationTarget, type NotificationChoice, type NotificationEvent, type NotificationException, type NotificationTarget } from '#shared/notificationRules'
 useNotificationClock()
 useNotificationRekey()
 const rules = notificationRules
@@ -9,8 +9,8 @@ const COORDINATOR_TYPES: NotificationEvent[] = ['ask', 'review', 'stuck', 'finis
 const AGENT_TYPES: NotificationEvent[] = ['ask', 'finished']
 const now = notificationClock
 
-function setDefault(patch: { events?: NotificationEvent[], subagents?: boolean }) {
-  saveNotificationRules({ ...rules.value, default: { ...rules.value.default, ...patch } })
+function setDefault(choice: NotificationChoice) {
+  saveNotificationRules({ ...rules.value, default: { ...rules.value.default, ...choice } })
 }
 const defaultEvents = computed(() => rules.value.default.events)
 
@@ -24,14 +24,14 @@ const exceptions = computed(() => rules.value.exceptions
   .sort((a, b) => a.machine.localeCompare(b.machine) || a.name.localeCompare(b.name)))
 const livePaneTitle = (id: string) => herdrState.value.panes.find(p => p.id === id)?.title || ''
 const mutedUntil = (e: NotificationException) => e.until !== null && e.until > now.value ? e.until : null
-const eventsOf = (e: NotificationException) => e.events ?? defaultEvents.value
+const choiceOf = (e: NotificationException) => e.events ? e : rules.value.default
 function difference(e: NotificationException) {
   const base = defaultLevelLabel()
   const until = mutedUntil(e)
   if (until) return e.events === null
     ? tl(`Muted until ${fmtDateTime(until)}, then back to the default (${base})`, `Muet jusqu’au ${fmtDateTime(until)}, puis retour au défaut (${base})`)
-    : tl(`Muted until ${fmtDateTime(until)}, then ${levelLabel(levelOf(e.events))}`, `Muet jusqu’au ${fmtDateTime(until)}, puis ${levelLabel(levelOf(e.events))}`)
-  const c = compareEvents(eventsOf(e), defaultEvents.value)
+    : tl(`Muted until ${fmtDateTime(until)}, then ${levelLabel(e.level)}`, `Muet jusqu’au ${fmtDateTime(until)}, puis ${levelLabel(e.level)}`)
+  const c = compareEvents(e.events ?? defaultEvents.value, defaultEvents.value)
   return c === 1 ? tl(`Louder than the default (${base})`, `Plus que le défaut (${base})`)
     : c === -1 ? tl(`Quieter than the default (${base})`, `Moins que le défaut (${base})`)
       : c === 0 ? tl(`Same as the default (${base})`, `Identique au défaut (${base})`)
@@ -54,8 +54,8 @@ const candidates = computed(() => {
 })
 function addException(t: NotificationTarget) {
   // Start one step away from the default, so the exception does something.
-  const muted = levelOf(defaultEvents.value) === 'muted'
-  setException(t, { events: muted ? [...LEVEL_EVENTS.finished] : [], subagents: false, until: null })
+  const { custom, events } = rules.value.default
+  setException(t, { ...events.length ? chooseLevel('none', custom) : chooseLevel('custom', custom.length ? custom : LEVEL_EVENTS.custom), subagents: false, until: null })
   picking.value = false
 }
 function removeAll() {
@@ -68,7 +68,7 @@ function removeAll() {
   <div class="notification-rules" data-testid="notification-rules">
     <div class="settings-group notification-default" data-testid="notification-default">
       <h3>{{ t('Default (applies to everything)') }}</h3>
-      <NotificationLevel :events="defaultEvents" :label="t('Default level')" @change="events => setDefault({ events })" />
+      <NotificationLevel :level="rules.default.level" :custom="rules.default.custom" :label="t('Default notifications')" @change="setDefault" />
       <p class="muted notification-help">{{ t('Visible conversations stay silent on every device. Push resumes after about 30 seconds away. Inactive tabs expire automatically.') }}</p>
     </div>
 
@@ -81,7 +81,7 @@ function removeAll() {
           <b>{{ name }}</b>
           <small class="notification-diff">{{ difference(e) }}</small>
         </div>
-        <NotificationLevel :events="eventsOf(e)" :muted="!!mutedUntil(e)" :types="e.kind === 'coordinator' ? COORDINATOR_TYPES : AGENT_TYPES" :label="tl(`Notifications: ${name}`, `Notifications : ${name}`)" @change="events => setException(e, { events, until: null })" />
+        <NotificationLevel :level="choiceOf(e).level" :custom="choiceOf(e).custom" :muted="!!mutedUntil(e)" :types="e.kind === 'coordinator' ? COORDINATOR_TYPES : AGENT_TYPES" :label="tl(`Notifications: ${name}`, `Notifications : ${name}`)" @change="choice => setException(e, { ...choice, until: null })" />
         <button type="button" class="settings-action" @click="removeException(e)">
           <UIcon name="i-lucide-x" />{{ t('Remove exception') }}<small class="muted">{{ tl(`Back to the default: ${defaultLevelLabel()}`, `Retour au défaut : ${defaultLevelLabel()}`) }}</small>
         </button>

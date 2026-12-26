@@ -42,31 +42,35 @@ line for each push, with its tag, title and number of devices.
 
 Settings → Notifications stores one policy, synchronized across devices
 (`notificationRules` in `settings.json`): **a default for everything, and
-exceptions to that default**. Each type of notification has its switch, and a level
-sets them all at once:
+exceptions to that default**. Each is one of three:
 
-| Type | Sent when | Muted | Needs you | Needs you + finished (default) | All activity |
-|---|---|---|---|---|---|
-| **An agent asks you something** | a question, a permission or a login; a coordinator's proposal; a coordinator, woken or not, whose last message has a card to answer (once while that question stays open, until you write to it) | | on | on | on |
-| **A task is ready for you** | a step waits for your button (review, approve, merge), or for your choice after failed reviews | | on | on | on |
-| **A task is stuck** | it stopped, stalled, failed an action or passed its time limit; its plan lines were not ticked; its coordinator does not answer | | on | on | on |
-| **An agent you talk to finished** | your own agents; Alfred or a coordinator, once per message you send it | | | on | on |
-| **A task's worker or reviewer finished** | each time one ends its turn | | | | on |
-| **An automation or scheduled run finished** | an agent of a task an automation added; a coordinator's turn started by wherdr or another agent | | | | on |
+- **None**: no push of the types below.
+- **All**: a push for all of them.
+- **Custom** (the default): a push for the types you switch on. Its switches show right under
+  the choice, and are kept while you are on None or All. All off or all on, it stays Custom.
 
-Settings saved before these types keep sending the same pushes: *Needs you* became the first three
-types and *Finished* the last three.
+| Type | Sent when | Custom, at first |
+|---|---|---|
+| **An agent asks you something** | a question, a permission or a login; a coordinator's proposal; a coordinator, woken or not, whose last message has a card to answer (once while that question stays open, until you write to it) | on |
+| **A task is ready for you** | a step waits for your button (review, approve, merge), or for your choice after failed reviews | on |
+| **A task is stuck** | it stopped, stalled, failed an action or passed its time limit; its plan lines were not ticked; its coordinator does not answer | on |
+| **An agent you talk to finished** | your own agents; Alfred or a coordinator, once per message you send it | on |
+| **A task's worker or reviewer finished** | each time one ends its turn | off |
+| **An automation or scheduled run finished** | an agent of a task an automation added; a coordinator's turn started by wherdr or another agent | off |
+
+Settings saved before this keep sending the same pushes: with everything off they are None, with
+everything on All, and any other choice is Custom with the same types on.
 
 The screen reads top to bottom:
 
 1. **Do not disturb** turns off every notification, no exceptions: the default and
    the exceptions are ignored while it is on.
-2. **Default (applies to everything)**: a level (needs you + finished at first), and under it the
-   switch of each type. Other combinations are yours: no level is then selected.
-3. **Exceptions**: **Add an exception** picks an agent conversation, with its own level (its types
-   are under **Customize**; an agent's has one switch for its finish, whatever it works for);
+2. **Default (applies to everything)**: None, All or Custom, one line that says what it does
+   now, and the switches while it is Custom.
+3. **Exceptions**: **Add an exception** picks an agent conversation, with its own None, All or
+   Custom (an agent's has one switch for its finish, whatever it works for);
    removing one goes back to the default. Right-click → **Notifications** on an agent sets its
-   exception: the levels, **Mute for 1 hour / 8 hours** and **Follow the default**.
+   exception: None, All or Custom, **Mute for 1 hour / 8 hours** and **Follow the default**.
    Alfred's or a project coordinator's exception belongs to the coordinator, not its
    conversation: it is listed under its current name (**Alfred**, **SHOP coordinator**) and
    still applies after a restart or on another machine. Coordinator exceptions saved by older

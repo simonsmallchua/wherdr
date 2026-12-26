@@ -7,18 +7,19 @@ import SettingsView from '~/components/SettingsView.vue'
 import { desk, herdrState } from '~/composables/useHerdr'
 import { notificationClock, notificationRules } from '~/composables/useNotificationRules'
 import { pushOn } from '~/composables/usePush'
-import { LEVEL_EVENTS, defaultNotifications, type NotificationException, type NotificationSettings } from '#shared/notificationRules'
+import { LEVEL_EVENTS, chooseLevel, defaultNotifications, type NotificationEvent, type NotificationException, type NotificationSettings } from '#shared/notificationRules'
 import type { Pane } from '#shared/types'
 import { segPick, segValue } from '../helpers/select'
 
 const pane = (id: string, p: Partial<Pane> = {}): Pane => ({ id, workspace: id.split(':')[0]!, tab: `${id.split(':')[0]}:t1`, tabLabel: null, agent: 'claude', name: null, label: null, status: 'idle', title: null, cwd: '/tmp/demo', agentSession: null, ...p })
 const MAIN = 'default/top/'
+const choice = (events: readonly NotificationEvent[]) => events.length % 6 ? chooseLevel('custom', events) : chooseLevel(events.length ? 'all' : 'none')
 const agent = (id: string, label: string, opts: Partial<NotificationException> = {}): NotificationException =>
-  ({ kind: 'conversation', machine: '', id, label, events: [...LEVEL_EVENTS.finished], subagents: false, until: null, ...opts })
+  ({ kind: 'conversation', machine: '', id, label, subagents: false, until: null, ...choice(LEVEL_EVENTS.custom), ...opts, ...(opts.events ? choice(opts.events) : {}) })
 const exception = (id: string, opts: Partial<NotificationException> = {}): NotificationException =>
-  ({ kind: 'coordinator', machine: '', id, label: 'Example', events: [...LEVEL_EVENTS.finished], subagents: false, until: null, ...opts })
-const policy = (events: NotificationSettings['default']['events'], ...exceptions: NotificationException[]): NotificationSettings =>
-  ({ version: 3, default: { events, subagents: false }, exceptions })
+  ({ kind: 'coordinator', machine: '', id, label: 'Example', subagents: false, until: null, ...choice(LEVEL_EVENTS.custom), ...opts, ...(opts.events ? choice(opts.events) : {}) })
+const policy = (events: readonly NotificationEvent[], ...exceptions: NotificationException[]): NotificationSettings =>
+  ({ version: 3, default: { ...choice(events), subagents: false }, exceptions })
 
 async function mount(settings: NotificationSettings) {
   notificationRules.value = settings
@@ -36,20 +37,31 @@ afterEach(() => {
 })
 
 describe('notification settings: a default and exceptions', () => {
-  it('lists every type with its switch, unfolded; a level sets the switches', async () => {
-    const w = await mount(policy([]))
-    const level = w.find('[data-testid="notification-default"]')
-    expect(segValue(level, 'notification-level')).toBe('muted')
-    await segPick(level, 'notification-level', 'all')
-    expect(notificationRules.value.default.events).toEqual(LEVEL_EVENTS.all)
-    expect(level.find('details').exists()).toBe(false)
+  it('shows the switches only under Custom, and keeps them while None or All is chosen', async () => {
+    const w = await mount(defaultNotifications()), level = w.find('[data-testid="notification-default"]')
     const on = () => level.findAll('[role="switch"]').map(x => x.attributes('aria-checked') === 'true')
-    expect(on()).toEqual([true, true, true, true, true, true])
-    await segPick(level, 'notification-level', 'finished')
+    const saved = () => notificationRules.value.default
+    expect(level.findAll('[data-testid="notification-level"] [data-value]').map(b => b.text())).toEqual(['None', 'All', 'Custom'])
+    expect(segValue(level, 'notification-level')).toBe('custom')
     expect(on()).toEqual([true, true, true, true, false, false])
-    await level.find('[data-testid="notification-type-task-finished"] [role="switch"]').trigger('click')
-    expect(notificationRules.value.default.events).toEqual(['ask', 'review', 'stuck', 'finished', 'task-finished'])
-    expect(segValue(level, 'notification-level')).toBeNull()
+    expect(level.text()).toContain('Only the types switched on below send a push.')
+    await level.find('[data-testid="notification-type-stuck"] [role="switch"]').trigger('click')
+    for (const [value, events, line] of [['none', [], 'No push is sent.'], ['all', LEVEL_EVENTS.all, 'Every type sends a push.']] as const) {
+      await segPick(level, 'notification-level', value)
+      expect([saved().events, on()]).toEqual([events, []])
+      expect(level.text()).toContain(line)
+    }
+    await segPick(level, 'notification-level', 'custom')
+    expect(on()).toEqual([true, true, false, true, false, false])
+    expect(saved().events).toEqual(['ask', 'review', 'finished'])
+    // All off, then all on: still Custom, its switches still there.
+    for (const all of [false, true]) {
+      for (const s of level.findAll('[role="switch"]')) if ((s.attributes('aria-checked') === 'true') !== all) await s.trigger('click')
+      expect(on()).toEqual(Array(6).fill(all))
+      expect(segValue(level, 'notification-level')).toBe('custom')
+      expect(saved().events).toHaveLength(all ? 6 : 0)
+      expect(level.text().includes('Every type below is off: no push is sent.')).toBe(!all)
+    }
     w.unmount()
   })
 
@@ -61,18 +73,18 @@ describe('notification settings: a default and exceptions', () => {
     expect(picker.text()).toContain('Standalone agent')
     expect(picker.text()).not.toContain('A shell')
     await picker.findAll('button').find(b => b.text() === 'Standalone agent')!.trigger('click')
-    // Default Muted: the new exception starts at "Needs you + finished".
-    expect(notificationRules.value.exceptions).toEqual([expect.objectContaining({ kind: 'conversation', id: 'w3:p1', events: LEVEL_EVENTS.finished })])
+    // Default None: the new exception starts at Custom, with the first four types.
+    expect(notificationRules.value.exceptions).toEqual([expect.objectContaining({ kind: 'conversation', id: 'w3:p1', events: LEVEL_EVENTS.custom })])
     const card = w.find('[data-testid="notification-exception"]')
-    expect(card.text()).toContain('Louder than the default (Muted)')
+    expect(card.text()).toContain('Louder than the default (None)')
     w.unmount()
   })
 
   it('shows a quieter exception, removes it back to the default, and removes all', async () => {
     const w = await mount(policy(LEVEL_EVENTS.all, exception('default/project/shop', { events: [] })))
     const card = w.find('[data-testid="notification-exception"]')
-    expect(card.text()).toContain('Quieter than the default (All activity)')
-    expect(card.text()).toContain('Back to the default: All activity')
+    expect(card.text()).toContain('Quieter than the default (All)')
+    expect(card.text()).toContain('Back to the default: All')
     await card.find('.settings-action').trigger('click')
     expect(notificationRules.value.exceptions).toEqual([])
     notificationRules.value = policy([], exception(MAIN), exception('default/project/shop'))
@@ -89,7 +101,7 @@ describe('notification settings: a default and exceptions', () => {
     const again = w.find('[data-testid="notification-picker"]').findAll('button').find(b => b.text() === 'Standalone agent')
     expect(again).toBeTruthy()
     await again!.trigger('click')
-    expect(notificationRules.value.exceptions).toEqual([expect.objectContaining({ id: 'w3:p1', events: LEVEL_EVENTS.finished, until: null })])
+    expect(notificationRules.value.exceptions).toEqual([expect.objectContaining({ id: 'w3:p1', events: LEVEL_EVENTS.custom, until: null })])
     w.unmount()
   })
 
@@ -110,14 +122,31 @@ describe('notification settings: a default and exceptions', () => {
     w.unmount()
   })
 
-  it('an exception has its own level and Customize', async () => {
-    const w = await mount(policy([], exception(MAIN)))
-    const card = w.find('[data-testid="notification-exception"]')
-    await segPick(card, 'notification-level', 'needs-you')
-    expect(notificationRules.value.exceptions[0]!.events).toEqual(LEVEL_EVENTS['needs-you'])
-    await card.find('details [data-testid="notification-type-scheduled"] [role="switch"]').trigger('click')
-    expect(notificationRules.value.exceptions[0]!.events).toEqual([...LEVEL_EVENTS['needs-you'], 'scheduled'])
-    expect(segValue(card, 'notification-level')).toBeNull() // custom: no level chosen
+  it('an exception has the same three choices, with the switches of its own types', async () => {
+    const w = await mount(policy([], exception(MAIN), agent('w3:p1', 'Standalone agent')))
+    const [main, own] = w.findAll('[data-testid="notification-exception"]')
+    expect(main!.findAll('[role="switch"]')).toHaveLength(5)
+    expect(own!.findAll('[role="switch"]')).toHaveLength(2)
+    await main!.find('[data-testid="notification-type-scheduled"] [role="switch"]').trigger('click')
+    await segPick(main!, 'notification-level', 'none')
+    const saved = () => notificationRules.value.exceptions.find(e => e.kind === 'coordinator')
+    expect(saved()).toMatchObject({ level: 'none', events: [] })
+    expect(main!.findAll('[role="switch"]')).toHaveLength(0)
+    await segPick(main!, 'notification-level', 'custom')
+    expect(saved()).toMatchObject({ level: 'custom', events: ['ask', 'review', 'stuck', 'finished', 'scheduled'] })
+    w.unmount()
+  })
+
+  it('a timed mute shows as None; Custom ends it with the switches it had', async () => {
+    const until = Date.now() + 3600000
+    const w = await mount(policy(['stuck'], exception(MAIN, { events: ['ask'], until }), agent('w3:p1', 'Standalone agent', { events: null, until })))
+    const cards = w.findAll('[data-testid="notification-exception"]')
+    expect(cards[0]!.text()).toMatch(/Muted until .*, then Custom/)
+    for (const card of cards) {
+      expect(segValue(card, 'notification-level')).toBe('none')
+      await segPick(card, 'notification-level', 'custom')
+    }
+    expect(notificationRules.value.exceptions.map(e => [e.events, e.until])).toEqual([[['ask'], null], [['stuck'], null]])
     w.unmount()
   })
 })

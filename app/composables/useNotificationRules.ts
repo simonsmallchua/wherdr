@@ -1,6 +1,6 @@
 import { SETTING_MAX } from '#shared/settings'
 import { machineOf } from '#shared/ids'
-import { EXCEPTIONS_MAX, LEVEL_EVENTS, NOTIFICATION_LEVELS, coordinatorTarget, levelOf, migrateCoordinatorExceptions, notificationEvents, notificationException,
+import { EXCEPTIONS_MAX, NOTIFICATION_LEVELS, chooseLevel, coordinatorTarget, migrateCoordinatorExceptions, notificationEvents, notificationException,
   paneNotificationSource, parseCoordinatorKey, parseNotificationSettings, tidyNotificationExceptions, sameNotificationTarget,
   type NotificationEvent, type NotificationException, type NotificationLevel, type NotificationSettings, type NotificationTarget } from '#shared/notificationRules'
 import type { Pane } from '#shared/types'
@@ -16,15 +16,8 @@ export function useNotificationClock() {
   onUnmounted(() => { if (!--clockUsers) { clearInterval(clock); clock = undefined } })
 }
 
-export const levelLabel = (l: NotificationLevel | 'custom') => ({
-  'muted': t('Muted'), 'needs-you': t('Needs you'), 'finished': t('Needs you + finished'), 'all': t('All activity'), 'custom': t('Custom'),
-})[l]
-export const levelHint = (l: NotificationLevel) => ({
-  'muted': t('Nothing.'),
-  'needs-you': t('An agent or a task waits for you.'),
-  'finished': t('Also an agent that finished answering you.'),
-  'all': t('Also workers, reviewers and scheduled runs that finished.'),
-})[l]
+export const levelLabel = (l: NotificationLevel) => ({ none: t('None'), all: t('All'), custom: t('Custom') })[l]
+export const levelIcons: Record<NotificationLevel, string> = { none: 'i-lucide-bell-off', all: 'i-lucide-bell-ring', custom: 'i-lucide-sliders-horizontal' }
 export const eventText = (e: NotificationEvent) => ({
   'ask': [t('An agent asks you something'), t('A question, a permission or a login.')],
   'review': [t('A task is ready for you'), t('To review, approve or merge.')],
@@ -33,7 +26,7 @@ export const eventText = (e: NotificationEvent) => ({
   'task-finished': [t('A task’s worker or reviewer finished'), t('Each time one ends its turn. The task itself tells you when it needs you.')],
   'scheduled': [t('An automation or scheduled run finished'), t('Also a coordinator woken by wherdr or another agent.')],
 } as const)[e]
-export const defaultLevelLabel = () => levelLabel(levelOf(notificationRules.value.default.events))
+export const defaultLevelLabel = () => levelLabel(notificationRules.value.default.level)
 
 const baseMachine = (key: string) => {
   const m = allSessionsState.value.machines?.find(x => x.key === key) ?? herdrState.value.machines?.find(x => x.key === key)
@@ -72,12 +65,13 @@ export function saveNotificationRules(next: NotificationSettings) {
   notificationRules.value = next
 }
 // Creates or replaces a target's exception; ended timed mutes are dropped.
-export function setException(target: NotificationTarget, patch: Partial<Pick<NotificationException, 'events' | 'subagents' | 'until'>>) {
+export function setException(target: NotificationTarget, patch: Partial<Pick<NotificationException, 'level' | 'custom' | 'events' | 'subagents' | 'until'>>) {
   const now = Date.now()
   const old = findException(target)
+  const { level, custom, events } = old ?? notificationRules.value.default
   const next: NotificationException = {
     kind: target.kind, machine: target.machine, id: target.id, label: target.label.slice(0, 120),
-    events: old ? old.events : [...notificationRules.value.default.events],
+    level, custom, events,
     subagents: old?.subagents ?? false, until: old?.until ?? null, ...patch,
   }
   if (next.until !== null && next.until <= now) next.until = null
@@ -114,14 +108,14 @@ function openNotificationMenu(p: NotifiedPane & Pick<Pane, 'title'>) {
   const live = notificationException(notificationRules.value, notificationSource(p), now)
   const own = live && sameNotificationTarget(live, target) ? live : undefined
   const mutedUntil = own?.until && own.until > now ? own.until : null
-  const current = mutedUntil ? 'muted' : levelOf(own?.events ?? notificationRules.value.default.events)
+  const choice = own?.events ? own : notificationRules.value.default
+  const current = mutedUntil ? 'none' : choice.level
   const where = own ? t('Exception') : t('Default')
-  const icons: Record<NotificationLevel, string> = { 'muted': 'i-lucide-bell-off', 'needs-you': 'i-lucide-message-circle-question-mark', 'finished': 'i-lucide-bell', 'all': 'i-lucide-bell-ring' }
   openMenu([
     ...NOTIFICATION_LEVELS.map(l => ({
-      label: levelLabel(l), icon: l === current ? 'i-lucide-check' : icons[l],
+      label: levelLabel(l), icon: l === current ? 'i-lucide-check' : levelIcons[l],
       desc: l === current ? (mutedUntil ? tl(`${where} · until ${fmtTime(mutedUntil)}`, `${where} · jusqu’à ${fmtTime(mutedUntil)}`) : where) : undefined,
-      run: () => setException(target, { events: [...LEVEL_EVENTS[l]], until: null }),
+      run: () => setException(target, { ...chooseLevel(l, choice.custom), until: null }),
     })),
     { kind: 'separator' },
     { label: t('Mute for 1 hour'), icon: 'i-lucide-timer', run: () => setException(target, { until: Date.now() + 3600000, events: own ? own.events : null }) },

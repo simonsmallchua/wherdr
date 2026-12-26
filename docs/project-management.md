@@ -2034,7 +2034,7 @@ shows the reason, and wherdr:
   (*Task stuck*, with the reason and what was tried);
 - 30 minutes after the stall began, if it is still there: puts the task under
   *Your turn* and in the **Tasks to review**, with the reason, and
-  sends a notification (it needs the *Needs you* level).
+  sends a notification (its type is *A task is stuck*).
 
 The task's **History** lists each of these: the stall, the nudge, the restart, the
 hand-over to you and the notification.
@@ -2069,7 +2069,7 @@ admin's approval) says so: `hc label "$HC_TERMINAL_ID" "wherdr.report=needs-huma
 the task is not parked: its worker stays where it is.
 
 - You get a push straight away, whatever conversation is on screen, with a link
-  to the task (subject to the *Needs you* notification rule), and again 5 and 15
+  to the task (its type is *An agent asks you something*), and again 5 and 15
   minutes later if it is still open;
 - the task shows in **Needs you now**, its own card on Home above *Tasks to
   review*, and first in Tasks to review, with the kind and the link;

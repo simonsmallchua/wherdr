@@ -30,6 +30,6 @@ export async function notificationAllowed(event: NotificationEvent, state: Pick<
 }
 
 // A project's own push (what waits for the user, a coordinator not answering):
-// its coordinator's exception decides (Muted, a timed mute), else the default.
+// its coordinator's exception decides (None, a timed mute…), else the default.
 export const projectNotificationAllowed = (project: string, event: NotificationEvent) =>
   notificationAllowed(event, { workspaces: [] }, undefined, { machine: '', project, coordinator: coordinatorTarget(project) })

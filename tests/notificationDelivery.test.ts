@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { NOTIFICATION_EVENTS, coordinatorTarget, defaultNotifications, type NotificationSettings } from '../shared/notificationRules'
+import { NOTIFICATION_EVENTS, chooseLevel, coordinatorTarget, defaultNotifications, type NotificationSettings } from '../shared/notificationRules'
 
 const deps = vi.hoisted(() => ({ readSettings: vi.fn(), pushSend: vi.fn(), allowed: vi.fn(), findPane: vi.fn() }))
 vi.mock('../server/utils/settings', () => ({ readSettings: deps.readSettings, loadSettings: deps.readSettings }))
@@ -19,22 +19,22 @@ describe('server notification gate', () => {
     deps.readSettings.mockRejectedValue(new Error('settings_unreadable'))
     const source = { machine: '', conversation: 'w9:p1' }
     expect(await notificationAllowed('finished', { workspaces: [] }, undefined, source)).toBe(false)
-    policy.default.events = []
+    Object.assign(policy.default, chooseLevel('none'))
     deps.readSettings.mockImplementation(async () => ({ notificationRules: JSON.stringify(policy) }))
     expect(await notificationAllowed('finished', { workspaces: [] }, undefined, source)).toBe(false)
     deps.readSettings.mockRejectedValue(new Error('settings_unreadable'))
     expect(await notificationAllowed('finished', { workspaces: [] }, undefined, source)).toBe(false)
   })
   it('reads the shared policy anew after a device changes it', async () => {
-    policy.default.events = []
+    Object.assign(policy.default, chooseLevel('none'))
     const source = { machine: '', conversation: 'w1:p1' }
     expect(await notificationAllowed('ask', { workspaces: [] }, undefined, source)).toBe(false)
-    policy.exceptions.push({ kind: 'conversation', machine: '', id: 'w1:p1', label: 'Example', events: ['ask'], subagents: false, until: null })
+    policy.exceptions.push({ kind: 'conversation', machine: '', id: 'w1:p1', label: 'Example', ...chooseLevel('custom', ['ask']), subagents: false, until: null })
     expect(await notificationAllowed('ask', { workspaces: [] }, undefined, source)).toBe(true)
     expect(await notificationAllowed('finished', { workspaces: [] }, undefined, source)).toBe(false)
   })
   it('suppresses an enabled conversation for all recipients while another device views it', async () => {
-    policy.default.events = ['finished']
+    Object.assign(policy.default, chooseLevel('custom', ['finished']))
     const source = { machine: '', conversation: 'w3:p1' }
     notificationPresence.heartbeat('desktop', source.conversation, true)
     expect(await notificationAllowed('finished', { workspaces: [] }, undefined, source)).toBe(false)
@@ -42,17 +42,17 @@ describe('server notification gate', () => {
     notificationPresence.heartbeat('desktop', source.conversation, true, Date.now() - 30000)
     expect(await notificationAllowed('finished', { workspaces: [] }, undefined, source)).toBe(true)
   })
-  it('a project\'s own pushes (decisions, an unanswered coordinator) follow its coordinator\'s Muted', async () => {
+  it('a project\'s own pushes (decisions, an unanswered coordinator) follow its coordinator\'s None', async () => {
     expect(await projectNotificationAllowed('SHOP', 'review')).toBe(true)
-    policy.exceptions.push({ kind: 'coordinator', machine: '', id: coordinatorTarget('SHOP'), label: 'SHOP coordinator', events: [], subagents: false, until: null })
+    policy.exceptions.push({ kind: 'coordinator', machine: '', id: coordinatorTarget('SHOP'), label: 'SHOP coordinator', ...chooseLevel('none'), subagents: false, until: null })
     expect(await projectNotificationAllowed('SHOP', 'review')).toBe(false)
     expect(await projectNotificationAllowed('CO', 'review')).toBe(true)
   })
   it.each(NOTIFICATION_EVENTS)('%s alone switched on is sent, and is the only one left out switched off', async (event) => {
     const sent = async () => { const out = []; for (const e of NOTIFICATION_EVENTS) if (await notificationAllowed(e, { workspaces: [] }, undefined, { machine: '' })) out.push(e); return out }
-    policy.default.events = [event]
+    Object.assign(policy.default, chooseLevel('custom', [event]))
     expect(await sent()).toEqual([event])
-    policy.default.events = NOTIFICATION_EVENTS.filter(e => e !== event)
+    Object.assign(policy.default, chooseLevel('custom', NOTIFICATION_EVENTS.filter(e => e !== event)))
     expect(await sent()).toEqual(policy.default.events)
   })
 })

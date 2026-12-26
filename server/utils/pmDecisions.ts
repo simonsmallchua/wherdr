@@ -37,7 +37,7 @@ let pushed = new Set<string>()
 type Notify = (p: { title: string, titleFr: string, body: string }, badge: number) => Promise<unknown>
 const pushNotify: Notify = (p, badge) => pushSend({ ...p, tag: 'pm-decisions', url: `/${REVIEW_LINK}`, badge })
 
-// allow: whether a project may notify of this type (Muted, a type switched off…): what it may not is left out of the push.
+// allow: whether a project may notify of this type (a type switched off, a mute…): what it may not is left out of the push.
 export async function decisionsTick(store: PmStore, notify: Notify = pushNotify, allow: (project: string, event: NotificationEvent) => Promise<boolean> = projectNotificationAllowed, now = Date.now()) {
   const input = await waiting(store, now), ds = decisionsOf(input)
   const ok = new Map<string, boolean>()

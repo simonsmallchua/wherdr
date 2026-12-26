@@ -315,7 +315,7 @@ it('its menu opens the board, settings and autopilot, renames it inline, mutes i
   expect(w.find('[data-testid="coordinator-rename"]').exists()).toBe(false)
   // Mute: the conversation header's levels, on its coordinator.
   pick('Mute notifications')
-  menuState.items.find(i => i.label === 'Muted')!.run!()
+  menuState.items.find(i => i.label === 'None')!.run!()
   expect(paneNotificationsMuted(pane('w:p1', 'host/t1'))).toBe(true)
   await vi.waitFor(() => expect(items().map(i => i.label)).toContain('Unmute notifications'))
   menuState.items.find(i => i.label?.startsWith('Follow the default'))!.run!()
