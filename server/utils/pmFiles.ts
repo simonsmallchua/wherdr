@@ -18,9 +18,9 @@ import { startBase, type Task } from '../../shared/pm/run'
 import { attemptRuns, taskWorker } from '../../shared/pm/attempts'
 import type { Template } from '../../shared/pm/workflow'
 import { HerdrError } from './herdr'
-import { exec, mergingOf, noteWorkflowBase, runOn, startTask, type PmLaunchDeps } from './pmLaunch'
+import { RoomTaken, exec, filesNow, noteWorkflowBase, runOn, startTask, type PmLaunchDeps } from './pmLaunch'
 import { goesTo, holdStart, placeFor } from './pmPlace'
-import { forgetMemory } from './pmMemory'
+import { attemptsOn, forgetMemory, placesTaken } from './pmMemory'
 
 const SEP = '--wherdr-files--'
 export const FILES_SCRIPT = `wt=$1 b=$2 base=$4
@@ -108,9 +108,8 @@ export function releaseReason(id: string, tasks: Task[], merging: (t: Task) => b
 export async function startFileWaits(deps: PmLaunchDeps) {
   const { store } = deps
   const started: string[] = [], projects = new Set<string>()
-  const merging = await mergingOf(store)
   for (const t of (await store.tasks()).filter(x => x.sameFiles && x.state === 'todo')) {
-    const tasks = await store.tasks()
+    const { tasks, merging } = await filesNow(store)
     const c = fileConflict(t, tasks, merging)
     if (c?.task === t.sameFiles) continue
     if (c) { await store.logTask({ ...t, sameFiles: c.task }, 'engine', `waits for ${c.task}: same files (${c.files.join(', ')})`); continue }
@@ -122,14 +121,14 @@ export async function startFileWaits(deps: PmLaunchDeps) {
     // Already starting from elsewhere (busy): that start goes on.
     // Any other failure is saved: no longer behind the files, it would stay to do with nothing to start it.
     const r = await (async () => {
-      const placed = await placeFor(deps, free)
-      if ('hold' in placed && placed.waitFor !== undefined) {
-        await holdStart(store, free, 'engine', placed.hold, { retry: placed.waitFor })
-        return null
-      }
-      const { on } = goesTo(placed)
+      const room = placesTaken.attempts, placed = await placeFor(deps, free)
+      // It goes past ordinary room, as before, but never past a place an attempt has: startHeld starts it then.
+      const retry = 'machine' in placed ? undefined : placed.waitFor ?? (placed.best !== undefined && await attemptsOn(store, placed.best) ? placed.best : undefined)
+      const wait = async (hold: string, retry: string) => { await holdStart(store, free, 'engine', hold, { retry }); return null }
+      if ('hold' in placed && retry !== undefined) return wait(placed.hold, retry)
+      const { on } = goesTo(placed as Exclude<typeof placed, { waitFor: string }>)
       if (on !== undefined) forgetMemory(on)
-      return startTask(deps, free.id, { on })
+      return startTask(deps, free.id, { on, room }).catch((e) => { if (e instanceof RoomTaken) return wait(e.message, on ?? ''); throw e })
     })().catch((e: Error) => e instanceof HerdrError && e.code === 'busy' ? null : store.saveTask({ ...free, state: 'waiting', waiting: e.message }))
     if (!r) continue
     await store.logTask((await store.task(free.id))!, 'engine', r.state === 'working' ? 'started: its files are free' : `could not start: ${r.waiting ?? r.held ?? ''}`)

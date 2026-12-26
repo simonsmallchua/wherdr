@@ -20,7 +20,7 @@ import { CoreError } from './core'
 import { homeOf } from './coreCreate'
 import { HerdrError } from './herdr'
 import { placeAttempt, startCommit } from './pmAttempts'
-import { mergingOf, oneStart, runOn, startTask, type PmLaunchDeps, type StartOpts } from './pmLaunch'
+import { filesNow, mergingOf, oneStart, runOn, startTask, type PmLaunchDeps, type StartOpts } from './pmLaunch'
 import { atWork, forgetMemory, placesTaken, startingOn, workerStarting } from './pmMemory'
 import { placeFor } from './pmPlace'
 import { killTerminal } from './pmProcs'
@@ -68,8 +68,8 @@ export async function startAttempts(deps: PmLaunchDeps, id: string, who: Stopper
   await oneStart(id, 'worker', async () => {
     const { task, t, p: project } = await store.taskWorkflow(id)
     if (!task) throw new HerdrError('not_found', 'Unknown task')
-    const named = await namedAgents(), runs = await store.runs()
-    const { p, ref } = await opening(task, t, project, await store.tasks(), runs, await mergingOf(store), named, count, prefs), why: string[] = []
+    const named = await namedAgents(), runs = await store.runs(), { tasks, merging } = await filesNow(store)
+    const { p, ref } = await opening(task, t, project, tasks, runs, merging, named, count, prefs), why: string[] = []
     let from = ''
     for (const machine of allowedMachines(p)) {
       const r = await (async () => {

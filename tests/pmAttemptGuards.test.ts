@@ -2,15 +2,18 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { issueToken, noteTurn, runCommand } from '../server/utils/pmCoordinator'
-import { syncFiles } from '../server/utils/pmFiles'
+import { startFileWaits, syncFiles } from '../server/utils/pmFiles'
 import { startTask } from '../server/utils/pmLaunch'
 import { startAttempts } from '../server/utils/pmAttemptStart'
 import { automationTick } from '../server/utils/pmAutomations'
 import { startHeld } from '../server/utils/pmMechanic'
 import { forgetMemory, setMemorySettings } from '../server/utils/pmMemory'
+import { resumeParked } from '../server/utils/pmPark'
 import { wakeReleased } from '../server/utils/pmRelease'
 import { resumeTask, stopTask } from '../server/utils/pmStop'
+import type { PmStore } from '../server/utils/pmStore'
 import { staleSnapshots } from '../shared/pm/context'
+import { initialState } from '../shared/pm/steps'
 import { Race, user } from './helpers/attemptRace'
 
 const dir = vi.hoisted(() => {
@@ -106,7 +109,8 @@ it('while git is read a task on its files is still in its setup: refused, no att
 it('a task that starts as the attempts are written waits behind them for its files', async () => {
   await r.store.updateTask('CO-1', t => ({ ...t, files: ['a.ts'] })); await r.add('Other', { files: ['a.ts'] })
   const deps = r.deps(), { promise: reads, resolve } = Promise.withResolvers<void>()
-  const asks = { ...r.deps(), store: { ...r.store, settledTasks: () => { resolve(); return r.store.settledTasks() } } }
+  const settled: PmStore['settled'] = (fn) => { resolve(); return r.store.settled(fn) }
+  const asks = { ...r.deps(), store: { ...r.store, settled } }
   let other!: Promise<{ sameFiles?: string }>
   // CO-2 asks for the tasks once CO-1's last check is made, before what it gave is written.
   deps.store = { ...r.store, updateTask: (id, change, log) => r.store.updateTask(id, async (t, all, now) => {
@@ -252,3 +256,55 @@ it('the context folders of every attempt stay', async () => {
   const away = runs.map(x => (x.variant === 'b' ? { ...x, machine: 'other' } : x))
   expect(staleSnapshots(['/ctx/PAY/a'], '/ctx', r.machine, [await r.task()], away)).toEqual([])
 })
+
+it.each(['as its terminal opens', 'before its task is parked no more'])('a parked task taken up again has its place on the machine: %s', async (moment) => {
+  await setMemorySettings(r.machine, { maxAgents: 1 }); await r.add('Other'); await r.add('First')
+  await startTask(r.deps(), 'CO-2', { by: 'user' })
+  const [run] = await r.store.runs()
+  await r.call('terminal.kill', { terminal: run!.terminal }); await r.store.saveRun({ ...run!, state: 'ended', endedBy: 'released', endedAt: Date.now() })
+  await r.store.updateTask('CO-3', t => ({ ...t, step: { ...initialState(), started: true, done: true } }))
+  await r.store.updateTask('CO-2', t => ({ ...t, after: 'CO-3', parked: { on: 'CO-3', need: 'x', at: Date.now(), before: [] } }))
+  const deps = r.deps()
+  if (moment.startsWith('as')) once('terminal.run', '', () => r.start())
+  else deps.store = { ...r.store, logTask: async (t, by, text) => { if (text.startsWith('started the worker again')) await r.start(); return r.store.logTask(t, by, text) } }
+  await resumeParked(deps)
+  expect([await r.states(), r.live(), (await r.task('CO-2')).parked]).toEqual([['held', 'held'], ['t2'], undefined])
+}, 60_000)
+
+it.each(['before', 'while'])('a task whose files are free waits for the place an attempt took %s it is placed, then starts', async (when) => {
+  await setMemorySettings(r.machine, { maxAgents: 1 }); await r.add('Other', { files: ['a.ts'] }); await r.add('First')
+  await r.store.updateTask('CO-2', t => ({ ...t, sameFiles: 'CO-3' }))
+  forgetMemory(r.machine)
+  if (when === 'before') await r.start(); else once('machine.exec', 'cat /proc/meminfo', () => r.start())
+  await startFileWaits(r.deps())
+  expect([await r.states(), r.live(), (await r.task('CO-2')).state]).toEqual([['working', 'held'], ['t1'], 'todo'])
+  await archive(); await startHeld(r.deps())
+  expect([r.live(), (await r.task('CO-2')).state]).toEqual([['t2'], 'working'])
+}, 60_000)
+
+it('a template copied over the workflow: refused when the attempts lose their step, else every started task keeps its own', async () => {
+  await r.add('Other'); await startTask(r.deps(), 'CO-2', { by: 'user' }); await r.start()
+  const before = (await r.store.savedWorkflow('CO'))!, at = (await r.task()).step!.at, simple = before.taskTypes.simple!
+  const copy = async (id: string, steps: typeof simple.steps) => {
+    await r.store.saveTemplate({ ...before, id, version: undefined, taskTypes: { ...before.taskTypes, simple: { ...simple, steps } } })
+    return r.store.setTemplate('CO', id)
+  }
+  const look = { id: 'look', column: 'Working', ends: 'user', userLabel: 'Go' } as const
+  await expect(copy('mine', simple.steps.flatMap((s, i) => (i === at ? [{ ...look, id: (s as { id?: string }).id ?? String(s) }, { ...(s as object), id: 'implement' } as typeof s] : [s])))).rejects.toThrow('where CO-1 runs its attempts')
+  expect(await r.store.savedWorkflow('CO')).toEqual(before)
+  await copy('moved', simple.steps.toSpliced(1, 0, look))
+  expect([(await r.task()).step!.at, (await r.task('CO-2')).step!.at]).toEqual([at + 1, at + 1])
+}, 60_000)
+
+it.each(['its attempts', 'its worker'])('a workflow saved while a start reads the tasks: the files of one with %s at work still hold it', async (what) => {
+  const id = (s: unknown) => (s as { id?: string }).id ?? s
+  await r.edit((t) => { t.taskTypes.simple!.steps = t.taskTypes.simple!.steps.filter((s, i) => i < 2 || id(s) === 'done') })
+  await r.store.updateTask('CO-1', t => ({ ...t, files: ['a.ts'] })); await r.add('Other', { files: ['a.ts'] })
+  await (what === 'its attempts' ? r.start() : startTask(r.deps(), 'CO-1', { by: 'user' }))
+  let edit: Promise<unknown> | undefined
+  const saved = () => edit ??= r.edit((t) => { t.taskTypes.simple!.steps.shift() })
+  const store: PmStore = { ...r.store, settled: fn => r.store.settled(async (read) => { void saved(); return fn(read) }), readWorkflowSnapshot: async (fn) => { await saved(); return r.store.readWorkflowSnapshot(fn) } }
+  expect((await startTask({ ...r.deps(), store }, 'CO-2', { by: 'user' })).sameFiles).toBe('CO-1')
+  await edit
+  expect((await r.task()).step!.at).toBe(0)
+}, 60_000)

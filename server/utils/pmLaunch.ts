@@ -379,6 +379,10 @@ export async function mergingOf(store: Pick<PmStore, 'readWorkflowSnapshot'>): P
   }
 }
 
+// The tasks and which of them only wait for their merge, of one moment: a step's place is read in its own plan.
+export const filesNow = (store: Pick<PmStore, 'settled'>) => store.settled(async read =>
+  ({ tasks: await read.tasks(), merging: await mergingOf({ readWorkflowSnapshot: fn => fn(read) }) }))
+
 // Says once in the project's log that its tasks take their base from the workflow.
 export async function noteWorkflowBase(store: PmStore, key: string, base: string) {
   const text = workflowBaseNote(base)
@@ -474,7 +478,8 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   // Its place and its files are taken here, before anything is made for it; an attempt's place was, where it was placed.
   if (room !== undefined && room !== placesTaken.attempts) throw new RoomTaken()
   if (!attempt) goesOn(placed.machine)
-  const same = task.step?.started || revive || anyway ? undefined : fileConflict(task, await store.settledTasks(), await mergingOf(store))
+  const now = task.step?.started || revive || anyway ? undefined : await filesNow(store)
+  const same = now && fileConflict(task, now.tasks, now.merging)
   if (same) {
     if (task.state === 'todo' && task.sameFiles === same.task && task.startOn === asRead.startOn) return task
     return store.logTask({ ...task, state: 'todo', waiting: undefined, waitKind: undefined, sameFiles: same.task }, 'engine', `waits for ${same.task}: same files (${same.files.join(', ')})`)

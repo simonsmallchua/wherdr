@@ -7,6 +7,7 @@
 // needs it. Only agents that hold a step under way count against a machine's
 // cap. Pure: server/utils/pmRelease.ts reads the terminals and ends the agents.
 import type { Run, Task } from './run'
+import { racing } from './attempts'
 import { durationMs, type AgentWork, type PlannedStep, type StepState } from './steps'
 import { DONE_CMD } from './advance'
 import { stallTurn, type Stall } from './blocked'
@@ -73,12 +74,14 @@ export const wasReleased = (r?: Pick<Run, 'state' | 'endedBy'>) => r?.state === 
 
 // The agents a machine's cap counts: running there, holding their task's
 // current step, the task not waiting for the user. Coordinators are no runs.
+// A parked task's agent counts once started again since. An attempt always has its task's step.
 // Returns their runs.
 export function agentsAtWork(runs: Run[], tasks: Task[], machine: string, holder: (t: Task) => string | undefined) {
   return runs.filter((r) => {
     if (r.machine !== machine || r.state === 'ended') return false
     const t = tasks.find(x => x.id === r.task)
-    return !!t && !t.step?.done && !t.parked && !waitsForUser(t) && (!t.step?.started || holder(t) === r.role)
+    return !!t && !t.step?.done && (!t.parked || r.startedAt >= t.parked.at) && !waitsForUser(t)
+      && (!t.step?.started || (!!r.variant && racing(t)) || holder(t) === r.role)
   })
 }
 
