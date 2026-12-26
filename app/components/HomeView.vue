@@ -64,15 +64,20 @@ const alfredOnBar = computed(() => machineOnTab(livePaneBase(alfredPane.value), 
 // failed read, or one pending past the deadline, shows an error and Try again.
 // The state kept on this device lacks those sections: shown alone only while
 // the network is down, without opening the gate.
-watchEffect(() => { if (!homeListReady.value && st.value.ok && !offlineView.value && homeSectionsLoaded()) homeListReady.value = true })
+watchEffect(() => { if (!homeListReady.value && st.value.ok && !offlineView.value && !connecting.value && homeSectionsLoaded()) homeListReady.value = true })
 const homeLate = ref(false)
 let homeDeadline: ReturnType<typeof setTimeout> | undefined
 const armHomeDeadline = () => { clearTimeout(homeDeadline); homeLate.value = false; homeDeadline = setTimeout(() => { homeLate.value = true }, HOME_LOAD_DEADLINE) }
 // Counted from when the sections can read: herdr-core in, the list shown (its pollers mounted).
 watch([() => st.value.ok, homeShown], ([ok, shown]) => { if (ok && shown && !homeListReady.value) armHomeDeadline() }, { immediate: true })
 onBeforeUnmount(() => clearTimeout(homeDeadline))
-const listShown = computed(() => homeListReady.value || (offlineView.value && netDown.value))
-const homeLoadError = computed(() => !listShown.value && st.value.ok && (homeLoadFailed() || homeLate.value))
+// Or once connecting lasts long enough to be said; it then stays through the sections' reads.
+const connectingShown = useDelayedFlag(connecting, CONNECTING_TAG_MS)
+const savedShown = ref(false)
+watch(connectingShown, (v) => { if (v && cachedAt.value !== null) savedShown.value = true })
+const keptShown = computed(() => offlineView.value && netDown.value)
+const listShown = computed(() => homeListReady.value || savedShown.value || keptShown.value)
+const homeLoadError = computed(() => !homeListReady.value && !keptShown.value && !connecting.value && st.value.ok && (homeLoadFailed() || homeLate.value))
 function retryHomeLoad() {
   resetHomeLoad()
   armHomeDeadline()
@@ -88,6 +93,7 @@ const counts = computed(() => tabCounts(countedRows.value, countedCoordinators.v
 
 const conn = computed(() => {
   if (offlineView.value) return { ok: false, text: t('offline'), idle: false }
+  if (connectingShown.value || (connecting.value && !everOpen.value)) return { ok: false, text: t('connecting…'), idle: true }
   if (!linkShown.value) return { ok: false, text: everOpen.value ? t('offline — reconnecting…') : t('connecting…'), idle: !everOpen.value }
   if (!st.value.ok) return { ok: false, text: t('herdr-core unavailable'), idle: false }
   return { ok: true, text: 'wherdr v3', idle: false }

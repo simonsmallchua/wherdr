@@ -49,7 +49,7 @@ function run(id: Exclude<ShortcutId, 'search-all'>, overlay: boolean): boolean {
   for (const x of panes) if (x.live() && x.pane() === curPane.value) view = x.run
   const p = herdrState.value.panes.find(x => x.id === curPane.value)
   // Same conditions as the buttons: nothing is created or closed offline.
-  const writable = eventsOpen.value && !offlineView.value
+  const writable = eventsOpen.value && liveNow.value
   // herdr-core (v3): no tab opening yet; the other shortcuts work as in v2.
   if (id === 'new-tab') return false
   switch (id) {

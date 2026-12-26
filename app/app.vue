@@ -38,6 +38,7 @@ function recoverSockets() {
 }
 function onVisibility() {
   pageVisible.value = !document.hidden
+  if (document.hidden) leaveEvents()
   sendViewing()
   // iOS freezes the page in the background and cuts the sockets: we reconnect on return.
   recoverSockets()
@@ -72,6 +73,10 @@ onMounted(() => {
   window.addEventListener('pageshow', recoverSockets)
   window.addEventListener('focus', recoverSockets)
   window.addEventListener('online', recoverSockets)
+  window.addEventListener('offline', noteNoNetwork)
+  // Chrome on Android freezes a hidden page, then resumes it.
+  document.addEventListener('freeze', leaveEvents)
+  document.addEventListener('resume', recoverSockets)
   window.addEventListener('dragover', blockFileDrop)
   window.addEventListener('drop', blockFileDrop)
   registerServiceWorker()
@@ -100,6 +105,9 @@ onUnmounted(() => {
   window.removeEventListener('pageshow', recoverSockets)
   window.removeEventListener('focus', recoverSockets)
   window.removeEventListener('online', recoverSockets)
+  window.removeEventListener('offline', noteNoNetwork)
+  document.removeEventListener('freeze', leaveEvents)
+  document.removeEventListener('resume', recoverSockets)
   window.removeEventListener('dragover', blockFileDrop)
   window.removeEventListener('drop', blockFileDrop)
   unbindCopyOnSelect?.()

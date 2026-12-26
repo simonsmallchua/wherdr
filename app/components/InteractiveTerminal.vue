@@ -13,7 +13,7 @@ const ctl = createTerminal(props.paneId, {
   setBanner: b => { banner.value = b },
   hasBanner: () => Boolean(banner.value),
   fill: () => true,
-  input: () => props.active,
+  input: () => props.active && !connecting.value,
   watchOnly: true,
 })
 watch(pageVisible, v => ctl.setVisible(v))
@@ -60,7 +60,7 @@ const ui = { overlay: 'hw-scrim interactive-terminal-scrim', content: 'interacti
         <UButton size="xs" color="warning" variant="outline" @click="banner.fn()">{{ banner.btn }}</UButton>
       </div>
       <TerminalView :ctl="ctl" @keydown.stop @pointerdown.once="ctl.takeControl()" />
-      <Keybar :ctl="ctl" all-digits @keydown.stop />
+      <Keybar :ctl="ctl" :inert="connecting" all-digits @keydown.stop />
     </template>
   </UModal>
 </template>

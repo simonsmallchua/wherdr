@@ -96,6 +96,10 @@
   links still open separately.
 - **Offline reading** of the last known state and of recently opened conversations. Back in a
   conversation, its latest messages show at once, including one the agent has not taken yet.
+  Opening the app or coming back to it shows that state with a small **Connecting…** if the
+  connection takes more than half a second; it says offline after 5 seconds without one, or at once
+  when the browser has no network. Meanwhile one message can be sent: it leaves once connected, or
+  goes back to the field. Answers and terminal keys wait for the live state.
 
 ### On an iPad
 

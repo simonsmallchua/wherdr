@@ -7,7 +7,7 @@ import type { ChatItem, Pane, QueuedMessage } from '#shared/types'
 
 // The pane takes commands now: online, not stale, an agent with a shell mode.
 export const canRunIn = (pane: Pane | null | undefined): pane is Pane =>
-  Boolean(pane) && eventsOpen.value && !offlineView.value && !paneStale(pane) && canRunCommands(pane!.agent)
+  Boolean(pane) && eventsOpen.value && liveNow.value && !paneStale(pane) && canRunCommands(pane!.agent)
 
 // What the user confirms a command for: the same agent, session, folder and
 // machine. Any change while the confirmation is open sends nothing.

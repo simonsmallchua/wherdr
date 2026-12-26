@@ -161,6 +161,7 @@ function open(paneId: string) {
     </div>
     <div v-else-if="entry" class="plan-wrap">
       <div class="plan">
+        <ConnectingTag />
         <div
           v-for="b in boxes" :key="b.pane" class="plan-box"
           :style="{ left: `${b.left}%`, top: `${b.top}%`, width: `${b.width}%`, height: `${b.height}%` }"

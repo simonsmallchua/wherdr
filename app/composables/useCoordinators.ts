@@ -142,10 +142,10 @@ export const coordinatorPane = (c: CoordinatorView) => (c.terminal ? herdrState.
 // Its conversation stopped (its terminal ended, or herdr-core restarted and kept only a shell):
 // it can be resumed. Unknown until herdr-core's panes are read live (ok), and
 // while the offline copy shows: a running one would look stopped.
-export const coordinatorStopped = (c: CoordinatorView) => !!c.terminal && !!c.ran && herdrState.value.ok && !offlineView.value && !coordinatorPane(c)
+export const coordinatorStopped = (c: CoordinatorView) => !!c.terminal && !!c.ran && herdrState.value.ok && cachedAt.value === null && !coordinatorPane(c)
 
 // Never started (or its record has no conversation to resume): the row offers Start.
-export const coordinatorNotStarted = (c: CoordinatorView) => herdrState.value.ok && !offlineView.value && !coordinatorPane(c) && !coordinatorStopped(c)
+export const coordinatorNotStarted = (c: CoordinatorView) => herdrState.value.ok && cachedAt.value === null && !coordinatorPane(c) && !coordinatorStopped(c)
 // Why its last start from this browser failed, until the next one.
 export const coordinatorStartErrors = ref<Record<string, string>>({})
 

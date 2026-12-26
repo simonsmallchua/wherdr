@@ -82,8 +82,10 @@ watch(() => items.value.length, (n) => { if (n) forgetFirstPrompt(props.pane.id)
 const olderBusy = ref(false)
 const savedAt = ref<number | null>(null)
 const readOnly = computed(() => offlineView.value || paneStale(props.pane))
+// A Command Code end kept on this device may show: offline, or until the live state is in.
+const copyAllowed = computed(() => readOnly.value || connecting.value)
 // The end kept on this device, still not read again after 600 ms: "Read at" over the list.
-const cachedTag = useDelayedFlag(computed(() => savedAt.value !== null && !readOnly.value && !netDown.value), 600, 0)
+const cachedTag = useDelayedFlag(computed(() => savedAt.value !== null && !readOnly.value && !netDown.value && !connecting.value), 600, 0)
 // Nothing kept and the end still loading: its shapes, after 300 ms (ChatSkeleton).
 const skeleton = useDelayedFlag(computed(() => !rendered.value && !unavailable.value && !loadError.value))
 // The conversation belongs to one process identity: the same id showing
@@ -153,12 +155,12 @@ async function restoreChat() {
   if (!mayReadOffline(readOfflineAccess())) return
   // Online, a kept tail cannot prove it came from the live Command Code
   // process. The explicit offline / stale-pane read-only policy still applies.
-  if (props.pane.agent === 'cmd' && !readOnly.value) return
+  if (props.pane.agent === 'cmd' && !copyAllowed.value) return
   const id = props.pane.id
   const gen = resetGen
   const saved = await readChat(id)
   if (!saved || unavailable.value || staleGen(gen) || id !== props.pane.id) return
-  if (props.pane.agent === 'cmd' && !readOnly.value) return
+  if (props.pane.agent === 'cmd' && !copyAllowed.value) return
   // The server answered first: the kept end still tells what this device missed.
   if (synced || rendered.value) { markMissed(saved.items); return }
   // Its replies are known: one the server's answer adds is new to this
@@ -173,7 +175,7 @@ async function restoreChat() {
     chat.value = { ...fresh(), file: saved.file || null, tail: saved.items, queue: readOnly.value ? [] : saved.queue ?? [], held: true }
     savedAt.value = saved.at
   })
-  if (staleGen(gen) || id !== props.pane.id || (props.pane.agent === 'cmd' && !readOnly.value)) return
+  if (staleGen(gen) || id !== props.pane.id || (props.pane.agent === 'cmd' && !copyAllowed.value)) return
   touchChat(props.pane.id)
 }
 
@@ -620,8 +622,8 @@ watch(() => identityOf(props.pane), () => {
 })
 // A Command Code transcript is only shown from a kept copy while read-only:
 // once live again, drop the offline copy and load the live selection.
-watch(readOnly, (ro, was) => {
-  if (ro || !was || props.pane.agent !== 'cmd' || savedAt.value === null) return
+watch(copyAllowed, (ok, was) => {
+  if (ok || !was || props.pane.agent !== 'cmd' || savedAt.value === null) return
   resetChat()
   tailLoader.invalidate()
   loadChat()
@@ -2232,7 +2234,8 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
 
   <div class="chat-wrap" data-wherdr="conversation">
     <OfflineNote v-if="readOnly || netDown" :label="readOnly ? t('Offline reading') : undefined" :at="savedAt" />
-    <OfflineNote v-else-if="isStale(misses)" :label="t('Conversation not up to date — reconnecting…')" />
+    <OfflineNote v-else-if="isStale(misses) && !connecting" :label="t('Conversation not up to date — reconnecting…')" />
+    <ConnectingTag />
     <!-- The end kept on this device while the network is slow to answer: said, over the list (nothing moves). -->
     <span v-if="cachedTag && savedAt" class="cached-tag chat-cached" role="status">{{ tl(`Read at ${fmtTime(savedAt)}`, `Lu à ${fmtTime(savedAt)}`) }}</span>
     <div ref="box" class="chat" @scroll.passive="onScroll" @wheel.passive="onUserScroll" @touchmove.passive="onUserScroll" @pointerdown="onPointerDown" @click.capture="onJump">

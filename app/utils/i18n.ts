@@ -100,6 +100,7 @@ const FR: Record<string, string> = {
   'Sending unavailable offline': 'Envoi indisponible hors ligne',
   'Draft saved — sending unavailable offline': 'Brouillon conservé — envoi indisponible hors ligne',
   'connecting…': 'connexion…', 'offline — reconnecting…': 'hors ligne — reconnexion…',
+  'Connecting…': 'Connexion…', 'Still connecting: try again in a moment': 'Connexion en cours : réessaie dans un instant',
   'The agent isn’t ready in this pane (stopped or still starting).': 'L’agent n’est pas prêt dans ce pane (arrêté ou en cours de démarrage).',
   'Your turn': 'À toi', 'Done': 'Terminé', 'Working': 'Au travail', 'Ready': 'Prêt',
   'Unknown': 'Inconnu', 'Closed': 'Fermé',
