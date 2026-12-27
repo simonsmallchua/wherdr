@@ -840,6 +840,79 @@ adds the round's section at its end, under its own heading. Only that section
 gives the step's proofs (an earlier link proves nothing); a worker that
 rewrote the file gets the earlier report back on top.
 
+#### Managed PR events and OMP handoff
+
+**Contract only (v1).** Nothing turns this on. The helpers in
+`shared/pm/managedPrProtocol.ts` and `shared/pm/managedPrDelivery.ts` do no
+I/O. They add no transport, storage or watcher and do not change
+`/api/pm/events`, workflow guards or OMP's `pr_monitor`.
+
+**Which PR and run.** wherdr supplies the authoritative full snapshot, not
+raw webhook events. A `PrIdentity` names the host, repository, PR number and
+authorization scope (an identifier, not a credential). The scheduler binds
+that identity to a task, run and role (worker or reviewer) in a `PrRoute`.
+Each binding gets a fresh, globally unique, opaque subscription ID, never
+reused. `samePrRoute` compares the whole binding, including that ID.
+
+A `PrSnapshot` gives the head SHA and revision, PR state, checks,
+mergeability, feedback revision and observed ready label (`null` if unknown).
+It carries no feedback bodies. wherdr advances the head revision on every
+head change, even A → B → A between deliveries. Neither revision may go
+backwards, and the same head revision must always name the same SHA.
+
+**Delivery and recovery.** Use `decodePrEvent` on untrusted input; reject
+`null` without acknowledging it. Pass `applyPrDelivery` the scheduler's
+expected route, the last durably accepted event (initially `null`) and the
+decoded event. `prEventId` gives each event a stable `subscriptionId:sequence`
+ID, unchanged on replay.
+
+- Start with a full `reset`, even at sequence 1. After that, a `snapshot`
+  must be next in sequence; a new `reset` can jump forward over a gap.
+- Save the accepted event and cursor together atomically **before** sending
+  the returned `PrAck`. It acknowledges everything through that position on
+  that route, not completion of any PR action. `decodePrAck` checks only
+  the shape and ID. The sender must authenticate the consumer, match the
+  route and reject ACKs beyond the highest sequence issued. Replay
+  unacknowledged events after reconnect. An older event or an exact repeat
+  leaves state alone, returns the current ACK and starts no new effect.
+- Discard a `stale-route` delivery without an ACK. A gap, a different kind or
+  snapshot at the current position, inconsistent revisions or a saved event
+  for another route means `recover`: do not ACK it. Pause writes until
+  reconciled. Restore the right route's cursor and request replay from
+  there, or an authoritative reset if history is unavailable.
+
+**Who watches and writes.** `resolvePrMode` defaults to `standalone`: OMP
+keeps its watcher. Explicit `shadow` only observes; it neither replaces the
+watcher nor writes. Only explicit `managed` lets OMP yield the watch for
+that exact route, with the exact `PR_MANAGED_CAPABILITIES` set and a matching
+lease (named holder, positive epoch, current time strictly before expiry in
+milliseconds). Missing or unknown capabilities, an unknown mode or a lost
+or expired lease mean standalone. Fallback alone never grants a second
+writer permission: if exclusive ownership is uncertain, neither side writes.
+
+`canWriteManagedPr` is a preflight, not authorization. It requires managed
+mode, an open PR on the same route and a `PrWriteFence` matching the current
+event ID, head SHA and revision, lease holder and epoch. A trusted coordinator
+must serialize ownership changes and writes, reject stale leases and stale
+snapshots against the latest authoritative state at write time, and durably
+deduplicate each intended effect. Record pending effects in a durable outbox
+with a stable key for the operation, independent of the lease epoch, so a
+new holder can safely resume after a crash. An external adapter must
+reconcile an unknown result before retrying: a local check cannot guarantee
+exactly-once writes or make a remote API enforce a fence it does not support.
+
+**Readiness stays with OMP.** A snapshot is evidence, not a ready verdict.
+`pr_monitor` owns the ready label. Automatic readiness requires passing or
+no applicable CI, definite mergeability and a prefixed agent reply after
+the latest feedback in each thread and flat channel. Pending reviewers,
+draft state, old change requests and unresolved counts do not decide it.
+A new head, relevant feedback, CI regression or definite conflict withdraws
+readiness; resolving a thread alone does not. Inspect full feedback, including
+follow-ups on resolved threads. For verified non-actionable feedback, use
+`mark_ready` rather than replying in a loop, once expected checks and reviews
+have settled. With auto-merge enabled that judgment approves one head-fenced
+squash-merge attempt, not proof of a merge.
+
 ### Guards
 
 Needs: [Workflow](#workflow).
