@@ -490,6 +490,15 @@ agent), then pushes it to the target on `origin`. In a repository without
 `origin` it moves the local target branch instead (made when missing), unless
 that branch is checked out in a folder: switch that folder to another branch.
 
+**GitHub PR checks.** If the task type has an *Open a GitHub PR* step
+(`github.pr`), the worker reports its work so wherdr can open the PR and
+track its checks. Without that step, wherdr does not monitor PR checks.
+If the worker opens a PR itself, it uses an existing monitor, starts OMP PR
+Monitor only when OMP requires it, or leaves updates to the workflow or you.
+Workers act on CI failures and review feedback and can check a result or read
+a failed run’s log once, without starting a second watcher or polling.
+Required checks, reviews and merge guards still apply.
+
 A **pipeline watch** (`pipeline.watch`) has the engine follow CI or a deploy
 by itself, so no agent is woken only to read *still running*. It checks every
 `every` (default `1m`) until `timeout` (default `30m`). Its `source`:

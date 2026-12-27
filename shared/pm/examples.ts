@@ -27,7 +27,7 @@ export const company: Template = {
   taskTypes: {
     feature: { steps: [todo,
       { id: 'work', column: 'Working', holder: 'worker', ends: 'report',
-        instructions: 'Lint and typecheck only, push, then follow the CI pipeline and fix what fails.' },
+        instructions: 'Lint and typecheck only, then push. Fix failures reported by CI notifications or an existing monitor. Use one-off checks to diagnose failures, not a new watcher.' },
       { id: 'review', column: 'Review', holder: 'reviewer', ends: 'verdict', sendBack: 'work', rounds: 2 },
       { id: 'pr', column: 'Review', holder: 'worker', ends: 'report', evidence: ['link'],
         instructions: 'Create the PR to develop with your PR tool, with the task description as its body.' },
