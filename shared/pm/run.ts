@@ -488,7 +488,9 @@ export const wsFilesSection = (files: WsFiles['files']) => files.flatMap(f => [`
 export function instructionsText(p: Project, t: Template, task: Task, run: Pick<Run, 'worktree' | 'branch'>, shots?: { base: string, token: string }, leakCheck?: string, ws: string[] = [], plan?: string) {
   const steps = typeSteps(t, task.type)
   const step = steps.find(s => s.holder === 'worker')
-  const opensPr = steps.some(s => s.action?.kind === 'github.pr')
+  const engineOpensPr = steps.some(s => s.action?.kind === 'github.pr')
+  const workerLink = steps.findIndex(s => s.holder === 'worker' && s.evidence?.includes('link'))
+  const mergesLinkedPr = workerLink >= 0 && steps.some((s, i) => i > workerLink && s.action?.kind === 'github.merge')
   const parts = [t.instructions, t.taskTypes[task.type]?.instructions, step?.instructions].map(s => s?.trim()).filter(Boolean).map(s => fillBase(s!, taskBase(task, p)))
   const visual = shotStep(t, task.type)
   return [
@@ -497,9 +499,11 @@ export function instructionsText(p: Project, t: Template, task: Task, run: Pick<
     '## Instructions', '', ...(parts.length ? parts : ['(none)']), '',
     ...ws,
     '## GitHub PR monitoring', '',
-    opensPr
+    engineOpensPr
       ? 'In this workflow, wherdr opens the PR and tracks its checks. Report your work when done so Open PR can proceed; do not wait for CI at that step.'
-      : 'wherdr does not monitor PR checks in this workflow. If you open a GitHub PR and no monitor is available, hand off to the workflow or the user for updates. If there is no PR, start no monitor.',
+      : mergesLinkedPr
+        ? 'Open the PR, give its link as proof and report. wherdr follows the linked PR at the merge step, waits for its checks and sends CI failures back to you.'
+        : 'wherdr does not monitor PR checks in this workflow. If you open a GitHub PR and no monitor is available, hand off to the workflow or the user for updates. If there is no PR, start no monitor.',
     'For any worker-side monitoring, reuse an existing PR monitor and act on its reports. Follow OMP PR Monitor rules when they apply; do not add a second watcher. Never use `gh pr checks --watch`, sleep loops or scheduled polling. One-off diagnostics such as `gh pr checks` and `gh run view --log-failed` are fine.',
     'Address CI failures and review feedback when reported. This does not replace required checks, review or merge guards.', '',
     ...(visual && shots ? shotsSection(visual, task, shots) : []),

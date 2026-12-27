@@ -492,7 +492,10 @@ that branch is checked out in a folder: switch that folder to another branch.
 
 **GitHub PR checks.** If the task type has an *Open a GitHub PR* step
 (`github.pr`), the worker reports its work so wherdr can open the PR and
-track its checks. Without that step, wherdr does not monitor PR checks.
+track its checks. If the worker opens the PR and gives its link as proof
+before a `github.merge` step, wherdr starts following the PR at that merge
+step, waits for its checks and sends CI failures back to the worker.
+Outside those two cases, wherdr does not monitor PR checks.
 If the worker opens a PR itself, it uses an existing monitor, starts OMP PR
 Monitor only when OMP requires it, or leaves updates to the workflow or you.
 Workers act on CI failures and review feedback and can check a result or read

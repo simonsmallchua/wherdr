@@ -35,8 +35,36 @@ it.each([github, wherdr])('$id: report work so Open PR can proceed without a sec
   expectSingleWatch(policy)
 })
 
-it('a deployment pipeline watch does not cover a worker-opened PR', () => {
-  const policy = monitoring(company, 'feature')
+const linked: Template = {
+  id: 'linked',
+  steps: {
+    open: { id: 'open', holder: 'worker', ends: 'report', evidence: ['link'] },
+    merge: { id: 'merge', ends: 'user', userLabel: 'Merge', action: { kind: 'github.merge', checks: ['smoke'] } },
+  },
+  taskTypes: {
+    before: { steps: ['open', 'merge'] },
+    after: { steps: ['merge', 'open'] },
+  },
+}
+
+it('wherdr follows a worker-linked PR at the later merge step', () => {
+  const policy = monitoring(linked, 'before')
+  expect(policy).toMatch(/open the PR[^.]*link as proof[^.]*report/i)
+  expect(policy).toMatch(/wherdr follows the linked PR at the merge step[^.]*checks[^.]*CI failures/i)
+  expect(policy).not.toContain(tracked)
+  expect(policy).not.toMatch(/wherdr does not (?:handle|monitor|track)|hand off/i)
+  expect(policy).toContain('OMP PR Monitor')
+  expect(policy).toMatch(/review feedback/i)
+  expect(policy).toMatch(/required checks[^.]*review[^.]*merge guards/i)
+  expectSingleWatch(policy)
+})
+
+it.each([
+  ['a deployment pipeline watch', company, 'feature'],
+  ['a merge before the worker links the PR', linked, 'after'],
+] as const)('%s does not cover a worker-opened PR', (_, template, type) => {
+  const policy = monitoring(template, type)
+  expect(policy).not.toMatch(/follows the linked PR/i)
   expect(policy).not.toContain(tracked)
   expect(policy).toMatch(/wherdr does not (?:handle|monitor|track)/i)
   expect(policy).toMatch(/if you open a GitHub PR/i)
