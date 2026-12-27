@@ -618,7 +618,7 @@ async function followTask(deps: PmLaunchDeps, id: string, runs: Run[], now: numb
   } else if (prLink(task)) {
     // A PR its worker opened, before its merge step (or with none): read for its base only,
     // the branch line's; the one linked, not another PR of the branch. Not found: left as it was.
-    const link = prLink(task), r = await sh(SCRIPT.prInfo, [run.worktree, run.branch]).catch(() => null)
+    const link = prLink(task), r = await sh(SCRIPT.prInfo, [run.worktree, run.branch, link!, 'base']).catch(() => null)
     // Unreadable: read again next tick.
     const pr = linkedPr(r?.code === 0 ? readPrInfo(r.out)?.prs ?? [] : [], link)
     if (pr) facts.task = task = await keepPrBase(store, task, pr)

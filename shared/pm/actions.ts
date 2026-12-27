@@ -169,21 +169,48 @@ printf '%s\\n' "\${cur#* }"`,
   // gh's output as it was, unreadable, tried again.
   // $2: the PR its worker linked, when no step of the engine opened it: that one
   // only, never another PR of the branch; merged, it is found from any branch.
+  // $3 = base: track only the linked PR in the branch results, including
+  // the usual branch fallback when none is open. No off-branch recovery.
   prInfo: `${IN} h=$(git rev-parse HEAD) || exit 1
-o=$(gh pr list --head "$1" --state open --json url,baseRefName,headRefOid,mergeStateStatus,statusCheckRollup,files,additions,deletions,commits -q 'map(.commits |= map({oid}))' 2>"$_e") || { cat "$_e"; exit 1; }
-j=$(printf '%s\\n' "$o" | grep '^\\[' | tail -1)
-[ -n "$j" ] || { printf '%s\\n' "$h" "$o"; exit 0; }
-if [ -n "$2" ]; then
-  case "$j" in *"\\"url\\":\\"$2\\""*) ;; *)
-    v=$(gh pr view "$2" --json state,url,baseRefName,headRefOid -q '.state+" "+.headRefOid+" "+.url+" "+({url,baseRefName,headRefOid,merged:true} | tojson)' 2>"$_e") || { cat "$_e"; exit 1; }
-    v=$(printf '%s\\n' "$v" | grep -E '^[A-Z]+ [0-9a-f]{40} ' | tail -1)
+fields=url,baseRefName,headRefOid,mergeStateStatus,statusCheckRollup,files,additions,deletions,commits
+if [ -z "$2" ]; then
+  o=$(gh pr list --head "$1" --state open -L 1 --json "$fields" -q 'map(.commits |= map({oid}))' 2>"$_e") || { cat "$_e"; exit 1; }
+  j=$(printf '%s\\n' "$o" | grep '^\\[' | tail -1)
+  [ -n "$j" ] || { printf '%s\\n' "$h" "$o"; exit 0; }
+else
+  o=$(gh pr list --head "$1" --state open -L 30 --json url -q 'map(.url)' 2>"$_e") || { cat "$_e"; exit 1; }
+  urls=$(printf '%s\\n' "$o" | grep -E '^\\[("[^"]+"(,"[^"]+")*)?\\]$' | tail -1)
+  [ -n "$urls" ] || { printf '%s\\n' "$h" "unreadable PR URLs: $o"; exit 0; }
+  j="[]"; target=$2
+  while :; do
+    case "$urls" in
+      *"\\"$target\\""*) want=$fields ;;
+      *) [ "$3" != base ] || break; want=url,baseRefName,headRefOid ;;
+    esac
+    v=$(gh pr view "$target" --json "state,$want" -q '.state+" "+.headRefOid+" "+.url+" "+(if .state == "MERGED" then {url,baseRefName,headRefOid,merged:true} elif has("commits") then del(.state) | .commits |= map({oid}) else {} end | tojson)' 2>"$_e") || { cat "$_e"; exit 1; }
+    row=$(printf '%s\\n' "$v" | grep -E '^(OPEN|CLOSED|MERGED) [0-9a-f]{40} [^ ]+ \\{.*\\}$' | tail -1)
+    [ -n "$row" ] || { printf '%s\\n' "$h" "unreadable PR: $v"; exit 0; }
     read -r s p u pj <<EOF
-$v
+$row
 EOF
-    if [ "$s" = MERGED ]; then ${HOLDS} || pj=$(printf '%s\\n' "$pj" | sed 's/}$/,"stray":true}/'); j="[$pj]"
-    else case "$j" in *"\\"url\\":\\"$u\\""*) ;; *) j="[]";; esac; fi;;
-  esac
-elif [ "$j" = "[]" ]; then
+    if [ "$s" = MERGED ]; then
+      [ "$3" != base ] || break
+      ${HOLDS} || pj=$(printf '%s\\n' "$pj" | sed 's/}$/,"stray":true}/')
+      j="[$pj]"
+    elif [ "$s" = OPEN ]; then
+      if [ "$want" = "$fields" ]; then
+        [ "$u" = "$target" ] && [ "$pj" != "{}" ] || { printf '%s\\n' "$h" "unreadable PR: $row"; exit 0; }
+        j="[$pj]"
+      else
+        # A redirected link may resolve to one of the branch candidates.
+        case "$urls" in *"\\"$u\\""*) target=$u; continue ;; esac
+      fi
+    fi
+    break
+  done
+  if [ "$3" != base ] || [ "$urls" != "[]" ]; then printf '%s\\n' "$h" "$j"; exit 0; fi
+fi
+if [ "$j" = "[]" ]; then
   m=$(gh pr list --head "$1" --state merged --json url,baseRefName,headRefOid -q '.[] | .headRefOid+" "+(. + {merged: true} | tojson)' 2>"$_e") || { cat "$_e"; exit 1; }
   m=$(printf '%s\\n' "$m" | grep -E '^[0-9a-f]{40} ')
   while read -r p pj; do [ -n "$p" ] && ${HOLDS} && { j="[$pj]"; break; }; done <<EOF
