@@ -224,6 +224,13 @@ it('no login is kept: an environment or login file, a copied file under another 
   // The link itself moved there, or another one to a copied file, or out of the worktree; links between packages are fine.
   for (const [more, at] of [['mv .env node_modules/settings', 'settings'], ['ln -s ../.env node_modules/env', 'env'], ['ln -s ../../../.. node_modules/up', 'up']])
     expect(await said(more!)).toContain(`(node_modules/${at} is a link out of the worktree or to a copied file)`)
+  // Neither partial output naming a real package nor a successful empty read proves where the moved link goes.
+  for (const body of ['echo a; exit 1', 'exit 0']) {
+    await fake('readlink', body)
+    expect(await said('mv .env node_modules/settings')).toContain('(node_modules/settings is a link out of the worktree or to a copied file)')
+    expect(await stores()).toEqual([])
+  }
+  await fs.rm(path.join(bin, 'readlink'))
   await fs.rm(path.join(repo, '.env')); await fs.writeFile(path.join(repo, '.env'), 'KEY=hunter2')
   expect(await said('mv .env secret; ln -s ../secret node_modules/env')).toContain('(node_modules/env is a link')
   expect(await stores()).toEqual([])
@@ -334,9 +341,58 @@ it('a restore cut between two folders is undone by the next try, never completed
   expect([r.failed, r.made]).toEqual([expect.stringContaining('could not be read to the end'), ''])
   expect(await generated(r)).toEqual([])
   await fs.rm(path.join(bin, 'mv'))
-  const next = await prepareWorktree(deps, undefined, repo, r.at, { id: 'x', taskTypes: {}, worktree: w }, { dir: store(), base: 'main', fresh: true, projects: async () => [web] })
+  const retry = () => prepareWorktree(deps, undefined, repo, r.at, { id: 'x', taskTypes: {}, worktree: w }, { dir: store(), base: 'main', fresh: true, projects: async () => [web] })
+  // Permission denied, then a removal that claims success but leaves the folder behind.
+  for (const code of [1, 0]) {
+    await fake('rm', `case $2 in */task-*/generated) exit ${code};; esac; PATH=\${PATH#*:}; exec rm "$@"`)
+    expect((await retry()).failed).toBeDefined()
+    expect(await exists(path.join(r.at, 'node_modules'))).toBe(false)
+  }
+  await fs.rm(path.join(bin, 'rm'))
+  // A dangling link is not evidence that the journalled path is gone either.
+  await fs.rmdir(path.join(r.at, 'generated'))
+  await fs.symlink('gone', path.join(r.at, 'generated'))
+  expect((await retry()).failed).toBeDefined()
+  await fs.unlink(path.join(r.at, 'generated'))
+  const next = await retry()
   expect(next.log).toBe('worktree setup: shared generated, node_modules from wherdr\'s copy')
   expect(await fs.readFile(path.join(r.at, 'node_modules', 'a', 'made-for'), 'utf8')).toBe('{"v":2}')
+})
+
+it.each([
+  ['cut off before the folder checks', 'run 0 0', false],
+  ['timed out after the checks', 'run 0 0\ndone', true],
+  ['timed out before the checks', 'run 0 0', true],
+] as const)('a successful command header is not enough: %s', async (_why, output, timedOut) => {
+  const machine = { call: async (_m: string, { argv }: { argv: string[] }) => {
+    const script = argv[2]!, run = script.includes('sh -c "$cmd"')
+    const out = run ? output : script === SETUP_SCRIPT ? 'share no generated absent\nneed\ndone' : ''
+    return { code: 0, timed_out: run && timedOut, stdout: Buffer.from(out).toString('base64') }
+  } } as never
+  const r = await prepareWorktree(machine, undefined, repo, dir, { id: 'x', taskTypes: {}, worktree: { command: 'true', share: ['generated'] } })
+  expect(r.failed).toBeDefined()
+  expect(r.note ?? '').not.toContain('`true` ran')
+})
+
+it.each(['generated', 'clone'])('a pending retry with the %s folder gone waits for it without repeating Setup', async (lost) => {
+  const w = { ...await partial(), command: `echo run >> ${runs}; mkdir -p generated` }
+  await fake('cp', `case $* in *${repo}/node_modules*) exit 1;; esac; PATH=\${PATH#*:}; exec cp "$@"`)
+  const r = await start(w)
+  expect(r.failed).toContain('node_modules could not be copied')
+  await fs.rm(path.join(bin, 'cp'))
+  const folder = lost === 'clone' ? path.join(repo, 'node_modules') : path.join(r.at, 'generated')
+  await fs.rename(folder, path.join(dir, 'saved'))
+  const retry = () => prepareWorktree(deps, undefined, repo, r.at, { id: 'x', taskTypes: {}, worktree: w }, { dir: store(), base: 'main', fresh: true, projects: async () => [web] })
+  const blocked = await retry()
+  expect([blocked.failed, await ran()]).toEqual([expect.stringContaining(lost === 'clone' ? 'node_modules' : 'generated'), 1])
+  if (lost === 'generated') {
+    // The clone cannot stand in for the command's vanished output.
+    await fs.mkdir(path.join(repo, 'generated'))
+    expect((await retry()).failed).toContain('generated')
+  }
+  await fs.rename(path.join(dir, 'saved'), folder)
+  expect([(await retry()).failed, await ran()]).toEqual([undefined, 1])
+  expect(await fs.readFile(path.join(r.at, 'node_modules', 'a', 'made-for'), 'utf8')).toBe('the clone')
 })
 
 it('a listed folder that neither the command nor the clone gives: the start fails', async () => {

@@ -57,8 +57,9 @@ bad() { echo "$x"; exit 1; }
 for x do
   at=$x i=0
   while [ -L "$at" ]; do
-    to=$(readlink "$at"); i=$((i + 1))
-    case $to in /*) bad;; esac
+    to=$(readlink "$at") || bad
+    case $to in ""|/*) bad;; esac
+    i=$((i + 1))
     [ $i -lt 40 ] || bad
     at=\${at%/*}/$to
     d=$(cd -P "\${at%/*}/" 2>/dev/null && pwd -P) || bad
