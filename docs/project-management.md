@@ -853,12 +853,23 @@ authorization scope (an identifier, not a credential). The scheduler binds
 that identity to a task, run and role (worker or reviewer) in a `PrRoute`.
 Each binding gets a fresh, globally unique, opaque subscription ID, never
 reused. `samePrRoute` compares the whole binding, including that ID.
+Event and ACK decoding and mode negotiation require the same canonical
+route. Even two identical invalid bindings (for example, `Acme/Shop`
+instead of `acme/shop`) fail decoding and leave OMP in standalone mode,
+regardless of lease or capabilities.
 
 A `PrSnapshot` gives the head SHA and revision, PR state, checks,
 mergeability, feedback revision and observed ready label (`null` if unknown).
 It carries no feedback bodies. wherdr advances the head revision on every
-head change, even A → B → A between deliveries. Neither revision may go
-backwards, and the same head revision must always name the same SHA.
+head change, even A → B → A between deliveries. The same head revision must
+always name the same SHA.
+
+Every snapshot, including a reset, also requires
+`readinessInvalidationRevision`, a nonnegative safe integer. Decoding rejects
+a missing or invalid value. wherdr increments it for every transition that
+withdraws readiness under OMP's rules below, even if the state recovers
+before delivery. For example, passing → failing → passing CI advances it
+even when both delivered snapshots show passing. No revision may go backwards.
 
 **Delivery and recovery.** Use `decodePrEvent` on untrusted input; reject
 `null` without acknowledging it. Pass `applyPrDelivery` the scheduler's
@@ -879,15 +890,19 @@ ID, unchanged on replay.
   snapshot at the current position, inconsistent revisions or a saved event
   for another route means `recover`: do not ACK it. Pause writes until
   reconciled. Restore the right route's cursor and request replay from
-  there, or an authoritative reset if history is unavailable.
+  there, or an authoritative reset if replay is unavailable. If wherdr
+  cannot reconstruct the invalidation history, retire the route and bind a
+  fresh subscription without carrying over any readiness acceptance.
 
 **Who watches and writes.** `resolvePrMode` defaults to `standalone`: OMP
 keeps its watcher. Explicit `shadow` only observes; it neither replaces the
 watcher nor writes. Only explicit `managed` lets OMP yield the watch for
 that exact route, with the exact `PR_MANAGED_CAPABILITIES` set and a matching
 lease (named holder, positive epoch, current time strictly before expiry in
-milliseconds). Missing or unknown capabilities, an unknown mode or a lost
-or expired lease mean standalone. Fallback alone never grants a second
+milliseconds). The v1 envelope requires `snapshot-readiness-v1` in that set;
+older peers offering `snapshot-v1` cannot negotiate managed mode. Missing
+or unknown capabilities, an unknown mode or a lost or expired lease mean
+standalone. Fallback alone never grants a second
 writer permission: if exclusive ownership is uncertain, neither side writes.
 
 `canWriteManagedPr` is a preflight, not authorization. It requires managed
@@ -912,6 +927,12 @@ follow-ups on resolved threads. For verified non-actionable feedback, use
 `mark_ready` rather than replying in a loop, once expected checks and reviews
 have settled. With auto-merge enabled that judgment approves one head-fenced
 squash-merge attempt, not proof of a merge.
+
+Durably bind manual readiness acceptance to the exact route, head SHA and
+head revision, and `readinessInvalidationRevision`. If the counter advances
+or the prior binding or history cannot be proven, stop relying on that
+acceptance and have OMP reconcile readiness again. A trustworthy reset with
+the same binding and unchanged counter does not itself invalidate acceptance.
 
 ### Guards
 

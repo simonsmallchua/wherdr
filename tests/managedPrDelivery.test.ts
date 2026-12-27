@@ -11,7 +11,7 @@ const route: PrRoute = {
 }
 const snapshot: PrSnapshot = {
   headSha: 'a'.repeat(40), headRevision: 3, state: 'open', checks: 'pending',
-  mergeability: 'unknown', feedbackRevision: 5, readyLabelPresent: null,
+  mergeability: 'unknown', feedbackRevision: 5, readinessInvalidationRevision: 1, readyLabelPresent: null,
 }
 function event(sequence: number, changes: Partial<PrSnapshot> = {}, kind: PrEvent['kind'] = 'snapshot'): PrEvent {
   return {
@@ -23,7 +23,10 @@ function ack(sequence: number) {
   return { version: 1, route, sequence, eventId: `sub-a:${sequence}` }
 }
 const first = event(1, {}, 'reset')
-const second = event(2, { checks: 'passing', mergeability: 'mergeable', readyLabelPresent: true, feedbackRevision: 6 })
+const second = event(2, {
+  checks: 'passing', mergeability: 'mergeable', readyLabelPresent: true,
+  feedbackRevision: 6, readinessInvalidationRevision: 2,
+})
 const otherRoutes: PrRoute[] = [
   { ...route, pr: { ...route.pr, host: 'other.example' } },
   { ...route, pr: { ...route.pr, repo: 'acme/tools' } },
@@ -43,6 +46,16 @@ describe('managed PR wire events', () => {
       const current = sent.kind === 'reset' ? null : first
       expect(applyPrDelivery(route, current, received!)).toEqual({ status: 'applied', current: sent, ack: ack(sent.sequence) })
     }
+  })
+
+  it('requires a nonnegative safe readiness invalidation revision on the wire', () => {
+    const { readinessInvalidationRevision, ...legacy } = snapshot
+    expect(decodePrEvent({ ...first, snapshot: legacy })).toBeNull()
+    for (const value of [null, String(readinessInvalidationRevision), -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(decodePrEvent({ ...first, snapshot: { ...snapshot, readinessInvalidationRevision: value } })).toBeNull()
+    }
+    const initial = event(1, { readinessInvalidationRevision: 0 }, 'reset')
+    expect(decodePrEvent(initial)).toEqual(initial)
   })
 
   it('rejects malformed envelopes, unbound IDs, incomplete routes and invalid snapshots', () => {
@@ -82,6 +95,7 @@ describe('managed PR cursor and replay', () => {
 
   it('never ACKs conflicting payloads at the same position', () => {
     expect(applyPrDelivery(route, first, event(1, { checks: 'failing' }, 'reset'))).toEqual({ status: 'recover' })
+    expect(applyPrDelivery(route, first, event(1, { readinessInvalidationRevision: 2 }, 'reset'))).toEqual({ status: 'recover' })
     expect(applyPrDelivery(route, first, event(1))).toEqual({ status: 'recover' })
   })
 
@@ -89,23 +103,48 @@ describe('managed PR cursor and replay', () => {
     expect(applyPrDelivery(route, null, event(1))).toEqual({ status: 'recover' })
     expect(applyPrDelivery(route, null, second)).toEqual({ status: 'recover' })
     expect(applyPrDelivery(route, first, event(4))).toEqual({ status: 'recover' })
-    const reset = event(4, { headSha: 'b'.repeat(40), headRevision: 4, feedbackRevision: 8 }, 'reset')
+    const reset = event(4, {
+      headSha: 'b'.repeat(40), headRevision: 4, feedbackRevision: 8, readinessInvalidationRevision: 5,
+    }, 'reset')
     expect(applyPrDelivery(route, first, reset)).toEqual({ status: 'applied', current: reset, ack: ack(4) })
     expect(applyPrDelivery(route, reset, second)).toEqual({ status: 'duplicate', current: reset, ack: ack(4) })
     const next = event(5, { ...reset.snapshot, checks: 'none' })
     expect(applyPrDelivery(route, reset, next)).toEqual({ status: 'applied', current: next, ack: ack(5) })
   })
 
+  it('distinguishes passing resets after a missed CI failure from uninterrupted passing checks', () => {
+    const passing = { ...second.snapshot, readinessInvalidationRevision: 8 }
+    const approved = event(1, passing, 'reset')
+    const current = decodePrEvent(approved)
+    expect(current).toEqual(approved)
+    const missedFailure = event(2, { ...passing, checks: 'failing', readinessInvalidationRevision: 9 })
+    for (const readinessInvalidationRevision of [8, 9]) {
+      const reset = event(3, { ...passing, readinessInvalidationRevision }, 'reset')
+      const received = decodePrEvent(reset)
+      expect(received).not.toBeNull()
+      const result = applyPrDelivery(route, current, received!)
+      expect(result).toEqual({ status: 'applied', current: reset, ack: ack(3) })
+      if (result.status !== 'applied') throw new Error('Expected the passing reset to apply')
+      const replays = readinessInvalidationRevision === 9 ? [missedFailure, approved] : [approved]
+      for (const replay of replays) {
+        expect(applyPrDelivery(route, result.current, replay)).toEqual({ status: 'duplicate', current: reset, ack: ack(3) })
+      }
+    }
+  })
+
   it.each(['snapshot', 'reset'] as const)('rejects stale revisions or a changed SHA without a new revision on %s', (kind) => {
     const sequence = kind === 'reset' ? 7 : 2
-    for (const change of [{ headRevision: 2 }, { feedbackRevision: 4, headRevision: 4 }, { headSha: 'b'.repeat(40) }]) {
+    for (const change of [
+      { headRevision: 2 }, { feedbackRevision: 4, headRevision: 4 }, { headSha: 'b'.repeat(40) },
+      { readinessInvalidationRevision: 0 },
+    ]) {
       expect(applyPrDelivery(route, first, event(sequence, change, kind))).toEqual({ status: 'recover' })
     }
   })
 })
 
 const lease: PrLease = { route, holderId: 'holder-a', epoch: 2, expiresAt: 2000 }
-const capabilities = ['snapshot-v1', 'ack-replay-v1', 'fenced-writes-v1']
+const capabilities = ['snapshot-readiness-v1', 'ack-replay-v1', 'fenced-writes-v1']
 const managed: PrOwnershipContext = { requested: 'managed', route, capabilities, lease, now: 1000 }
 const intent: PrWriteFence = {
   eventId: first.id, headSha: snapshot.headSha, headRevision: snapshot.headRevision,
@@ -126,11 +165,25 @@ describe('managed PR ownership and write fences', () => {
     const reversed = { ...managed, capabilities: [...capabilities].reverse() }
     expect(resolvePrMode(reversed)).toBe('managed')
     expect(canWriteManagedPr(reversed, first, intent)).toBe(true)
-    for (const offered of [[], ...capabilities.map(c => capabilities.filter(other => other !== c)), [...capabilities, 'future-v2']]) {
+    for (const offered of [
+      [], ['snapshot-v1', 'ack-replay-v1', 'fenced-writes-v1'],
+      ...capabilities.map(c => capabilities.filter(other => other !== c)), [...capabilities, 'future-v2'],
+    ]) {
       const context = { ...managed, capabilities: offered }
       expect(resolvePrMode(context)).toBe('standalone')
       expect(canWriteManagedPr(context, first, intent)).toBe(false)
     }
+  })
+
+  it('keeps standalone ownership when the lease matches a route the wire rejects', () => {
+    const invalid = { ...route, pr: { ...route.pr, repo: 'Acme/Shop' } }
+    const context = { ...managed, route: invalid, lease: { ...lease, route: invalid } }
+    const receipt = { ...first, route: invalid }
+    expect(decodePrEvent(receipt)).toBeNull()
+    expect(decodePrAck({ ...ack(1), route: invalid })).toBeNull()
+    expect(applyPrDelivery(invalid, null, first)).toEqual({ status: 'stale-route' })
+    expect(resolvePrMode(context)).toBe('standalone')
+    expect(canWriteManagedPr(context, receipt, intent)).toBe(false)
   })
 
   it('falls back without granting managed writes on lease loss, expiry, invalid time or route mismatch', () => {
@@ -156,7 +209,7 @@ describe('managed PR ownership and write fences', () => {
   })
 
   it('fences an ABA head after reconnect and does not reauthorize stale work on replay or lease replacement', () => {
-    const reset = event(8, { headRevision: 5 }, 'reset')
+    const reset = event(8, { headRevision: 5, readinessInvalidationRevision: 3 }, 'reset')
     const resumed = applyPrDelivery(route, first, reset)
     if (resumed.status !== 'applied') throw new Error('Expected the newer revision at the original SHA to apply')
     const replay = applyPrDelivery(route, resumed.current, first)

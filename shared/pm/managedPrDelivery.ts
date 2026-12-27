@@ -1,5 +1,5 @@
 import {
-  MANAGED_PR_VERSION, samePrRoute,
+  MANAGED_PR_VERSION, isPrRoute, samePrRoute,
   type PrAck, type PrEvent, type PrRoute, type PrSnapshot,
 } from './managedPrProtocol.ts'
 
@@ -12,6 +12,7 @@ function sameSnapshot(a: PrSnapshot, b: PrSnapshot): boolean {
   return a.headSha === b.headSha && a.headRevision === b.headRevision
     && a.state === b.state && a.checks === b.checks && a.mergeability === b.mergeability
     && a.feedbackRevision === b.feedbackRevision && a.readyLabelPresent === b.readyLabelPresent
+    && a.readinessInvalidationRevision === b.readinessInvalidationRevision
 }
 
 function cumulativeAck({ route, id, sequence }: PrEvent): PrAck {
@@ -32,11 +33,12 @@ export function applyPrDelivery(route: PrRoute, current: PrEvent | null, event: 
       return { status: 'duplicate', current, ack: cumulativeAck(current) }
     }
 
-    // A reset can bridge a sequence gap, but cannot roll back either revision.
+    // A reset can bridge a sequence gap, but cannot roll back any revision.
     // A higher head revision can revisit the same SHA after an intervening push.
     const next = event.snapshot
     const previous = current.snapshot
     if (next.feedbackRevision < previous.feedbackRevision || next.headRevision < previous.headRevision
+      || next.readinessInvalidationRevision < previous.readinessInvalidationRevision
       || (next.headRevision === previous.headRevision && next.headSha !== previous.headSha)) {
       return { status: 'recover' }
     }
@@ -45,7 +47,7 @@ export function applyPrDelivery(route: PrRoute, current: PrEvent | null, event: 
   return { status: 'applied', current: event, ack: cumulativeAck(event) }
 }
 
-export const PR_MANAGED_CAPABILITIES = ['snapshot-v1', 'ack-replay-v1', 'fenced-writes-v1'] as const
+export const PR_MANAGED_CAPABILITIES = ['snapshot-readiness-v1', 'ack-replay-v1', 'fenced-writes-v1'] as const
 export type PrMode = 'standalone' | 'shadow' | 'managed'
 
 export interface PrLease {
@@ -74,7 +76,8 @@ export interface PrWriteFence {
 // Only managed mode can replace the watcher. Fallback does not grant write ownership.
 export function resolvePrMode({ requested, route, capabilities, lease, now }: PrOwnershipContext): PrMode {
   if (requested === 'shadow') return 'shadow'
-  if (requested !== 'managed' || !lease || !samePrRoute(route, lease.route)) return 'standalone'
+  if (requested !== 'managed' || !lease || !isPrRoute(route) || !isPrRoute(lease.route)
+    || !samePrRoute(route, lease.route)) return 'standalone'
   if (!Array.isArray(capabilities) || capabilities.length !== PR_MANAGED_CAPABILITIES.length
     || !PR_MANAGED_CAPABILITIES.every(capability => capabilities.includes(capability))) return 'standalone'
   if (typeof lease.holderId !== 'string' || !lease.holderId.trim()

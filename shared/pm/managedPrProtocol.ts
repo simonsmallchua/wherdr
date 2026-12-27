@@ -23,6 +23,7 @@ export interface PrSnapshot {
   checks: 'unknown' | 'pending' | 'passing' | 'failing' | 'none'
   mergeability: 'unknown' | 'mergeable' | 'conflicting'
   feedbackRevision: number
+  readinessInvalidationRevision: number // Producer advances even for transient readiness loss between snapshots.
   readyLabelPresent: boolean | null
 }
 
@@ -56,8 +57,12 @@ function record(value: unknown): value is Record<string, unknown> {
     && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
 }
 
+function nonnegative(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
 function positive(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+  return nonnegative(value) && value > 0
 }
 
 function opaqueId(value: unknown): value is string {
@@ -74,26 +79,32 @@ function repository(value: unknown): value is string {
     && !value.endsWith('/.') && !value.endsWith('/..')
 }
 
-function decodeRoute(value: unknown): PrRoute | null {
-  if (!record(value) || !record(value.pr)) return null
+export function isPrRoute(value: unknown): value is PrRoute {
+  if (!record(value) || !record(value.pr)) return false
   const { subscriptionId, taskId, runId, role } = value
   const { host, repo, number, authScope } = value.pr
-  if (!dnsHost(host) || !repository(repo) || !positive(number) || !opaqueId(authScope)) return null
-  if (!opaqueId(subscriptionId) || subscriptionId.includes(':') || !opaqueId(taskId) || !opaqueId(runId)) return null
-  if (role !== 'worker' && role !== 'reviewer') return null
+  return dnsHost(host) && repository(repo) && positive(number) && opaqueId(authScope)
+    && opaqueId(subscriptionId) && !subscriptionId.includes(':') && opaqueId(taskId) && opaqueId(runId)
+    && (role === 'worker' || role === 'reviewer')
+}
+
+function decodeRoute(value: unknown): PrRoute | null {
+  if (!isPrRoute(value)) return null
+  const { subscriptionId, taskId, runId, role } = value
+  const { host, repo, number, authScope } = value.pr
   return { pr: { host, repo, number, authScope }, subscriptionId, taskId, runId, role }
 }
 
 function decodeSnapshot(value: unknown): PrSnapshot | null {
   if (!record(value)) return null
-  const { headSha, headRevision, state, checks, mergeability, feedbackRevision, readyLabelPresent } = value
+  const { headSha, headRevision, state, checks, mergeability, feedbackRevision, readinessInvalidationRevision, readyLabelPresent } = value
   if (typeof headSha !== 'string' || !/^[0-9a-f]{40}$/.test(headSha) || !positive(headRevision)) return null
   if (state !== 'open' && state !== 'closed' && state !== 'merged') return null
   if (checks !== 'unknown' && checks !== 'pending' && checks !== 'passing' && checks !== 'failing' && checks !== 'none') return null
   if (mergeability !== 'unknown' && mergeability !== 'mergeable' && mergeability !== 'conflicting') return null
-  if (typeof feedbackRevision !== 'number' || !Number.isSafeInteger(feedbackRevision) || feedbackRevision < 0) return null
+  if (!nonnegative(feedbackRevision) || !nonnegative(readinessInvalidationRevision)) return null
   if (readyLabelPresent !== null && typeof readyLabelPresent !== 'boolean') return null
-  return { headSha, headRevision, state, checks, mergeability, feedbackRevision, readyLabelPresent }
+  return { headSha, headRevision, state, checks, mergeability, feedbackRevision, readinessInvalidationRevision, readyLabelPresent }
 }
 
 // Project only known fields at every level so extensions cannot carry arbitrary data downstream.
