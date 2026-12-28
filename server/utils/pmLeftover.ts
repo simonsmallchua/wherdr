@@ -9,6 +9,7 @@
 //   files    names, modes and digests, including ignored files, never their contents
 //   moved    when it was moved
 //   checked  a day later, all of it was found unchanged: it is deleting/ from now on
+//   removing  the folder is gone and its index was rechecked under our lock
 // Each step can be cut short anywhere: the next call of the same script goes on from there.
 import { quote } from '../../shared/codexLaunch'
 import { ARCHIVE, ARCHIVE_COPY, LEFTOVER_DAY, LEFTOVER_MAX_KB, NO_SECRET, SECRET } from '../../shared/pm/leftover'
@@ -74,7 +75,7 @@ undo() {
   clear
 }
 # The record goes first: without it, the rest is nothing.
-clear() { rm -f "$slot/record" && rm -f "$slot/record.new" "$slot/moved.new" "$slot/moved" "$slot/checked" "$slot/files" && rmdir "$slot"; }`
+clear() { rm -f "$slot/record" && rm -f "$slot/record.new" "$slot/moved.new" "$slot/moved" "$slot/checked" "$slot/removing" "$slot/files" && rmdir "$slot"; }`
 
 // `ok`, then the pid of each process with a file, its program or its working folder in $at,
 // or started with a path in it or in $dir (a script is not kept open). This shell and what
@@ -98,11 +99,20 @@ nul() { tr '\\n' '\\0' < "$1"; }
 # it would be restored with, and none of them depends on a folder or a branch (includeIf).
 settings() {
   [ ! -s "$common/objects/info/alternates" ] || stay 'the clone borrows from another one, which may drop what is saved'
+  : > "$x/conditional" || exit 1
   for f in a b; do
-    if [ $f = a ]; then git --git-dir="$admin" config --list; else git -C "$repo" config --list; fi > "$x/t" && awk '!/^(core[.](bare|worktree|sparsecheckout|sparsecheckoutcone)|index[.]sparse|(user|branch)[.].*)=/' "$x/t" > "$x/$f" || exit 1
+    if [ "$f" = a ]; then set -- --git-dir="$admin"; else set -- -C "$repo"; fi
+    git "$@" config -z --list > "$x/t" && perl -0ne '
+      print unless /^(core[.](bare|worktree|sparsecheckout|sparsecheckoutcone)|index[.]sparse|(user|branch)[.].*)\\n/
+    ' < "$x/t" > "$x/$f" || exit 1
+    git "$@" config -z --type=path --get-regexp '^includeif[.].*[.]path$' >> "$x/conditional" || [ $? = 1 ] || exit 1
   done
   cmp -s "$x/a" "$x/b" || stay 'git has other settings in it than in the clone'
-  git -C "$repo" config -z --type=path --get-regexp '^includeif[.].*[.]path$' > "$x/z"; [ $? -le 1 ] && tr '\\0\\n' '\\n\\t' < "$x/z" | cut -f2 > "$x/t" || exit 1
+  # Git separates key and path with one newline. Refuse extra lines before passing paths to read.
+  perl -0ne '
+    chomp && /^includeif[.].*[.]path\\n([^\\n]+)\\z/ or exit 1;
+    print "$1\\n" unless $seen{$1}++;
+  ' < "$x/conditional" > "$x/t" || stay 'git has settings for some folders or branches only'
   while IFS= read -r f; do
     case $f in /*) ;; *) stay "git has settings for some folders or branches only ($f)";; esac
     [ ! -e "$f" ] || { git config --file "$f" --name-only --list > "$x/a" && awk '!/^(user|author|committer|commit|tag|gpg|credential|url|alias|init|branch)[.]/ {bad=1} END {exit bad}' "$x/a"; } || stay "git has settings for some folders or branches only ($f)"
@@ -117,10 +127,10 @@ procs() {
 }
 # Git is at work in it.
 busy() {
-  [ ! -e "$admin/index.lock" ] || stay 'git is at work in it'
-  [ -f "$admin/index" ] || stay 'its git index is missing'
+  [ "$1" = locked ] || free "$admin/index.lock" || stay 'git is at work in it'
+  [ -f "$admin/index" ] && [ ! -L "$admin/index" ] || stay 'its git index is missing'
   # What git keeps for any worktree. All else is something under way (a merge, a rebase), or new to us.
-  ls -A "$admin" > "$x/t" && f=$(awk '!/^(HEAD|index|gitdir|commondir|logs|refs|modules|info|locked|config[.]worktree|(ORIG|FETCH|REBASE)_HEAD|COMMIT_EDITMSG|MERGE_RR|AUTO_MERGE|sharedindex[.][0-9a-f]+)$/ {print; exit}' "$x/t") || exit 1
+  ls -A "$admin" > "$x/t" && f=$(awk '!/^(HEAD|index|index[.]lock|gitdir|commondir|logs|refs|modules|info|locked|config[.]worktree|(ORIG|FETCH|REBASE)_HEAD|COMMIT_EDITMSG|MERGE_RR|AUTO_MERGE|sharedindex[.][0-9a-f]+)$/ {print; exit}' "$x/t") || exit 1
   [ -z "$f" ] || stay "a merge, a rebase or the like is under way in it ($f)"
   for f in refs modules; do [ ! -d "$admin/$f" ] || { o=$(find "$admin/$f" -type f) && [ -z "$o" ]; } || stay 'git keeps more for it (a submodule, or references of its own)'; done
 }
@@ -294,43 +304,119 @@ settle; echo "moved $slot"`)
 // if it is that one, nothing was written in it since, it is what was saved, no process uses it
 // and both names of the saved work still hold it. Prints `freed <KB>`. Exit 3: it stays, the
 // last line says why.
-export const LEFTOVER_DELETE_SCRIPT = locked(1, `slot=$1/$2 mine= freed= checked=
+export const LEFTOVER_DELETE_SCRIPT = locked(1, `slot=$1/$2 mine= freed= partial=1
 kept() { for f in "$r" "${ARCHIVE_COPY}\${r#"${ARCHIVE}"}"; do holds "$f" "$c" || stay "$f is no longer what was saved"; done; }
 ${COMMON}
 case $2 in ''|.|..|*/*) stay 'not a name in the private folder';; esac
 [ ! -L "$slot" ] && [ -d "$slot" ] || stay "nothing is in $slot"
+[ ! -L "$slot/record" ] || stay "$slot has no record"
 [ -f "$slot/record" ] || { free "$slot/folder" && free "$slot/deleting" && free "$slot/making" && { clear 2> /dev/null; exit; }; } || stay "$slot has no record"
 repo=$(of repo) dir=$(of dir)
 ! back || { undo; stay 'it was moved back'; }
-dir=$slot/folder c=$(of commit) r=$(of ref)
+dir=$slot/folder c=$(of commit) r=$(of ref) admin=$(of admin)
 ${CHECKS}
-if free "$slot/deleting" && { [ ! -f "$slot/checked" ] || ! free "$slot/folder"; }; then
-  [ -d "$slot/folder" ] || stay "$slot/folder is gone"
-  settle
+uncertain() { stay "git no longer knows $dir as the same worktree"; }
+# Git removes by path, not by admin name. Require one registration and the same
+# locked admin directory, even when a previous try already removed every file.
+registrations() {
+  git -C "$repo" worktree list --porcelain -z > "$x/list" &&
+    wanted="$dir" count=$1 perl -0ne 'chomp; ++$seen if /^worktree /; ++$n if $_ eq "worktree $ENV{wanted}"; END {exit(!$seen || $n != $ENV{count})}' < "$x/list" || uncertain
+}
+registered() {
+  [ ! -L "$admin" ] && inode "$admin" && [ "$id" = "$identity" ] &&
+    [ "$(cat "$admin/gitdir")" = "$dir/.git" ] && [ "$(cat "$admin/locked")" = "${MOVED_LOCK} $slot" ] || uncertain
+  registrations 1
+}
+marked() { [ -f "$admin/index.lock" ] && [ ! -L "$admin/index.lock" ] && [ "$(cat "$admin/index.lock")" = wherdr ]; }
+ours() { [ -n "$mine" ] && marked && inode "$admin/index.lock" && [ "$id" = "$mine" ]; }
+verify() {
+  ix=
+  kept; registered; busy locked
+  tip=$(g rev-parse --verify HEAD) && [ "$tip" = "$head" ] && tree=$(staged) && [ "$tree" = "$index" ] || stay 'its commit or its staged files changed since it was saved'
+  branch=$(g symbolic-ref -q HEAD) || [ "$?" = 1 ] || uncertain
+  [ "$branch" = "$saved_branch" ] || stay 'its branch changed since it was saved'
+  # Neither hidden files nor intent-to-add entries are represented by write-tree.
+  g ls-files -v > "$x/flags" && none '^[^H]' "$x/flags" || stay 'files of it are hidden from git (assume-unchanged or skip-worktree)'
+  g ls-tree -r --name-only "$index" > "$x/tree" && sed 's/^H //' "$x/flags" > "$x/names" && cmp -s "$x/tree" "$x/names" || stay 'files of it are added without their content (git add -N)'
+  ours || stay 'git is at work in it'
+}
+common=$(cd "$repo" && cd "$(git rev-parse --git-common-dir)" && pwd) || exit 1
+[ "$admin" = "$common/worktrees/\${admin##*/}" ] && [ "$r" = "${ARCHIVE}$2" ] || uncertain
+case \${admin##*/} in ''|.|..) uncertain;; esac
+if ! free "$dir"; then
+  free "$slot/deleting" || uncertain
+  same_folder folder; at=$dir; own || stay "$at: its .git file leads elsewhere"
+  [ -s "$slot/moved" ] || settle
   moved=$(cat "$slot/moved") && now=$(date +%s) && [ "$((now - moved))" -ge ${LEFTOVER_DAY} ] || stay 'it was moved there less than a day ago'
-  common=$(cd "$admin/../.." && pwd) || exit 1
-  # Git's index for it cannot change from here on.
-  unlock; procs; busy; settings
-  trap '[ -z "$mine" ] || rm -f "$admin/index.lock"; rm -rf "$x"' EXIT
-  (set -C; echo wherdr > "$admin/index.lock") 2> /dev/null && mine=1 || stay 'git is at work in it'
-  look ! -path ./.git -newer "$slot/record" > "$x/t"; [ ! -s "$x/t" ] || stay "$(head -n 1 "$x/t") was written since it was saved"
-  [ "$(g rev-parse HEAD)" = "$(g rev-parse "$c^1")" ] && [ "$(staged)" = "$(g rev-parse "$c^2^{tree}")" ] || stay 'its commit or its staged files changed since it was saved'
+  inode "$admin" || uncertain; identity=$id partial=0
+else
+  [ -f "$slot/checked" ] && [ ! -L "$slot/checked" ] || stay "$dir is gone"
+  identity=$(cat "$slot/checked") || uncertain
+  at=$x
+  if ! free "$slot/deleting"; then same_folder deleting; at=$slot/deleting; procs
+  elif free "$admin/gitdir"; then
+    # Git can unlink gitdir before index. Never discard the record of a surviving
+    # index or touch the remains of the admin directory, even our own lock.
+    [ -f "$slot/removing" ] && [ ! -L "$slot/removing" ] && proof=$(cat "$slot/removing") || uncertain
+    printf '%s\\n' "$proof" | awk 'NR != 1 || !/^[0-9]+ [0-9]+ [0-9a-f]+ [0-9]+ [0-9]+$/ {exit 1}' || uncertain
+    mine=\${proof#"$identity $c "}
+    [ "$proof" = "$identity $c $mine" ] || uncertain
+    kept; registrations 0
+    # clear removes the record first. Do not start it with a restore, links or
+    # anything other than the five regular journal files in the slot.
+    rest=$(cd "$slot" && find . ! -name . -prune ! \\( -type f \\( -name record -o -name files -o -name moved -o -name checked -o -name removing \\) \\) -print) && [ -z "$rest" ] || uncertain
+    [ -f "$slot/files" ] && [ -f "$slot/moved" ] || uncertain
+    if ! free "$admin"; then
+      [ -d "$admin" ] && [ ! -L "$admin" ] && inode "$admin" && [ "$id" = "$identity" ] || uncertain
+      rest=$(cd "$admin" && find . ! -name . -prune ! -name locked ! -name index.lock -print) && [ -z "$rest" ] || uncertain
+      free "$admin/locked" || { [ -f "$admin/locked" ] && [ ! -L "$admin/locked" ] && [ "$(cat "$admin/locked")" = "${MOVED_LOCK} $slot" ]; } || uncertain
+      free "$admin/index.lock" || ours || uncertain
+    fi
+    clear; exit
+  fi
+fi
+registered
+free "$admin/index.lock" || { [ -f "$admin/index.lock" ] && [ ! -L "$admin/index.lock" ]; } || stay 'git is at work in it'
+unlock; busy; settings
+head=$(g rev-parse --verify "$c^1") && index=$(g rev-parse --verify "$c^2^{tree}") &&
+  g log -1 --format=%B "$c" > "$x/message" && saved_branch=$(sed -n 's|^Branch: |refs/heads/|p' "$x/message") || uncertain
+trap 'if ours; then rm -f "$admin/index.lock"; fi; rm -rf "$x"' EXIT
+(set -C; echo wherdr > "$admin/index.lock") 2> /dev/null && inode "$admin/index.lock" && mine=$id || stay 'git is at work in it'
+verify
+if [ "$partial" = 0 ]; then
+  procs
+  look ! -path ./.git -newer "$slot/record" > "$x/t"; [ ! -s "$x/e" ] || exit 1
+  [ ! -s "$x/t" ] || stay "$(head -n 1 "$x/t") was written since it was saved"
   fresh "$x/c" "$c"; scan; [ ! -s "$x/keep" ] || stay "$(head -n 1 "$x/keep") is not in what was saved"
   same "$c"; [ -z "$s" ] || stay "$s is not what was saved"
   unchanged 0 || stay 'its files changed since it was saved'
-  kept; : > "$slot/checked" && mv "$slot/folder" "$slot/deleting" || exit 1
-  mine= checked=1
+  verify
+  printf '%s\\n' "$identity" > "$slot/checked" && mv "$dir" "$slot/deleting" || exit 1
+  at=$slot/deleting
 fi
-if ! free "$slot/deleting"; then
-  same_folder deleting; at=$slot/deleting; kept; procs
-  o=$(find "$slot/deleting" ! -type d -newer "$slot/checked") && [ -z "$o" ] || stay "$slot/deleting was written to while it was being deleted"
-  [ -f "$slot/checked" ] && { [ "$checked" = 1 ] || unchanged 1; } || stay "$slot/deleting was written to while it was being deleted"
-  ! t=$(command -v timeout || command -v gtimeout) || freed="freed $("$t" ${DU_TIMEOUT} du -sk "$slot/deleting" 2>/dev/null | cut -f1)"
+if [ "$at" = "$slot/deleting" ]; then
+  same_folder deleting
+  free "$at/.git" && [ "$partial" = 1 ] || own || uncertain
+  ! t=$(command -v timeout || command -v gtimeout) || freed="freed $("$t" ${DU_TIMEOUT} du -sk "$at" 2>/dev/null | cut -f1)"
+  # Check the isolated bytes even on the first pass. Directory dates can reflect
+  # earlier removals, but no entry may change during this pass, even if backdated.
+  : > "$x/start" || exit 1
+  unchanged "$partial" || stay "$at was written to while it was being deleted"
+  procs; verify; same_folder deleting
+  (cd "$at" && find . -print0) > "$x/paths" && (cd "$at" &&
+    perl -MTime::HiRes=lstat,stat -0ne '
+      BEGIN { $start = (stat(shift @ARGV))[9] // die; $checked = (stat(shift @ARGV))[9] // die }
+      chomp; my @s = lstat($_) or die;
+      exit 1 if $s[10] > $start || (($s[2] & 0170000) != 0040000 && $s[9] > $checked);
+    ' "$x/start" "$slot/checked" < "$x/paths") || stay "$at was written to while it was being deleted"
   rm -rf "$slot/deleting" || exit 1
 fi
-admin=$(of admin)
-free "$slot/folder" || stay "$slot/folder is in the way"
-[ "$(cat "$admin/gitdir" 2>/dev/null)" != "$slot/folder/.git" ] || git -C "$repo" worktree remove -f -f "$slot/folder" 2>&1 || exit 1
+at=$x; verify
+rm -f "$slot/removing" && (set -C; printf '%s\\n' "$identity $c $mine" > "$slot/removing") &&
+  { sync "$slot/removing" 2>/dev/null || sync; } || exit 1
+verify
+free "$dir" && free "$slot/deleting" || uncertain
+git -C "$repo" worktree remove -f -f "$dir" 2>&1 || exit 1
 clear && { [ -z "$freed" ] || echo "$freed"; }`)
 
 // $1 clone, $2 folder, $3 the saved work, $4 the private folder: the folder again. Still
@@ -340,29 +426,67 @@ clear && { [ -z "$freed" ] || echo "$freed"; }`)
 // nothing done, and why.
 export const LEFTOVER_RESTORE_SCRIPT = locked(4, `repo=$1 dir=$2 ref=$3 slot=$4/\${3##*/}
 ${COMMON}
-[ ! -L "$slot" ] || stay 'the private folder cannot be used'
+[ "$ref" = "${ARCHIVE}\${ref##*/}" ] && git check-ref-format "$ref" || stay 'not a name of saved work'
+[ ! -L "$slot" ] && [ ! -L "$slot/record" ] || stay 'the private folder cannot be used'
 g() { git -C "$repo" -c core.hooksPath=/dev/null -c submodule.recurse=false "$@"; }
+common=$(cd "$repo" && cd "$(git rev-parse --git-common-dir)" && pwd) || exit 1
+in_clone() { [ "\${1%/*}" = "$common/worktrees" ] && [ ! -L "$1" ]; }
+# Git resolves relative registrations too, including locked and missing checkouts.
+# Count only the expected registration, if any, even halfway through a rename.
+x=$(mktemp -d) || exit 1
+trap 'rm -rf "$x"' EXIT
+registered() {
+  g worktree list --porcelain -z > "$x/list" &&
+    path=$1 count=$2 perl -0ne 'chomp; ++$n if $_ eq "worktree $ENV{path}"; END { exit (($n || 0) != $ENV{count}) }' < "$x/list" ||
+    stay "$1 may belong to another worktree"
+}
+# Never force a move over a registration made since the check.
+bring() {
+  free "$dir" && free "$admin/locked" || stay 'it could not be moved back'
+  g -c worktree.useRelativePaths=false worktree move "$1" "$dir" 2>&1 || { free "$1" && [ -d "$dir" ]; }
+}
 mkdir -p "$(dirname "$dir")" || exit 1
 ${REAL_DIR}
 on() { b=$(git -C "$dir" symbolic-ref -q --short HEAD) && printf 'branch %s\\n' "$b" || echo detached; }
+expected=
 if [ -f "$slot/record" ]; then
   slot=$(cd "$slot" && pwd -P) || exit 1
+  [ "$(of repo)" = "$repo" ] && [ "$(of dir)" = "$dir" ] && [ "$(of ref)" = "$ref" ] &&
+    admin=$(of admin) && in_clone "$admin" && expected=$(of commit) && [ -n "$expected" ] || stay 'the record does not belong to this restore'
   if [ -d "$slot/folder" ]; then
     free "$dir" || stay 'its folder is already there'
-    settle; unlock; move "$slot/folder" "$dir" || stay 'it could not be moved back'
+    # A save cut short after the rename may still name the original path.
+    if [ "$(cat "$admin/gitdir")" = "$dir/.git" ]; then registered "$dir" 1; else registered "$dir" 0; fi
+    settle; unlock
+    if [ "$(cat "$admin/locked" 2>/dev/null)" = "${MOVED_LOCK} $slot" ]; then g worktree unlock "$slot/folder" || exit 1; fi
+    bring "$slot/folder" || stay 'it could not be moved back'
   fi
   # Or by a try that was cut short.
   if back; then undo || exit 1; on; exit; fi
-  # Its deletion was cut short: git still has it on its branch.
-  [ "$(cat "$(of admin)/gitdir" 2>/dev/null)" != "$slot/folder/.git" ] || g worktree remove -f -f "$slot/folder" 2>&1 || exit 1
+  free "$slot/folder" || stay "$slot/folder is in the way"
 elif [ -d "$slot" ] && free "$slot/folder" && free "$slot/deleting" && free "$slot/making"; then clear; fi
 # Made again by a try cut short right after its move, before git noted where to.
-if [ -f "$dir/.git" ] && admin=$(sed -n 's/^gitdir: //p' "$dir/.git") && [ "$(cat "$admin/gitdir" 2>/dev/null)" = "$slot/making/.git" ]; then at=$dir; note; fi
+if free "$slot/making" && [ -f "$dir/.git" ] && admin=$(sed -n 's/^gitdir: //p' "$dir/.git") && in_clone "$admin" && [ "$(cat "$admin/gitdir" 2>/dev/null)" = "$slot/making/.git" ]; then
+  registered "$dir" 0; at=$dir; note
+fi
 free "$dir" || stay 'its folder is already there'
+registered "$dir" 0
 copy=${ARCHIVE_COPY}\${ref#"${ARCHIVE}"}
-# The first of its two names that still holds what was saved.
-for f in "$ref" "$copy"; do c=$(g rev-parse -q --verify "$f^{commit}") && ! g symbolic-ref -q "$f" > /dev/null && case $(g log -1 --format=%s "$c") in 'wherdr: left in '*) ;; *) false;; esac && break; c=; done
-[ -n "$c" ] && index=$(g rev-parse -q --verify "$c^2^{tree}") && head=$(g rev-parse -q --verify "$c^1") || stay "nothing is saved in $ref"
+# Without a record, two different saves are ambiguous. With one, at least
+# one direct name must still hold that exact save.
+c=
+for f in "$ref" "$copy"; do
+  candidate=$(g show-ref --verify --hash "$f" 2>/dev/null) && ! g symbolic-ref -q "$f" > /dev/null || continue
+  [ -z "$expected" ] || [ "$candidate" = "$expected" ] || continue
+  [ "$candidate" != "$c" ] || continue
+  [ "$(g cat-file -t "$candidate")" = commit ] && staged=$(g rev-parse -q --verify "$candidate^2^{tree}") && parent=$(g rev-parse -q --verify "$candidate^1") || continue
+  case $(g log -1 --format=%s "$candidate") in 'wherdr: left in '*) ;; *) continue;; esac
+  [ -z "$c" ] || stay "the two saves of $ref disagree"
+  c=$candidate index=$staged head=$parent
+done
+[ -n "$c" ] || stay "nothing is saved in $ref"
+# A cut-short deletion still owns its registration and may hold the branch.
+# Leave it for deletion to verify and finish; restore detached in that case.
 b=$(g log -1 --format=%B "$c" | sed -n 's/^Branch: //p')
 # Made in the private folder, then moved to its place once it is whole. A try before
 # this one may have left work there: never remove it or check out over it.
@@ -370,12 +494,15 @@ b=$(g log -1 --format=%B "$c" | sed -n 's/^Branch: //p')
 new=$slot/making
 fail() { echo "git could not bring back $ref"; exit 1; }
 keep() { stay "$new is not as it was left"; }
-if free "$new"; then g -c worktree.useRelativePaths=false worktree add -q -f -f --detach --no-checkout "$new" "$head" 2>&1 || fail; fi
+if free "$new"; then
+  registered "$new" 0
+  g -c worktree.useRelativePaths=false worktree add -q --detach --no-checkout "$new" "$head" 2>&1 || fail
+fi
 [ -d "$new" ] && [ ! -L "$new" ] || keep
 dest=$dir dir=$new
 ${ADMIN_OF}
 dir=$dest at=$new
-[ -n "$admin" ] && own && free "$admin/index.lock" || keep
+[ -n "$admin" ] && own && free "$admin/index.lock" && free "$admin/locked" || keep
 w() { git -C "$new" -c core.hooksPath=/dev/null -c core.sparseCheckout=false -c submodule.recurse=false "$@"; }
 [ "$(w rev-parse --verify HEAD)" = "$head" ] || keep
 branch=$(w symbolic-ref -q HEAD) || [ "$?" = 1 ] || keep
@@ -391,8 +518,6 @@ files=$(g rev-parse --verify "$c^{tree}") && tree=$(w write-tree) || keep
 [ "$tree" = "$files" ] || [ "$tree" = "$index" ] || keep
 # Compare against a fresh index, even when the real one already holds the staged
 # files. An interrupted checkout can leave files missing or only partly written.
-x=$(mktemp -d) || fail
-trap 'rm -rf "$x"' EXIT
 (
   export GIT_INDEX_FILE=$x/files
   w read-tree "$c" && w update-index -q --refresh && w diff-files --quiet &&
@@ -409,8 +534,8 @@ if [ -n "$b" ]; then
   fi
 fi
 [ "$(w rev-parse --verify HEAD)" = "$head" ] && [ "$(w write-tree)" = "$index" ] || keep
-move "$new" "$dir" || fail
-at=$dir admin=$(sed -n 's/^gitdir: //p' "$dir/.git"); note
+bring "$new" || fail
+at=$dir; note
 [ -f "$slot/record" ] || rmdir "$slot"
 git -C "$dir" update-index -q --refresh > /dev/null
 on`)

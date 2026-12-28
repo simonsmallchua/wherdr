@@ -13,7 +13,7 @@ let top: string, repo: string, dir: string, aside: string
 const REF = `${ARCHIVE}WH-1`, NAMES = ['new file.txt', 'sub/é "q".txt', '-dash']
 const run = (script: string, args: string[], env: Record<string, string> = {}) => {
   const r = spawnSync('sh', ['-c', script, 'sh', ...args], { cwd: top, encoding: 'utf8', env: { ...process.env, ...env } })
-  return { code: r.status, out: r.stdout.trim(), last: r.stdout.trim().split('\n').pop()! }
+  return { code: r.status, out: r.stdout.trim(), last: r.stdout.trim().split('\n').pop()!, stderr: r.stderr }
 }
 const git = (cwd: string, ...a: string[]) => {
   const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'protocol.file.allow=always', ...a], { cwd, encoding: 'utf8' })
@@ -94,6 +94,50 @@ describe('bringing saved work back', () => {
     git(repo, 'worktree', 'remove', '--force', dir)
     return before
   }
+
+  it.each(['moved', 'deleted', 'making'])('preserves a missing locked checkout at the %s restore path', (mode) => {
+    if (mode === 'moved') expect(save().code).toBe(0)
+    else byHand('')
+    const target = mode === 'making' ? at('making') : dir
+    git(repo, '-c', 'worktree.useRelativePaths=true', 'worktree', 'add', '-q', '--lock', '--reason', 'offline', '--detach', target)
+    const admin = git(target, 'rev-parse', '--absolute-git-dir')
+    fs.renameSync(target, path.join(top, 'offline'))
+    const before = git(repo, 'worktree', 'list', '--porcelain')
+    expect([restore().code, fs.existsSync(dir), git(repo, 'worktree', 'list', '--porcelain')]).toEqual([3, false, before])
+    expect(fs.readFileSync(path.join(admin, 'locked'), 'utf8').trim()).toBe('offline')
+  })
+
+  it('refuses a record for a different clone, folder or archive', () => {
+    expect(save().code).toBe(0)
+    const record = fs.readFileSync(at('record'), 'utf8')
+    for (const field of ['repo', 'dir', 'ref']) {
+      fs.writeFileSync(at('record'), record.replace(`${field} `, `${field} other-`))
+      expect([field, restore().code, fs.existsSync(at()), fs.existsSync(dir)]).toEqual([field, 3, true, false])
+    }
+  })
+
+  const otherSave = () => git(repo, 'commit-tree', 'main^{tree}', '-p', `${REF}^1`, '-p', `${REF}^2`, '-m', 'wherdr: left in WH-1')
+  it('refuses conflicting saves without a record but skips an incomplete save', () => {
+    const before = byHand(''), copy = `${ARCHIVE_COPY}WH-1`
+    git(repo, 'update-ref', copy, REF)
+    git(repo, 'update-ref', REF, otherSave())
+    expect([restore().code, fs.existsSync(dir)]).toEqual([3, false])
+    git(repo, 'update-ref', REF, git(repo, 'commit-tree', 'main^{tree}', '-m', 'wherdr: left in WH-1'))
+    expect([restore().code, state()]).toEqual([0, before])
+  })
+
+  it('after interrupted deletion restores only a save matching the record', () => {
+    const before = state(), copy = `${ARCHIVE_COPY}WH-1`
+    expect(save().code).toBe(0)
+    const original = git(repo, 'rev-parse', REF)
+    fs.renameSync(at(), at('deleting'))
+    git(repo, 'update-ref', REF, otherSave())
+    git(repo, 'update-ref', copy, REF)
+    const list = git(repo, 'worktree', 'list', '--porcelain')
+    expect([restore().code, fs.existsSync(dir), git(repo, 'worktree', 'list', '--porcelain')]).toEqual([3, false, list])
+    git(repo, 'update-ref', copy, original)
+    expect([restore().code, state()]).toEqual([0, before])
+  })
 
   it('does not create the private folder on delete or restore through a link', () => {
     byHand('')
@@ -185,7 +229,7 @@ describe('saving what is left, then moving the folder aside', () => {
     save()
     expect([remove().last, fs.existsSync(at())]).toEqual([expect.stringMatching(/less than a day ago/), true])
     later(0.99); expect(remove().code).toBe(3)
-    later(); expect(remove().code).toBe(0)
+    later(); expect(remove()).toMatchObject({ code: 0, stderr: '' })
     expect([fs.readdirSync(aside), git(repo, 'worktree', 'list').split('\n').length, refs()]).toEqual([[], 1, [REF]])
     git(repo, 'branch', '-D', 'task/WH-1'); git(repo, 'symbolic-ref', REF, 'refs/heads/main')
     git(repo, 'reflog', 'expire', '--expire=now', '--all'); git(repo, 'gc', '-q', '--prune=now')
@@ -285,6 +329,8 @@ describe('saving what is left, then moving the folder aside', () => {
     ['a new one, its dates put back', /extra is not in what was saved/, () => { const s = fs.statSync(at()); moved('extra'); fs.utimesSync(at('folder/extra'), 1, 1); fs.utimesSync(at(), s.atime, s.mtime) }],
     ['a folder replaced by a link', /was written|is not what was saved/, () => { fs.renameSync(at('folder/sub'), path.join(top, 'sub')); fs.symlinkSync(path.join(top, 'sub'), at('folder/sub')) }],
     ['something staged', /staged files changed/, () => git(at(), 'update-index', '--add', '--cacheinfo', `100644,${git(at(), 'rev-parse', 'HEAD:same.txt')},base.txt`)],
+    ['an ignored file marked for addition', /git add -N/, () => git(at(), 'add', '-Nf', 'build/out.bin')],
+    ['one hidden from git', /hidden from git/, () => git(at(), 'update-index', '--assume-unchanged', 'same.txt')],
     ['a commit', /its commit or its staged/, () => git(at(), 'commit', '-q', '--allow-empty', '--only', '-m', 'more')],
     ['a merge under way', /under way/, () => fs.writeFileSync(path.join(admin(), 'MERGE_HEAD'), '')],
     ['its .git file leading elsewhere', /leads elsewhere/, () => fs.writeFileSync(at('folder/.git'), `gitdir: ${repo}/.git\n`)],
@@ -319,6 +365,74 @@ describe('saving what is left, then moving the folder aside', () => {
     const held = wrap('git', `case "$*" in *hash-object*) [ -f "${admin()}/index.lock" ] || : > "${top}/open";; esac`)
     expect([remove(held).code, fs.existsSync(path.join(top, 'open'))]).toEqual([0, false])
   }, 30_000)
+
+  it.each(['on isolation', 'during the last inventory'] as const)('keeps a backdated edit %s', (when) => {
+    save(); later()
+    const file = at('deleting/build/out.bin')
+    const edit = `echo late > "${file}"; touch -t 200001010000 "${file}"; exit 0`
+    const env = when === 'on isolation'
+      ? wrap('mv', `case "$*" in *deleting) "$real" "$@" || exit 1; ${edit};; esac`)
+      : wrap('perl', `case "$*" in *Digest::SHA*) if [ -f "${file}" ]; then "$real" "$@" || exit 1; ${edit}; fi;; esac`)
+    expect(remove(env).code).toBe(3)
+    expect(fs.readFileSync(file, 'utf8')).toBe('late\n')
+    expect(fs.existsSync(path.join(admin(), 'index.lock'))).toBe(false)
+  })
+
+  it.each(['partial', 'gone'] as const)('preserves newly staged work on retry when the tree is %s', (tree) => {
+    save(); later()
+    const stop = tree === 'gone' ? '"$real" "$@"' : '"$real" "$2/changed.txt"'
+    expect(remove(wrap('rm', `case "$*" in *deleting) ${stop}; exit 1;; esac`)).code).toBe(1)
+    fs.rmSync(path.join(top, 'bin/rm'))
+    const index = path.join(admin(), 'index'), oid = git(repo, 'rev-parse', 'HEAD:same.txt')
+    expect(fs.existsSync(`${index}.lock`)).toBe(false)
+    const args = [`--git-dir=${admin()}`, `--work-tree=${repo}`]
+    git(repo, ...args, 'update-index', '--add', '--cacheinfo', `100644,${oid},later.txt`)
+    expect(remove().code).toBe(3)
+    expect(git(repo, ...args, 'rev-parse', ':later.txt')).toBe(oid)
+    expect(fs.existsSync(`${index}.lock`)).toBe(false)
+    expect(fs.existsSync(at('record'))).toBe(true)
+  })
+
+  it('finishes an interrupted registration removal only after the index and registration are gone', () => {
+    const before = state()
+    save(); later()
+    const a = admin()
+    // Git unlinks admin files one at a time; gitdir can disappear before index.
+    expect(remove(wrap('git', `case "$*" in *"worktree remove"*) rm "${a}/gitdir"; kill -9 $PPID; exit 1;; esac`)).code).toBeNull()
+    expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(at())
+    const index = fs.readFileSync(path.join(a, 'index'))
+    expect(remove().code).toBe(3)
+    expect(fs.readFileSync(path.join(a, 'index'))).toEqual(index)
+    for (const name of fs.readdirSync(a)) {
+      if (!['locked', 'index.lock', 'HEAD'].includes(name)) fs.rmSync(path.join(a, name), { recursive: true })
+    }
+    expect(remove().code).toBe(3)
+    fs.rmSync(path.join(a, 'HEAD'))
+    fs.renameSync(at('removing'), at('missing'))
+    expect([remove().code, fs.existsSync(at('record'))]).toEqual([3, true])
+    fs.renameSync(at('missing'), at('removing'))
+    fs.mkdirSync(at('making'))
+    expect([remove().code, fs.existsSync(at('record'))]).toEqual([3, true])
+    fs.rmdirSync(at('making'))
+    fs.writeFileSync(at('unknown'), 'late')
+    expect([remove().code, fs.existsSync(at('record'))]).toEqual([3, true])
+    fs.rmSync(at('unknown'))
+    git(repo, 'update-ref', REF, 'main')
+    expect([remove().code, fs.existsSync(at('record'))]).toEqual([3, true])
+    git(repo, 'update-ref', REF, `${ARCHIVE_COPY}WH-1`)
+    expect(remove(wrap('git', 'case "$*" in *"worktree list"*) exit 1;; esac')).code).toBe(3)
+    const checked = fs.readFileSync(at('checked'))
+    fs.writeFileSync(at('checked'), '1 2\n')
+    expect([remove().code, fs.existsSync(at('record'))]).toEqual([3, true])
+    fs.writeFileSync(at('checked'), checked)
+    git(repo, 'worktree', 'add', '-q', '--detach', at())
+    fs.renameSync(at(), path.join(top, 'other'))
+    expect([remove().code, fs.existsSync(at('record'))]).toEqual([3, true])
+    fs.renameSync(path.join(top, 'other'), at())
+    git(repo, 'worktree', 'move', at(), path.join(top, 'other'))
+    expect([remove().code, fs.readdirSync(aside), fs.readdirSync(a).sort()]).toEqual([0, [], ['index.lock', 'locked']])
+    expect([restore().code, state()]).toEqual([0, before])
+  })
 
   it('a deletion cut short goes on, unless something was written to it since', () => {
     save(); later()
@@ -372,7 +486,7 @@ describe('saving what is left, then moving the folder aside', () => {
       for (const name of [REF, `${ARCHIVE_COPY}WH-1`]) git(repo, 'update-ref', '-d', name)
     }
     expect(nth).toBeGreaterThan(5)
-  }, 180_000)
+  }, 360_000) // Each case walks every interruption point; macOS deletion can exceed three minutes.
 })
 
 describe('what keeps the folder', () => {
@@ -408,6 +522,12 @@ describe('what keeps the folder', () => {
       [`${k} of its own`, /other settings/, () => { git(repo, 'config', 'extensions.worktreeConfig', 'true'); git(dir, 'config', '--worktree', k, v) }]),
     ...([['core.autocrlf', 'true'], ['core.symlinks', 'true']] as const).map(([k, v]): [string, RegExp, () => void] =>
       [`${k} on some branches only`, /for some folders or branches only/, () => { git(repo, 'config', '--file', path.join(top, 'some'), k, v); git(repo, 'config', 'includeIf.onbranch:**.path', path.join(top, 'some')) }]),
+    ...([['tab', '\t'], ['line break', '\n']] as const).map(([name, separator]): [string, RegExp, () => void] =>
+      [`a conditional settings path with a ${name}`, /for some folders or branches only/, () => {
+        const file = path.join(top, `some${separator}settings`)
+        git(repo, 'config', '--file', file, 'core.eol', 'crlf')
+        git(repo, 'config', 'includeIf.onbranch:other.path', file)
+      }]),
     ['an ignored bare one', /another repository is in it/, () => git(dir, 'init', '-q', '--bare', 'build/bare')],
     ['a changed submodule', /a submodule, or/, () => git(dir, 'submodule', '--quiet', 'add', repo, 'module')],
     ['a merge under way', /under way/, () => put('MERGE_HEAD', git(dir, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', '--absolute-git-dir'))],
@@ -458,7 +578,7 @@ describe('what keeps the folder', () => {
 
   it('any tool that fails, each time', () => {
     const before = state()
-    for (const tool of ['awk', 'cat', 'cksum', 'cp', 'cut', 'date', 'find', 'id', 'ls', 'mkdir', 'mount', 'mv', 'perl', 'ps', 'readlink', 'sed', 'stat', 'touch', 'tr', 'xargs']) {
+    for (const tool of ['awk', 'cat', 'cksum', 'cp', 'date', 'find', 'id', 'ls', 'mkdir', 'mount', 'mv', 'perl', 'ps', 'readlink', 'sed', 'stat', 'touch', 'tr', 'xargs']) {
       const { code } = save(wrap(tool, 'exit 1'))
       fs.rmSync(path.join(top, 'bin', tool))
       expect([tool, code !== 0]).toEqual([tool, true])
