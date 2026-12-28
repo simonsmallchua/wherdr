@@ -112,10 +112,166 @@ describe('envoi Web Push', () => {
     fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ v: 1, settings: { privateNotifications: '1' } }))
     const secret = { title: 'laptop · Fix login', titleFr: 'Corriger', body: 'Open https://login.example/x?code=1', bodyFr: 'Ouvre', tag: 'pane-w1:p1', url: '/#/a/w1%3Ap1', badge: 2 }
     expect(await push.pushSend(secret)).toBe(1)
-    expect(JSON.parse(sent[0]!)).toEqual({ title: 'wherdr', body: 'An agent needs you', tag: 'pane-w1:p1', url: '/', badge: 2 })
+    expect(JSON.parse(sent[0]!)).toEqual({ title: 'wherdr', body: 'An agent needs you', tag: 'pane-w1:p1', url: '/', private: true })
     fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ v: 1, settings: {} }))
     await push.pushSend(secret)
     expect(JSON.parse(sent[1]!).body).toBe(secret.bodyFr)
+  })
+})
+
+describe('tracked Web Push', () => {
+  it('orders sends by invocation, without letting the push provider replace a new alert with a late send', async () => {
+    await push.writeSubs([sub('https://push.example/first'), sub('https://push.example/second')])
+    sendNotification.mockReset()
+    const oldDone = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const messages = new Map<string, Array<{ tag: string, alert: { issued: number, scope: string }, badge: number }>>()
+    sendNotification.mockImplementation(async (s, raw) => {
+      const message = JSON.parse(raw)
+      const list = messages.get(s.endpoint) ?? []
+      if (!messages.has(s.endpoint)) messages.set(s.endpoint, list)
+      list.push(message)
+      if (s.endpoint.endsWith('/first') && message.badge === 1) {
+        started.resolve()
+        await oldDone.promise
+      }
+    })
+    const send = (turn: number) => push.pushSend({
+      title: 'Agent needs you', body: 'Work', tag: 'pane-terminal-private', url: '/#/a/terminal', badge: turn,
+      source: { kind: 'question', key: 'terminal-private', turn },
+    })
+    const old = send(1)
+    await started.promise
+    try {
+      expect(await send(2)).toBe(2)
+    } finally {
+      oldDone.resolve()
+    }
+    expect(await old).toBe(2)
+    for (const [, raw, opts] of sendNotification.mock.calls) {
+      expect(JSON.parse(raw).source).toBeUndefined()
+      expect(JSON.parse(raw).tag).not.toContain('terminal-private')
+      expect(opts.topic).toBeUndefined()
+    }
+    const [newer, older] = messages.get('https://push.example/second')!
+    expect([newer!.badge, older!.badge]).toEqual([2, 1])
+    expect(newer!.tag).toBe(older!.tag)
+    expect(newer!.alert.issued).toBeGreaterThan(older!.alert.issued)
+    expect(newer!.alert.issued).toBe(messages.get('https://push.example/first')![1]!.alert.issued)
+    expect(newer!.alert.scope).not.toBe(messages.get('https://push.example/first')![1]!.alert.scope)
+  })
+
+  it('orders new tickets after a restart and suppresses private badge and decision preview metadata', async () => {
+    await push.writeSubs([sub('https://push.example/phone')])
+    sendNotification.mockReset()
+    sendNotification.mockResolvedValue(undefined)
+    const payload = { title: 'Review decisions', titleFr: 'Décisions', body: 'Open reviews', bodyFr: 'En attente',
+      tag: 'pm-decisions', url: '/#/review', badge: 9,
+      private: true as const, source: { kind: 'decisions' as const }, summary: { count: 9, revision: 'old' } }
+    await push.pushSend(payload)
+    const old = JSON.parse(sendNotification.mock.calls[0]![1])
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 120_000)
+    try {
+      // Reload only to simulate losing the process's in-memory issuance order.
+      vi.resetModules()
+      push = await import('../server/utils/push')
+      push.initVapid()
+      await push.pushSend(payload)
+    } finally {
+      clock.mockRestore()
+    }
+    const current = JSON.parse(sendNotification.mock.calls[1]![1])
+    expect(current.alert.issued).toBeGreaterThan(old.alert.issued)
+    expect(current.tag).toBe(old.tag)
+    expect(current).toMatchObject({ title: 'wherdr', body: 'An agent needs you', url: '/', private: true })
+    expect(current).not.toHaveProperty('summary')
+    expect(current).not.toHaveProperty('badge')
+    expect(current.summaryRevision).toBe(old.summaryRevision)
+    expect(current.summaryRevision).not.toBe('old')
+    const resolve = () => ({ state: 'summary' as const, count: 9, revision: 'old' })
+    expect(await push.reconcilePushTray('https://push.example/phone', [{ alert: old.alert }], () => resolve))
+      .toEqual({ items: [{ state: 'summary', count: 9, revision: current.summaryRevision }] })
+  })
+
+  it('uses the current private setting for tracked pushes and existing summary statuses', async () => {
+    const device = sub('https://push.example/phone')
+    await push.writeSubs([device])
+    sendNotification.mockReset()
+    sendNotification.mockResolvedValue(undefined)
+    const settings = path.join(dir, 'settings.json')
+    const payload = { title: 'Review decisions', titleFr: 'Décisions', body: 'Open reviews', bodyFr: 'En attente',
+      tag: 'pm-decisions', url: '/#/review', badge: 9, source: { kind: 'decisions' as const },
+      summary: { count: 9, revision: 'open' } }
+    expect(await push.pushSend(payload)).toBe(1)
+    const visible = JSON.parse(sendNotification.mock.calls[0]![1])
+    const resolve = vi.fn(() => ({ state: 'summary' as const, ...payload.summary }))
+    const items = [{ alert: visible.alert }]
+    const status = { state: 'summary', ...visible.summary }
+    fs.writeFileSync(settings, JSON.stringify({ v: 1, settings: { privateNotifications: '1' } }))
+    try {
+      expect(await push.reconcilePushTray(device.endpoint, items, () => resolve))
+        .toEqual({ items: [{ ...status, private: true }] })
+      expect(await push.pushSend(payload)).toBe(1)
+      const redacted = JSON.parse(sendNotification.mock.calls[1]![1])
+      expect(redacted).toEqual({
+        title: 'wherdr', body: 'An agent needs you', url: '/', private: true, tag: visible.tag,
+        alert: { ...visible.alert, issued: expect.any(Number), token: expect.any(String) },
+        summaryRevision: status.revision,
+      })
+      items.push({ alert: redacted.alert })
+    } finally {
+      fs.writeFileSync(settings, JSON.stringify({ v: 1, settings: {} }))
+    }
+    expect(await push.reconcilePushTray(device.endpoint, items, () => resolve)).toEqual({ items: [status, status] })
+    expect(resolve).toHaveBeenLastCalledWith(payload.source)
+  })
+
+  it('resolves only authenticated alerts for the currently registered device and fails unknown when authority is unreadable', async () => {
+    const first = sub('https://push.example/first')
+    const second = sub('https://push.example/second')
+    await push.writeSubs([first, second])
+    sendNotification.mockReset()
+    sendNotification.mockResolvedValue(undefined)
+    await push.pushSend({
+      title: 'Agent needs you', body: 'Work', tag: 'pane-terminal-private', url: '/#/a/terminal',
+      source: { kind: 'question', key: 'terminal-private', turn: 1 },
+    })
+    const item = (i: number) => ({ alert: JSON.parse(sendNotification.mock.calls[i]![1]).alert })
+    const firstItem = item(0)
+    const secondItem = item(1)
+    const invalid = { alert: { ...firstItem.alert, issued: firstItem.alert.issued - 1 } }
+    const legacy = { tag: 'pm-decisions', url: '/#/review', kind: 'question', key: 'forged' }
+    const resolver = vi.fn(async (input: unknown) => {
+      if (input && typeof input === 'object' && !('kind' in input)) throw new Error('unreadable')
+      return { state: 'resolved' as const }
+    })
+    const factory = () => resolver
+    expect(await push.reconcilePushTray(first.endpoint, [firstItem, secondItem, invalid, legacy], factory))
+      .toEqual({ items: [{ state: 'resolved' }, { state: 'foreign' }, { state: 'unknown' }, { state: 'unknown' }] })
+    expect(resolver).toHaveBeenCalledTimes(2)
+    expect(resolver).toHaveBeenCalledWith({ kind: 'question', key: 'terminal-private', turn: 1 })
+    expect(resolver).toHaveBeenCalledWith({ tag: 'pm-decisions', url: '/#/review' })
+    resolver.mockClear()
+    await push.writeSubs([second])
+    expect(await push.reconcilePushTray(first.endpoint, [firstItem, legacy], factory))
+      .toEqual({ items: [{ state: 'foreign' }, { state: 'unknown' }] })
+    fs.writeFileSync(path.join(dir, 'push.json'), '{"subs":[')
+    expect(await push.reconcilePushTray(second.endpoint, [secondItem], factory)).toEqual({ items: [{ state: 'unknown' }] })
+    expect(resolver).not.toHaveBeenCalled()
+  })
+
+  it('does not return authority state when the registered device was removed during reconciliation', async () => {
+    const device = sub('https://push.example/phone')
+    await push.writeSubs([device])
+    sendNotification.mockReset()
+    sendNotification.mockResolvedValue(undefined)
+    await push.pushSend({ title: 'Review', body: 'Work', tag: 'pm-decisions', url: '/#/review', source: { kind: 'decisions' } })
+    const item = { alert: JSON.parse(sendNotification.mock.calls[0]![1]).alert }
+    const reply = await push.reconcilePushTray(device.endpoint, [item], () => async () => {
+      await push.writeSubs([])
+      return { state: 'summary', count: 2, revision: 'open' }
+    })
+    expect(reply).toEqual({ items: [{ state: 'foreign' }] })
   })
 })
 
@@ -129,10 +285,16 @@ describe('Web Push after Lock all devices', () => {
     await push.writeSubs([{ ...sub('https://push.example/phone'), gen: before }, sub('https://push.example/legacy')])
     sendNotification.mockReset()
     sendNotification.mockResolvedValue(undefined)
-    expect(await push.pushSend({ title: 't', body: 'b', tag: 'x', url: '/' })).toBe(2)
+    expect(await push.pushSend({ title: 't', body: 'b', tag: 'x', url: '/', source: { kind: 'decisions' } })).toBe(2)
+    const saved = { alert: JSON.parse(sendNotification.mock.calls[0]![1]).alert }
+    const legacy = { alert: JSON.parse(sendNotification.mock.calls[1]![1]).alert }
 
     auth.lockAll({ headers: { cookie } })
     expect(auth.generation()).not.toBe(before)
+    const resolve = vi.fn(() => ({ state: 'resolved' as const }))
+    expect(await push.reconcilePushTray('https://push.example/phone', [saved], () => resolve)).toEqual({ items: [{ state: 'foreign' }] })
+    expect(await push.reconcilePushTray('https://push.example/legacy', [legacy], () => resolve)).toEqual({ items: [{ state: 'foreign' }] })
+    expect(resolve).not.toHaveBeenCalled()
     sendNotification.mockClear()
     // Even when the subscription is still on disk (saved by a request under way).
     expect(await push.pushSend({ title: 't', body: 'b', tag: 'x', url: '/' }, undefined, true)).toBe(1)

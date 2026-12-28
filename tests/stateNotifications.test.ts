@@ -34,6 +34,22 @@ it('pushes nothing for a viewed agent, a muted one or an unknown terminal', asyn
     expect(d.pushSend).not.toHaveBeenCalled()
   }
 })
+it('tracks a standalone trust alert only when its observed screen identity is confirmed', async () => {
+  const terminal = { address: 'm/t1', state: 'live', status: null, created_ms: 1, turn: 0 }
+  const getTrayPrompt = vi.fn(async () => 'prompt-a')
+  const notifyCorePane = vi.fn()
+  const notify = bindFunction(source, 'notifyScreenTrust', {
+    getTrayTerminal: () => terminal, coreActivity: () => 'unknown', getTrayPrompt, notifyCorePane,
+  })
+  await notify('m/t1', 'prompt-a')
+  expect(getTrayPrompt).toHaveBeenCalledWith(terminal, true)
+  expect(notifyCorePane).toHaveBeenNthCalledWith(1, 'm/t1', 'needs-you', undefined, {
+    kind: 'question', key: 'm/t1', created: 1, turn: 0, prompt: 'prompt-a',
+  })
+  await notify('m/t1', 'prompt-before-redraw')
+  expect(notifyCorePane).toHaveBeenNthCalledWith(2, 'm/t1', 'needs-you', undefined, undefined)
+})
+
 it('leaves a project task\'s agent waiting for you to the grouped push of what waits for you', async () => {
   const d = coreDelivery({ taskAgent: true })
   await d.notify('m/t1', 'needs-you')
@@ -41,9 +57,15 @@ it('leaves a project task\'s agent waiting for you to the grouped push of what w
 })
 it('a task agent\'s finish waits for its task; a coordinator\'s question is pushed as one, a repeated one not at all', async () => {
   const worker = coreDelivery({ finish: { event: 'task-finished', task: 'CO-1' } })
-  await worker.notify('m/t1', 'finished', 7)
+  const firstFinish = { kind: 'finished', key: 'm/t1', created: 1, turn: 4, stamp: 8 } as const
+  const nextFinish = { ...firstFinish, turn: 5, stamp: 10 }
+  await worker.notify('m/t1', 'finished', 7, firstFinish)
+  await worker.notify('m/t1', 'finished', 9, nextFinish)
   expect(worker.pushSend).not.toHaveBeenCalled()
-  expect(worker.holdFinish).toHaveBeenCalledWith('CO-1', expect.any(Function), undefined, 7)
+  expect(worker.holdFinish).toHaveBeenNthCalledWith(1, 'CO-1', expect.any(Function), undefined, 7)
+  expect(worker.holdFinish).toHaveBeenNthCalledWith(2, 'CO-1', expect.any(Function), undefined, 9)
+  await worker.holdFinish.mock.calls[0]![1]()
+  expect(worker.pushSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source: firstFinish }))
   for (const [types, title] of [[['ask'], 'laptop · Claude blocked'], [['finished'], 'laptop · Claude done'], [['stuck'], null]] as const) {
     const d = coreDelivery({ finish: { event: 'ask', or: 'finished', asks: ['"A"'] }, types: [...types] })
     await d.notify('m/t1', 'finished')

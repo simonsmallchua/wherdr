@@ -96,6 +96,20 @@ focused and recently used (within two minutes). A WebSocket heartbeat renews a
 an idle tab stops renewing it; push resumes when the last lease expires. The global
 Do not disturb setting and notification deduplication still apply.
 
+## Keeping the notification tray current
+
+On Android Chrome, opening or returning to wherdr, reconnecting, and receiving another
+notification give wherdr a chance to check the tray. While wherdr is open it also checks for
+changes made on your other devices. It removes alerts it can confirm are no longer actionable
+and silently updates an existing decision summary to the current count. A dismissed summary
+is not brought back just to change its count. Older alerts without enough information to
+identify the exact item are left alone.
+
+An offline phone cannot confirm that an item was resolved. If wherdr is closed, answering on a
+computer does not immediately update the phone: wherdr does not send a push just to clean up
+the tray. An already-in-flight push can still arrive after you act; if Chrome receives it in
+the background with no other notification showing, Chrome may show its own generic notice.
+
 ## v2 only
 
 In wherdr v2 on Herdr, wherdr also relays `herdr notification show` notices (as a passive Herdr

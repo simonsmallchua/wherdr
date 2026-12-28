@@ -34,7 +34,7 @@ beforeAll(async () => {
   sendTest = (await import('../server/api/push/test.post')).default as unknown as typeof sendTest
   vi.stubGlobal('self', {
     __WB_MANIFEST: [], location: new URL('https://wherdr.example'),
-    registration: { showNotification }, navigator: { setAppBadge },
+    registration: { showNotification, getNotifications: async () => [] }, navigator: { setAppBadge },
     addEventListener: (type: string, fn: (event: unknown) => void) => { handlers[type] = fn },
   })
   await import('../app/service-worker/sw')
@@ -49,13 +49,13 @@ beforeEach(() => { showNotification.mockClear(); setAppBadge.mockClear() })
 afterAll(() => { vi.unstubAllGlobals(); fs.rmSync(dir, { recursive: true, force: true }) })
 
 const images = { icon: '/icons/icon-192.png?v=5', badge: '/icons/badge-96.png' }
-const agentPush = { title: 'Claude needs your input', body: 'Run it?', tag: 'pane-1', url: '/?open=t1', badge: 3 }
+const agentPush = { title: 'Claude needs your input', body: 'Run it?', tag: 'pane-1', url: '/#/a/1', badge: 3 }
 
 describe('the notification a push shows', () => {
   it('normal: the app icon, and the one-colour mark for Android\'s status bar', async () => {
     expect(await push.pushSend(agentPush)).toBe(1)
     expect(showNotification.mock.calls).toEqual([['Claude needs your input',
-      { body: 'Run it?', tag: 'pane-1', renotify: true, ...images, data: { url: '/?open=t1' } }]])
+      { body: 'Run it?', tag: 'pane-1', renotify: true, ...images, data: { url: '/#/a/1', delivery: expect.any(String) } }]])
     // The payload's badge is the app icon's count, not an image.
     expect(setAppBadge).toHaveBeenCalledWith(3)
   })
@@ -63,14 +63,14 @@ describe('the notification a push shows', () => {
   it('test: the same images', async () => {
     expect(await sendTest()).toEqual({ sent: 1 })
     expect(showNotification.mock.calls).toEqual([['wherdr',
-      { body: 'Notifications are working ✓', tag: 'test', renotify: true, ...images, data: { url: '/' } }]])
+      { body: 'Notifications are working ✓', tag: 'test', renotify: true, ...images, data: { url: '/', delivery: expect.any(String) } }]])
   })
 
   it('private: the same images', async () => {
     fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ v: 1, settings: { privateNotifications: '1' } }))
     expect(await push.pushSend(agentPush)).toBe(1)
     expect(showNotification.mock.calls).toEqual([['wherdr',
-      { body: 'An agent needs you', tag: 'pane-1', renotify: true, ...images, data: { url: '/' } }]])
+      { body: 'An agent needs you', tag: 'pane-1', renotify: true, ...images, data: { url: '/', delivery: expect.any(String), private: true } }]])
   })
 })
 

@@ -193,6 +193,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   let queue: Promise<unknown> = Promise.resolve()
   // Told each task's state changes once saved (pmOnState.ts runs the project's command).
   let onStates: ((t: Task, states: TaskStateName[]) => void) | undefined
+  let onTrayChange: (() => void) | undefined
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
     const run = queue.then(async () => {
       await renameTransaction.recover()
@@ -218,29 +219,49 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   // A write during a read leaves that read untrusted. The objects are shared
   // between callers: never change one in place.
   const folders = new Map<string, () => void>()
+  function optional<T>(read: Promise<T>, fallback: T, strict: boolean): Promise<T> {
+    return read.catch((error: NodeJS.ErrnoException) => {
+      if (!strict || error.code === 'ENOENT') return fallback
+      throw error
+    })
+  }
   function cachedFolder<T>(folder: string) {
-    let cache: { at: number, files: Map<string, { mtime: number, size: number, ino: number, value: T | null }>, list: T[] } | null = null
+    type Entry = { mtime: number, size: number, ino: number, value: T }
+    let cache: { at: number, files: Map<string, Entry>, list: T[] } | null = null
     let gen = 0
     folders.set(folder, () => { gen++; if (cache) cache.at = -1 })
-    return async (): Promise<T[]> => {
-      const g = gen, at = (await fs.stat(folder).catch(() => null))?.mtimeMs
+    return async (strict = false): Promise<T[]> => {
+      const g = gen, at = (await optional(fs.stat(folder), null, strict))?.mtimeMs
       if (at === undefined) return []
       if (cache?.at === at) return [...cache.list]
-      const names = (await fs.readdir(folder).catch(() => [] as string[])).filter(n => n.endsWith('.json')).sort()
-      const old = cache?.files, next = new Map<string, { mtime: number, size: number, ino: number, value: T | null }>()
+      const names = (await optional(fs.readdir(folder), null, strict))?.filter(n => n.endsWith('.json')).sort()
+      if (!names) {
+        if (strict) throw new Error('PM folder changed during notification lookup')
+        return []
+      }
+      const old = cache?.files, next = new Map<string, Entry>()
       await Promise.all(names.map(async (n) => {
-        const file = path.join(folder, n), s = await fs.stat(file).catch(() => null)
+        const file = path.join(folder, n), s = await optional(fs.stat(file), null, strict)
         if (!s) return
         const was = old?.get(n)
-        const value = was && was.mtime === s.mtimeMs && was.size === s.size && was.ino === s.ino ? was.value : await readJson<T>(file).catch(() => null)
-        next.set(n, { mtime: s.mtimeMs, size: s.size, ino: s.ino, value })
+        const value = was && was.mtime === s.mtimeMs && was.size === s.size && was.ino === s.ino ? was.value : await optional(readJson<T>(file), null, strict)
+        if (value != null) next.set(n, { mtime: s.mtimeMs, size: s.size, ino: s.ino, value })
       }))
-      cache = { at: g === gen ? at : -1, files: next, list: names.flatMap(n => next.get(n)?.value ?? []) }
-      return [...cache.list]
+      // A partial non-strict read must not become proof that something is gone.
+      const complete = next.size === names.length && g === gen
+      if (strict && !complete) throw new Error('PM files changed during notification lookup')
+      const list = names.flatMap(n => next.get(n)?.value ?? [])
+      cache = { at: complete ? at : -1, files: next, list }
+      return [...list]
     }
   }
   const stale = (file: string) => folders.get(path.dirname(file))?.()
-  const writeJson = async (file: string, data: unknown) => { try { await writeJsonStored(file, data) } finally { stale(file) } }
+  const writeJson = async (file: string, data: unknown) => {
+    const folder = path.dirname(file)
+    try { await writeJsonStored(file, data) } finally { stale(file) }
+    if (file === files.pm || file === files.projects || folder === files.tasks || folder === files.runs
+      || folder === files.workflows || folder === files.coordinators) onTrayChange?.()
+  }
   const runs = cachedFolder<Run>(files.runs)
   const tasks = cachedFolder<Task>(files.tasks)
   // The project's log: the tasks removed, by whom and why (Alfred's own, under MAIN: what the engine did to it).
@@ -336,6 +357,8 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     }
     return out
   }
+  const wakes = async (keepMs?: number, strict = false) =>
+    readQueue((await optional(fs.readFile(files.wakes, 'utf8'), '', strict)).split('\n'), Date.now(), keepMs, strict)
   // In `write` only.
   const appendWakes = async (changed: Wake[]) => {
     if (!changed.length) return
@@ -346,11 +369,13 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       // A cut append left a line without its newline: the next wake starts
       // on a line of its own, never glued to the cut one (both lost).
       const cut = text && !text.endsWith('\n') ? '\n' : ''
-      return fs.appendFile(files.wakes, cut + changed.map(w => JSON.stringify(w) + '\n').join(''), { mode: 0o600 })
+      await fs.appendFile(files.wakes, cut + changed.map(w => JSON.stringify(w) + '\n').join(''), { mode: 0o600 })
+    } else {
+      const ids = new Set(changed.map(w => w.id))
+      const keep = [...readQueue(lines, Date.now(), Date.now() - sinceYesterday(Date.now())).filter(w => !ids.has(w.id)), ...changed]
+      await writeFileAtomic(files.wakes, keep.map(w => JSON.stringify(w) + '\n').join(''))
     }
-    const ids = new Set(changed.map(w => w.id))
-    const keep = [...readQueue(lines, Date.now(), Date.now() - sinceYesterday(Date.now())).filter(w => !ids.has(w.id)), ...changed]
-    await writeFileAtomic(files.wakes, keep.map(w => JSON.stringify(w) + '\n').join(''))
+    onTrayChange?.()
   }
   // Every write but the switch goes through here.
   const write = <T>(fn: () => Promise<T>) => serial(async () => {
@@ -570,8 +595,8 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     return { task, p: p && effectiveProject(p, workspaceOf(p, list)), t: p ? await readWorkflow(p.key, list) : null }
   }
   const snapshot = {
-    projects: readEffectiveProjects, tasks, task: readTask, workflow: (key: string) => readWorkflow(key), automations: readAutomations,
-    coordinator: readCoordinator,
+    enabled, projects: readEffectiveProjects, tasks, runs, task: readTask, workflow: (key: string) => readWorkflow(key),
+    automations: readAutomations, coordinator: readCoordinator, wakes,
     savedWorkflow: (key: string) => KEY_RE.test(key) ? readJson<Template>(workflowFile(key)) : Promise.resolve(null),
     workflowLog: (key: string) => KEY_RE.test(key) ? readLog(workflowLogFile(key)) : Promise.resolve([]),
   }
@@ -611,8 +636,22 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     return { ...renamed, before, base: version, baseRef, owner, affected, references }
   }
 
+  const trayReads: PmTrayReads = {
+    ...snapshot,
+    enabled: async () => {
+      const config = await pm()
+      if (typeof config.enabled !== 'boolean') throw new Error('Unknown project management state')
+      return config.enabled
+    },
+    tasks: () => tasks(true), runs: () => runs(true), wakes: (keepMs) => wakes(keepMs, true),
+  }
+
   return {
     files,
+    // The authoritative reads never use a partial task, run, or wake read as proof.
+    // Queue them between writes, beyond the workflow rename reader barrier.
+    trayRead: <T>(fn: (store: PmTrayReads) => Promise<T>) => serial(() => fn(trayReads)),
+    onTrayChange: (notify: () => void) => { onTrayChange = notify },
     overview: (): Promise<PmOverview> => read(async () => {
       const list = await projects(), all = await streaks()
       const out: PmOverview = { enabled: await enabled(), projects: effectiveProjects(list), templates: await templates() }
@@ -723,12 +762,15 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       const logFile = workflowLogFile(owner.key), log = await readJson<WorkflowRenameLog>(logFile)
       const line = { at, by, version, changes: Object.entries(next.renames).map(([from, to]) => `${from} → ${to}`), ...(said ? { said } : {}) }
       const retiredTypes = [...new Set([...(log?.retiredTypes ?? []), ...Object.keys(next.renames)])]
-      await renameTransaction.commit([
-        { file: workflowFile(owner.key), data: { ...next.template, version } },
-        ...next.references,
-        { file: logFile, data: { ...log, v: 1, entries: [...(log?.entries ?? []), line].slice(-200), retiredTypes } },
-        { file: coordinatorFile(owner.key), data: recordWorkflowAnswer(record, renameProposalAnswer(proposal, 'accepted', at)) },
-      ], active)
+      try {
+        await renameTransaction.commit([
+          { file: workflowFile(owner.key), data: { ...next.template, version } },
+          ...next.references,
+          { file: logFile, data: { ...log, v: 1, entries: [...(log?.entries ?? []), line].slice(-200), retiredTypes } },
+          { file: coordinatorFile(owner.key), data: recordWorkflowAnswer(record, renameProposalAnswer(proposal, 'accepted', at)) },
+        ], active)
+      } finally { folders.get(files.tasks)?.() }
+      onTrayChange?.()
       return { id: next.template.id, version }
     }),
     closeWorkflowRenameProposal: (key: string, proposalId: string, outcome: 'refused' | 'outdated: the template changed since, propose again') => write(async () => {
@@ -811,6 +853,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       await writeJson(logFile, { v: 1, entries: [...entries, { at: Date.now(), by, text: showIds(await readProjects(), text), task: t.id }].slice(-500) })
       const file = path.join(files.tasks, `${t.id}.json`)
       await fs.rm(file, { force: true }).finally(() => stale(file))
+      onTrayChange?.()
     }),
     projectLog,
     logProject: (key: string, entry: Omit<ProjectLogEntry, 'at'>) => write(async () => {
@@ -845,7 +888,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       return next
     }),
     // keepMs: ended wakes as old as this (default a day; the file keeps two).
-    wakes: async (keepMs?: number) => readQueue((await fs.readFile(files.wakes, 'utf8').catch(() => '')).split('\n'), Date.now(), keepMs),
+    wakes: (keepMs?: number) => wakes(keepMs),
     // Appends the changed wakes; the file is rewritten (atomically) once it holds many old lines.
     saveWakes: (changed: Wake[]) => write(() => appendWakes(changed)),
     // A change of one wake as it is on disk, in the store's queue (reasons added meanwhile stay). null back: nothing is saved.
@@ -1222,6 +1265,17 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       return { id: id!, version: await saveVersioned(file, path.join(files.templateLog, `${id}.json`), t as Template, old, by, said) }
     }),
   }
+}
+
+export interface PmTrayReads {
+  enabled: () => Promise<boolean>
+  tasks: () => Promise<Task[]>
+  runs: () => Promise<Run[]>
+  projects: () => Promise<Project[]>
+  task: (id: unknown) => Promise<Task | null>
+  workflow: (key: string) => Promise<Template | null>
+  coordinator: (key: string) => Promise<CoordinatorRecord | null>
+  wakes: (keepMs?: number) => Promise<Wake[]>
 }
 
 export type PmStore = ReturnType<typeof createPmStore>

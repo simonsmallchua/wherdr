@@ -1,6 +1,7 @@
 // Global app state: live agents (WebSocket /ws/events), device
 // settings, lock, API calls. Module singletons (client app).
 import { createSocketProbe } from '~/utils/socketProbe'
+import { refreshNotificationTray } from '~/utils/notificationTray'
 import { DESK_QUERY, SIDE_PANEL_QUERY, SLIM_QUERY, TABLET_QUERY, provesHardwareKeyboard } from '~/utils/layoutMode'
 import type { AppConfig, AuthStatus, HerdrState, MachineConfig, MachineInfo, Pane, Quotas } from '#shared/types'
 import { LOCAL, splitId } from '#shared/ids'
@@ -685,6 +686,7 @@ export function connectEvents() {
     clearTimeout(evHandshake)
     evRetry = 0
     eventsOpen.value = true
+    refreshNotificationTray()
     evFirst = setTimeout(() => {
       if (evWs === ws) { try { ws.close() } catch { /* ignore */ } }
     }, 8000)
@@ -712,7 +714,12 @@ export function connectEvents() {
       // Real traffic (state or settings): the socket proved itself live.
       clearTimeout(evFirst)
       if (data?.type === 'restarting') { noteRestart(); return }
-      if (data?.type === 'settings') { settingsSync.receive(data.settings || {}); return }
+      if (data?.type === 'push-tray-changed') { refreshNotificationTray(); return }
+      if (data?.type === 'settings') {
+        settingsSync.receive(data.settings || {})
+        if (data.settings?.privateNotifications === '1') refreshNotificationTray()
+        return
+      }
       if (data?.type === 'ui-open') { if (typeof data.pane === 'string' && (data.show === undefined || data.show === 'card' || data.show === 'panel') && typeof data.by === 'string' && isAppLink(data.link)) uiOpenRequest.value = data; return }
       if (data?.type === 'ui-show') { if (typeof data.pane === 'string' && typeof data.by === 'string' && typeof data.arg === 'string' && parseShowLine(`show ${data.what} ${data.arg}`)) uiShowRequest.value = data; return }
       // Lock turned off: the server dropped every push subscription, this device posts its own again.
@@ -725,6 +732,16 @@ export function connectEvents() {
       if (!state) { if (got.ready === false) noteRestart(); return }
       evFed = true
       if (!evOld) setNetDown(false)
+      // Ignore preview-only traffic while a terminal streams. Exact resolution
+      // stays server-owned; this only wakes the worker on alert-related changes.
+      if (state.ok && (
+        !fullState.ok || state.panes.length !== fullState.panes.length
+        || state.panes.some((p, i) => {
+          const prev = fullState.panes[i]
+          return !prev || p.id !== prev.id || p.status !== prev.status || p.stateSeq !== prev.stateSeq
+            || p.since !== prev.since || p.pendingPrompt !== prev.pendingPrompt || p.prompt?.question !== prev.prompt?.question
+        })
+      )) refreshNotificationTray()
       fullState = state
       allSessionsState.value = fullState
       herdrState.value = state

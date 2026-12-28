@@ -39,6 +39,7 @@ import { summaryTick } from '../utils/pmSummary'
 import { Holds } from '../utils/pmHold'
 import { runOnState } from '../utils/pmOnState'
 import { resumeFirst } from '../utils/coordinatorFirst'
+import { announceTrayChange } from '../utils/state'
 
 // Under Nitro's 30 s shutdown and the updater's wait before it kills the server.
 const MERGE_WAIT_MS = 20_000
@@ -61,6 +62,7 @@ const every = (name: string, ms: number, fn: (doing: (what: string) => void) => 
 }
 
 export default defineNitroPlugin((nitroApp) => {
+  pmStore().onTrayChange(announceTrayChange)
   // A project's On state change command, in the background (pmOnState.ts).
   pmStore().onStateChanges((t, states) => { void runOnState({ ...coreAdminDeps(), store: pmStore() }, t, states).catch(() => {}) })
   onFirstVisit((terminal) => { void visitedWoken(pmStore(), terminal).catch(() => {}) })

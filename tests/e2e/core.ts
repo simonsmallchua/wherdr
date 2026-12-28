@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pdfAuthDb, pdfSession } from './pdfAuth.mjs'
 import fixture from '../fixtures/core-0.1.16.json' with { type: 'json' }
+import type { CoreEvent } from '../../shared/coreEvents'
 
 export { fixture }
 export interface Call { id: number, method: string, params?: any }
@@ -25,7 +26,9 @@ function frame(channel: number, payload: Buffer) {
 }
 
 async function freePort() {
-  for (let port = 7690; port <= 7699; port++) {
+  const fixed = process.env.E2E_PORT === undefined ? null : Number(process.env.E2E_PORT)
+  if (fixed !== null && (!Number.isInteger(fixed) || fixed < 7690 || fixed > 7699)) throw new Error('Invalid isolated E2E_PORT')
+  for (let port = fixed ?? 7690; port <= (fixed ?? 7699); port++) {
     const probe = createServer()
     const free = await new Promise<boolean>((resolve) => {
       probe.once('error', () => resolve(false))
@@ -37,7 +40,7 @@ async function freePort() {
 }
 
 // seed: writes files into the data folder before the server starts.
-export async function startCore(answer: Answer = () => undefined, seed?: (data: string) => Promise<void>) {
+export async function startCore(answer: Answer = () => undefined, seed?: (data: string) => Promise<void>, env?: NodeJS.ProcessEnv) {
   const data = await mkdtemp(join(tmpdir(), 'core-e2e-'))
   const socketPath = join(data, 'core.sock')
   await writeFile(join(data, 'auth.json'), JSON.stringify(pdfAuthDb))
@@ -45,7 +48,7 @@ export async function startCore(answer: Answer = () => undefined, seed?: (data: 
   await seed?.(data)
   const port = await freePort()
   const server = spawn(process.execPath, ['.output/server/index.mjs'], {
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: data, HC_SOCKET: socketPath, HERDR_WEB_MACHINES: 'off' },
+    env: { ...process.env, ...env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: data, HC_SOCKET: socketPath, HERDR_WEB_MACHINES: 'off' },
     stdio: 'ignore',
   })
   // One-shot JSON-RPC calls, then the calls of the framed (event and terminal) connection.
@@ -62,6 +65,8 @@ export async function startCore(answer: Answer = () => undefined, seed?: (data: 
   }
   // The server's SIGTERM in teardown can reset a socket: not a test failure.
   const sockets = new Set<Socket>()
+  const subscribers = new Set<Socket>()
+  let seq = 1
   const core = createServer((socket) => {
     sockets.add(socket)
     socket.on('error', () => {})
@@ -76,7 +81,13 @@ export async function startCore(answer: Answer = () => undefined, seed?: (data: 
       const call = JSON.parse(head.subarray(0, end).toString()) as Call
       if (call.method !== 'hello' || !call.params?.framed) {
         calls.push(call)
-        socket.end(JSON.stringify({ jsonrpc: '2.0', id: call.id, result: reply(call) }) + '\n')
+        const result = reply(call)
+        const response = JSON.stringify({ jsonrpc: '2.0', id: call.id, result }) + '\n'
+        if (call.method === 'events.subscribe' && result && typeof result === 'object' && 'terminals' in result) {
+          subscribers.add(socket)
+          socket.once('close', () => subscribers.delete(socket))
+          socket.write(response)
+        } else socket.end(response)
         return
       }
       socket.write(JSON.stringify({ jsonrpc: '2.0', id: call.id, result: { ...fixture.hello, framed: true } }) + '\n')
@@ -108,6 +119,11 @@ export async function startCore(answer: Answer = () => undefined, seed?: (data: 
     url,
     calls,
     framed,
+    coreEventsReady: () => subscribers.size > 0,
+    event(params: Omit<CoreEvent, 'seq'>) {
+      const message = JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { ...params, seq: ++seq } }) + '\n'
+      for (const socket of subscribers) socket.write(message)
+    },
     // Signed in with the test passkey session, then on `path` of the app.
     async open(page: Page, path = '/') {
       await page.context().addCookies([{ name: 'hw_session', value: pdfSession(), url }])

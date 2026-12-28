@@ -31,25 +31,28 @@ import { Holds, type Release } from './pmHold'
 import { noteTaskError } from './pmSentinel'
 import { wakeCoordinators } from './pmWakes'
 import { mergeAfterWake, mergeHold, mergeWaits } from '../../shared/pm/mergeQueue'
-import type { PmStore } from './pmStore'
+import type { PmStore, PmTrayReads } from './pmStore'
 import { dismiss, hideOf, readHidden, show as showHidden, snooze, snoozeEnd, writeHidden } from '../../shared/pm/reviewHide'
 import { patchSettings, readSettings } from './settings'
 import { archiveDays, archiveDue, archivedMatch, archivedText, doneAt } from '../../shared/pm/archive'
 
 const planOf = (t: Template | null, task: Task, p?: Project) => (t ? taskPlan(t, task, p) : [])
 
+type BoardReads = Pick<PmTrayReads, 'projects' | 'workflow' | 'runs' | 'tasks'>
+
 // only: the projects whose workflow is read (all by default).
-async function templatesOf(read: Pick<PmStore, 'workflow'>, projects: Project[], only?: Set<string>) {
+async function templatesOf(read: Pick<BoardReads, 'workflow'>, projects: Project[], only?: Set<string>) {
   return new Map(await Promise.all(projects.filter(p => !only || only.has(p.key)).map(async p => [p.key, await read.workflow(p.key)] as const)))
 }
 
 interface BoardPlans { projects: Project[], templates: Map<string, Template | null>, runs: Run[] }
 // pick: the projects whose tasks and workflow are read, chosen from all of them (all by default).
-const boardRecords = (store: PmStore, pick?: (projects: Project[]) => Set<string>) => store.readWorkflowSnapshot(async (read) => {
+async function readBoardRecords(read: BoardReads, pick?: (projects: Project[]) => Set<string>) {
   const projects = await read.projects(), keys = pick?.(projects)
-  const [templates, tasks, runs] = await Promise.all([templatesOf(read, projects, keys), read.tasks(), store.runs()])
+  const [templates, tasks, runs] = await Promise.all([templatesOf(read, projects, keys), read.tasks(), read.runs()])
   return { projects, keys, templates, tasks: keys ? tasks.filter(t => keys.has(t.project)) : tasks, runs }
-})
+}
+const boardRecords = (store: PmStore, pick?: (projects: Project[]) => Set<string>) => store.readWorkflowSnapshot(read => readBoardRecords(read, pick))
 
 // What the mechanic last read of each task's PR (prNow), for the cards' status
 // line. In memory: read again within a minute of a restart.
@@ -115,6 +118,12 @@ function boardProject(p: Project, t: Template | null | undefined, known: Machine
   const machines = allowedMachines(p).length > 1 ? machinesOf(p, known) : undefined
   const plans = t ? Object.keys(t.taskTypes).map(type => ({ id: type, steps: planSteps(t, { type }, p.base) })) : []
   return { key: p.key, ...(p.kind ? { kind: p.kind } : {}), ...(p.workspace ? { workspace: p.workspace } : {}), ...(p.base ? { base: p.base } : {}), ...(p.label ? { label: p.label } : {}), ...(p.aliases ? { aliases: p.aliases } : {}), ...(p.color ? { color: p.color } : {}), name: p.name, columns: boardColumns(plans.map(x => x.steps)), types: isWorkspace(p) ? [{ id: FEATURE, plan: '' }] : plans.map(x => ({ id: x.id, plan: x.steps.map(s => s.id).join(' → '), weight: weightText(weightOf(t, { type: x.id })) })), ...(machines ? { machines } : {}) }
+}
+
+// The board's decision inputs, read under the caller's snapshot.
+export async function decisionBoard(read: BoardReads) {
+  const records = await readBoardRecords(read), { projects, tasks } = records
+  return { projects, tasks, cards: await listedCards(cardsOf(records, boardTasks(boardOrder(tasks)), [])) }
 }
 
 // known: the machines wherdr knows, to name those a project allows.

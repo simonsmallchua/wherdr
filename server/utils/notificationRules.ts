@@ -10,8 +10,11 @@ export const notificationPresence = new NotificationPresence()
 let lastRules: string | null | undefined
 
 export async function notificationAllowed(event: NotificationEvent, state: Pick<HerdrState, 'workspaces'>,
-  pane?: Pick<Pane, 'id' | 'workspace'>, fallback?: NotificationSource): Promise<boolean> {
-  const rules = await loadSettings().then(s => (lastRules = s.notificationRules ?? null), () => lastRules)
+  pane?: Pick<Pane, 'id' | 'workspace'>, fallback?: NotificationSource, strict = false): Promise<boolean> {
+  const rules = await loadSettings().then(s => (lastRules = s.notificationRules ?? null), (error) => {
+    if (strict) throw error
+    return lastRules
+  })
   if (rules === undefined) return false
   const settings = parseNotificationSettings(rules)
   const machine = pane ? machineOfPane(pane.id) : null
@@ -31,5 +34,5 @@ export async function notificationAllowed(event: NotificationEvent, state: Pick<
 
 // A project's own push (what waits for the user, a coordinator not answering):
 // its coordinator's exception decides (None, a timed mute…), else the default.
-export const projectNotificationAllowed = (project: string, event: NotificationEvent) =>
-  notificationAllowed(event, { workspaces: [] }, undefined, { machine: '', project, coordinator: coordinatorTarget(project) })
+export const projectNotificationAllowed = (project: string, event: NotificationEvent, strict = false) =>
+  notificationAllowed(event, { workspaces: [] }, undefined, { machine: '', project, coordinator: coordinatorTarget(project) }, strict)

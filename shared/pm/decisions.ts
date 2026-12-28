@@ -105,6 +105,11 @@ export function decisionsOf({ cards, tasks, coordinators, wakes, asks = [], now 
   return out.sort((a, b) => rank(a) - rank(b) || Number(!!b.recommend) - Number(!!a.recommend) || a.at - b.at)
 }
 
+export function decisionPushTitle(count: number, lang: 'en' | 'fr'): string {
+  if (lang === 'fr') return count === 1 ? '1 décision t’attend' : `${count} décisions t’attendent`
+  return count === 1 ? '1 decision waits for you' : `${count} decisions wait for you`
+}
+
 // One push for what is new since the last one; null when nothing is new.
 // The same tag replaces the previous push on the phone.
 export function decisionsPush(ds: Decision[], told: Set<string>): { title: string, titleFr: string, body: string } | null {
@@ -112,8 +117,8 @@ export function decisionsPush(ds: Decision[], told: Set<string>): { title: strin
   if (!fresh.length) return null
   const n = ds.length
   return {
-    title: n === 1 ? '1 decision waits for you' : `${n} decisions wait for you`,
-    titleFr: n === 1 ? '1 décision t’attend' : `${n} décisions t’attendent`,
+    title: decisionPushTitle(n, 'en'),
+    titleFr: decisionPushTitle(n, 'fr'),
     body: [...fresh.slice(0, 3).map(d => `${d.task ?? d.project}: ${d.text.slice(0, 80)}`), ...(fresh.length > 3 ? [`+${fresh.length - 3} more`] : [])].join('\n'),
   }
 }

@@ -33,17 +33,21 @@ const askAllowed = (task: Pick<Task, 'machine' | 'project'>) =>
 const pushNotify: Notify = (task, n, shown, again) => pushSend({
   title: `${shown} needs you now${again ? ' (again)' : ''}`, body: `${task.title}: ${n.kind}${n.url ? ` ${n.url}` : ''}`.slice(0, 200),
   tag: `pm-needs-human-${task.id}`, url: `/#/board?task=${encodeURIComponent(task.id)}`,
+  source: { kind: 'needs-human', key: task.id, occurrence: String(n.at) },
 })
+
+// One that is done, stopped, archived or parked, or whose step moved on, is over.
+export const pendingNeedsHuman = (task: Task) =>
+  !task.step?.done && !task.stopped && !task.archived && !task.parked ? needsHumanOpen(task) : undefined
 
 // The pushes due: noted on the task before sending, so a failure never repeats one.
 // Whether it went is noted too: its agent's finish and the grouped push give way to it only then.
-// One that is done, stopped, archived or parked, or whose step moved on, is over.
 export async function needsHumanTick(store: PmStore, now = Date.now(), notify: Notify = pushNotify, allow: (task: Task) => Promise<boolean> = askAllowed) {
   const projects = await store.projects()
   for (const task of await store.tasks()) {
     const n = task.needsHuman
     if (!n) continue
-    if (task.step?.done || task.stopped || task.archived || task.parked || !needsHumanOpen(task)) { await store.logTask({ ...task, needsHuman: undefined }, 'engine', `needs a person: over (${n.kind})`); continue }
+    if (!pendingNeedsHuman(task)) { await store.logTask({ ...task, needsHuman: undefined }, 'engine', `needs a person: over (${n.kind})`); continue }
     if (!needsHumanDue(n, now)) continue
     const allowed = await allow(task).catch(() => false)
     await store.saveTask({ ...task, needsHuman: { ...n, pushed: n.pushed + 1, ...(allowed ? { told: true as const } : {}) } })

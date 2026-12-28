@@ -31,11 +31,13 @@ import { coordinatorKey, handledBy } from '../../shared/pm/workspace'
 import { typingInto } from './terminalTurns'
 import { answerWake, noticeLines } from './pmReply'
 
-export interface WakeDeps extends CoreAdminDeps { store: PmStore, notify?: (title: string, body: string, project: string) => Promise<unknown> }
+export interface WakeDeps extends CoreAdminDeps { store: PmStore, notify?: (title: string, body: string, project: string, wakeId: string) => Promise<unknown> }
 const newId = () => randomUUID().replace(/-/g, '').slice(0, 8)
 
-const pushNotify = async (title: string, body: string, project: string) =>
-  await projectNotificationAllowed(project, 'stuck') ? pushSend({ title, body, tag: `pm-wake-${project}`, url: '/#/board' }) : 0
+const pushNotify = async (title: string, body: string, project: string, wakeId: string) =>
+  await projectNotificationAllowed(project, 'stuck')
+    ? pushSend({ title, body, tag: `pm-wake-${project}`, url: '/#/board', source: { kind: 'wake', key: project, occurrence: wakeId } })
+    : 0
 
 // What herdr-core says of the coordinator's terminal; null: unknown this tick.
 async function statusOf(deps: WakeDeps, terminal: string | undefined): Promise<CoordStatus | null> {
@@ -216,7 +218,7 @@ export async function wakeTick(deps: WakeDeps, now = Date.now()) {
     }
     await store.saveWakes(r.changed)
     if (r.deliver && r.changed.some(w => w.id === r.deliver!.id && w.deliveredAt)) sent.push(key)
-    if (r.notify) await (deps.notify ?? pushNotify)(`${shown(key)}: the coordinator is not answering`, showIds(projects, `Wake ${r.notify.id} got no ack after two tries: ${r.notify.reasons[0]?.slice(0, 120) ?? ''}`), key).catch(() => {})
+    if (r.notify) await (deps.notify ?? pushNotify)(`${shown(key)}: the coordinator is not answering`, showIds(projects, `Wake ${r.notify.id} got no ack after two tries: ${r.notify.reasons[0]?.slice(0, 120) ?? ''}`), key, r.notify.id).catch(() => {})
   }
   await restCoordinators(deps, now)
   return sent

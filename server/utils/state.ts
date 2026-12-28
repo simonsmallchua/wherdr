@@ -8,6 +8,10 @@ import { coordinatorTarget, type NotificationEvent } from '../../shared/notifica
 import { readCoreState, staleCoreDocs, useCoreSession } from './readCoreState'
 import { CoreSession } from './coreSession'
 import { type CoreAlertKind, createCoreAlerts } from './coreAlerts'
+import { coreActivity, seenTurn, type CoreTerminal } from '../../shared/coreInventory'
+import { asksTrust, readCoreScreen } from './coreScreen'
+import { coreScreens } from './coreScreenDeps'
+import type { TraySource } from '../../shared/pushTray'
 import { notificationAllowed } from './notificationRules'
 import { DATA_DIR, HOME, NOTIFY_SETTLE_MS, POLL_MS, log } from './env'
 import { sleep } from './herdr'
@@ -92,6 +96,20 @@ function broadcastState() {
     try { c.send(stateJson) }
     catch { /* client gone */ }
   }
+}
+
+const trayChanged = JSON.stringify({ type: 'push-tray-changed' })
+let trayTimer: ReturnType<typeof setTimeout> | undefined
+// Clients fetch authoritative statuses only if their browser has tray items.
+export function announceTrayChange() {
+  if (trayTimer || !eventClients.size) return
+  trayTimer = setTimeout(() => {
+    trayTimer = undefined
+    for (const c of eventClients.values()) {
+      try { c.send(trayChanged) } catch { /* client gone */ }
+    }
+  }, 100)
+  trayTimer.unref?.()
 }
 
 // The server is stopping (a restart for an update): open pages keep what they
@@ -192,7 +210,14 @@ export const heldMessages: ReturnType<typeof createHeld> = createHeld((p, q) => 
 // ---------------------------------------------------------------- poll
 export async function poll() {
   lastCorePoll = Date.now()
-  state = await readCoreState(state)
+  const previous = state
+  const current = await readCoreState(previous)
+  const prevMachines = previous.machines
+  const machines = current.machines
+  const connectivityChanged = current.ok !== previous.ok || machines?.length !== prevMachines?.length
+    || machines?.some((m, i) => m.key !== prevMachines?.[i]?.key || m.status !== prevMachines?.[i]?.status)
+  state = current
+  if (connectivityChanged) announceTrayChange()
   // Core unreadable (its panes are the last known, none at startup): nothing is dropped.
   if (state.ok !== false) heldMessages.apply(state.panes)
   // The app's messages typed there lately: their "Not sent" records go (delivered.ts).
@@ -209,7 +234,14 @@ export async function poll() {
   // A task's question or permission gone from its agent leaves Tasks to review now (pmMechanic.ts).
   if (state.ok !== false) { const panes = state.panes; void import('./pmMechanic').then(m => m.clearGoneWaits(pmStore(), panes)).catch(() => {}) }
   const json = JSON.stringify(state)
-  if (json !== stateJson) { stateJson = json; broadcastState() }
+  if (json !== stateJson) {
+    stateJson = json
+    broadcastState()
+    if (state.panes.length < previous.panes.length || state.panes.some((p, i) => {
+      const prior = previous.panes[i]
+      return p.prompt?.identity !== prior?.prompt?.identity || (p.prompt?.identity && p.id !== prior?.id)
+    })) announceTrayChange()
+  }
 }
 
 // ---------------------------------------------------------------- core events
@@ -221,6 +253,36 @@ let stopped = false
 let lastCorePoll = 0
 let coreSession: CoreSession | null = null
 let coreAlerts: ReturnType<typeof createCoreAlerts> | null = null
+
+// A disconnected session has no authoritative terminals. For a remote, core can
+// keep the last known terminal while that machine is away, so don't use it then.
+export function getTrayTerminal(address: string) {
+  const slash = address.indexOf('/')
+  if (slash !== -1) {
+    const host = address.slice(0, slash)
+    if (state.ok !== true || !state.machines?.some(m => !m.local && m.label === host && m.status === 'online')) return
+  }
+  return coreSession?.get(address)
+}
+
+function sameTrayOccurrence(before: CoreTerminal, after?: CoreTerminal) {
+  return !!after && before.created_ms === after.created_ms && before.turn === after.turn &&
+    before.status_ms === after.status_ms && before.status?.state === after.status?.state && before.status?.msg === after.status?.msg
+}
+
+// A screen is authoritative only for the same live core occurrence after the
+// read. An unavailable or unrecognized screen never proves a prompt is gone.
+export async function getTrayPrompt(terminal: CoreTerminal, screenTrust = false) {
+  const p = state.panes.find(p => p.coreAddress === terminal.address)
+  const activity = coreActivity(terminal)
+  if (!p || (screenTrust ? p.agent !== 'claude' : activity !== 'blocked' && activity !== 'error')) return
+  const text = await coreScreens().fresh(p).catch(() => '')
+  const current = getTrayTerminal(terminal.address)
+  if (!text || current?.state !== 'live' || current.parent || !sameTrayOccurrence(terminal, current)) return
+  const screen = readCoreScreen(text, p.agent, screenTrust ? undefined : 'blocked')
+  if (screenTrust && !asksTrust(text)) return screen.interaction === 'input' ? null : undefined
+  return screen.interaction === 'native' ? screen.choices?.identity : undefined
+}
 // Core events come in bursts (a streaming agent, a resize): each poll is still
 // debounced by `debounceMs`, and two event polls start at least `gapMs` apart,
 // so a burst does not broadcast the whole state many times a second. One poll
@@ -262,10 +324,22 @@ export function startPolling() {
   onSubmittingChange(scheduleCorePoll)
   const endpoint = process.env.HC_SOCKET
   if (endpoint) {
-    coreAlerts = createCoreAlerts({ settleMs: NOTIFY_SETTLE_MS, current: a => coreSession?.get(a), send: (a, k, since) => { notifyCorePane(a, k, since).catch(e => log('notification:', e.message)) } })
+    coreAlerts = createCoreAlerts({
+      settleMs: NOTIFY_SETTLE_MS, current: a => coreSession?.get(a),
+      send: (a, k, since, source) => { notifyCorePane(a, k, since, source).catch(e => log('notification:', e.message)) },
+    })
     coreSession = new CoreSession({ endpoint,
-      onEvent: (e, before, after) => coreAlerts?.onEvent(e, before, after),
-      onChange: (what) => { if (what !== 'terminal') staleCoreDocs(); scheduleCorePoll() },
+      onEvent: (e, before, after) => {
+        coreAlerts?.onEvent(e, before, after)
+        if (before
+          ? !sameTrayOccurrence(before, after) || (after && before.labels !== after.labels && seenTurn(before) !== seenTurn(after))
+          : after) announceTrayChange()
+      },
+      onChange: (what) => {
+        if (what !== 'terminal') staleCoreDocs()
+        if (what === 'snapshot') announceTrayChange()
+        scheduleCorePoll()
+      },
       onStatus: scheduleCorePoll,
       statusTime: a => hcCall<{ status_ms?: number | null }>('terminal.get', { terminal: a }, 3000).then(t => t?.status_ms) })
     useCoreSession(coreSession)
@@ -287,6 +361,8 @@ export function stopPolling() {
   useCoreSession(null)
   corePolls.cancel()
   if (pollTimer) clearTimeout(pollTimer)
+  if (trayTimer) clearTimeout(trayTimer)
+  trayTimer = undefined
 }
 
 // ---------------------------------------------------------------- notifications
@@ -326,15 +402,29 @@ function notifyScreenQuestions(coreStatus: Map<string, string | null | undefined
     if (seen?.asked !== asked) screenAsked.set(p.id, seen = { asked, at: now })
     if (seen.sent || now - seen.at < SCREEN_ASK_MS) continue
     seen.sent = true
-    notifyCorePane(p.coreAddress!, 'needs-you').catch(e => log('notification:', e.message))
+    notifyScreenTrust(p.coreAddress!, asked).catch(e => log('notification:', e.message))
   }
   for (const id of screenAsked.keys()) if (!state.panes.some(p => p.id === id)) screenAsked.delete(id)
+}
+
+async function notifyScreenTrust(address: string, asked: string) {
+  const t = getTrayTerminal(address)
+  let source: TraySource | undefined
+  // Without a core status stamp, track only a freshly verified native prompt
+  // on an exact generation and turn. Otherwise preserve the untracked alert.
+  if (t?.state === 'live' && !t.parent && coreActivity(t) === 'unknown' &&
+    t.created_ms !== undefined && t.created_ms > 0 && Number.isFinite(t.created_ms) &&
+    t.turn !== undefined && Number.isSafeInteger(t.turn) && t.turn >= 0 &&
+    await getTrayPrompt(t, true) === asked) {
+    source = { kind: 'question', key: address, created: t.created_ms, turn: t.turn, prompt: asked }
+  }
+  await notifyCorePane(address, 'needs-you', undefined, source)
 }
 
 // The agent's last message, whole.
 const lastSaid = async (p: Pane) => (await transcripts.chat(p)).items?.findLast(i => i.role === 'assistant' && i.text.trim())?.text ?? ''
 
-async function notifyCorePane(address: string, kind: CoreAlertKind, since?: number) {
+async function notifyCorePane(address: string, kind: CoreAlertKind, since?: number, source?: TraySource) {
   const p = state.panes.find(x => x.coreAddress === address)
   if (!p) return
   // Before anything is left out: a turn seen on screen is told too.
@@ -348,13 +438,22 @@ async function notifyCorePane(address: string, kind: CoreAlertKind, since?: numb
   const ws = state.workspaces.find(w => w.id === p.workspace)
   const where = [ws && ws.label, notificationTitle(p.title)].filter(Boolean).join(' · ')
   const on = state.machines && state.machines.length > 1 && p.machine ? `${state.machines.find(m => m.key === p.machine)?.label ?? p.machine} · ` : ''
+  if (source?.kind === 'question' && !source.prompt) {
+    const current = getTrayTerminal(address)
+    if (current && current.status_ms === source.stamp && current.turn === source.turn && current.created_ms === source.created) {
+      const prompt = await getTrayPrompt(current)
+      if (prompt) source = { ...source, prompt }
+    }
+    if (isViewed(p.id)) return
+  }
+  const traySource = source
   const send = async () => {
     // What it counts as says what it is told as: a question switched off is a plain finish.
     const as = await allowed(event) ? event : or && await allowed(or) ? or : null
     if (!as) return
     const { title, titleFr } = agentNotificationTitle(as === 'ask' ? 'blocked' : 'done', `${on}${coordinator?.name || agentLabel(p.agent)}`)
     const badge = state.panes.filter(x => x.status === 'blocked' || x.status === 'done').length
-    const sent = await pushSend({ title, titleFr, body: where || p.id, tag: `pane-${p.id}`, url: `/#/a/${encodeURIComponent(p.id)}`, badge })
+    const sent = await pushSend({ title, titleFr, body: where || p.id, tag: `pane-${p.id}`, url: `/#/a/${encodeURIComponent(p.id)}`, badge, source: traySource })
     return sent ? as : undefined
   }
   // Held: the switches and exceptions as they are when it goes.

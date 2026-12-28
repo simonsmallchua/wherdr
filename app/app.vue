@@ -3,6 +3,7 @@
 // (agent, settings), windows, lock screen, network banner.
 import { en, fr } from '@nuxt/ui/locale'
 import { isConversationPath } from '~/utils/settingsPanel'
+import { refreshNotificationTray } from '~/utils/notificationTray'
 
 setToaster(useToast())
 const route = useRoute()
@@ -32,6 +33,7 @@ useHead({
 // is back after the network dropped.
 function recoverSockets() {
   if (document.hidden) return
+  refreshNotificationTray()
   pageVisible.value = true
   socketWake.value++
   void recoverEvents()
@@ -81,6 +83,8 @@ onMounted(() => {
   window.addEventListener('drop', blockFileDrop)
   registerServiceWorker()
   if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('controllerchange', refreshNotificationTray)
+    refreshNotificationTray()
     // A tap on a notification while the app is open: the SW asks us to go there.
     navigator.serviceWorker.addEventListener('message', (e) => {
       if (e.data && e.data.type === 'navigate' && e.data.url) {
@@ -111,6 +115,7 @@ onUnmounted(() => {
   window.removeEventListener('dragover', blockFileDrop)
   window.removeEventListener('drop', blockFileDrop)
   unbindCopyOnSelect?.()
+  navigator.serviceWorker?.removeEventListener('controllerchange', refreshNotificationTray)
   clearInterval(leaseTimer)
   clearInterval(notificationHeartbeat)
   for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart']) window.removeEventListener(event, noteNotificationActivity)

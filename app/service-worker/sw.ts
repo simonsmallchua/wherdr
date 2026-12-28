@@ -7,14 +7,13 @@
 
 import { networkFirst } from './networkFirst'
 import { APP_START_CACHE, readAppStart } from '../../shared/appStart'
+import { createNotificationTray, notificationUrl, TRAY_CACHE } from './notificationTray'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 interface SwGlobal {
   __WB_MANIFEST: Array<{ url: string, revision: string | null } | string>
   location: Location
-  registration: {
-    showNotification: (title: string, opts: Record<string, unknown>) => Promise<void>
-  }
+  registration: ServiceWorkerRegistration
   clients: {
     claim: () => Promise<void>
     matchAll: (opts: Record<string, unknown>) => Promise<Array<{ url: string, postMessage: (m: unknown) => void, focus: () => Promise<unknown> }>>
@@ -25,6 +24,7 @@ interface SwGlobal {
   addEventListener: (type: string, fn: (e: any) => void) => void
 }
 const sw = self as unknown as SwGlobal
+const notificationTray = createNotificationTray(sw.registration, sw.location.origin, sw.navigator)
 
 const CACHE = 'wherdr-v1'
 // Silent server: the cached copy past this delay (see networkFirst.ts).
@@ -47,15 +47,15 @@ sw.addEventListener('install', (e) => {
 })
 
 sw.addEventListener('message', (e) => {
-  if (e.data && e.data.type === 'skip-waiting') sw.skipWaiting()
+  if (e.data?.type === 'skip-waiting') sw.skipWaiting()
+  if (e.data?.type === 'push-tray-changed') e.waitUntil(notificationTray.reconcile())
 })
 
 sw.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    // wherdr-asr-* holds the on-device dictation models and runtimes (100 MB
-    // to 1 GB): clearing them on each update would download them again. The
-    // device's app start choice stays too.
-    for (const k of await caches.keys()) if (k !== CACHE && k !== APP_START_CACHE && !k.startsWith('wherdr-asr-')) await caches.delete(k)
+    // Keep the large on-device dictation models, the device's startup
+    // preference, and notification delivery ordering across worker updates.
+    for (const k of await caches.keys()) if (k !== CACHE && k !== APP_START_CACHE && k !== TRAY_CACHE && !k.startsWith('wherdr-asr-')) await caches.delete(k)
     await sw.clients.claim()
   })())
 })
@@ -112,34 +112,16 @@ sw.addEventListener('fetch', (e) => {
 })
 
 sw.addEventListener('push', (e) => {
-  let d: Record<string, any> = {}
-  try { d = e.data ? e.data.json() : {} }
-  catch { d = { body: e.data ? e.data.text() : '' } }
-  e.waitUntil((async () => {
-    await sw.registration.showNotification(d.title || 'wherdr', {
-      body: d.body || '',
-      tag: d.tag || 'herdr', // one notification per pane, replaced on each change
-      renotify: true,
-      icon: '/icons/icon-192.png?v=5',
-      // Android's status bar draws this image's alpha channel only: the mark on
-      // transparent (an icon with a background shows as a plain square).
-      badge: '/icons/badge-96.png',
-      data: { url: d.url || '/' },
-    })
-    try {
-      if (typeof d.badge === 'number' && sw.navigator.setAppBadge) await sw.navigator.setAppBadge(d.badge)
-    } catch { /* not supported */ }
-  })())
+  let payload: unknown
+  try { payload = e.data?.json() }
+  catch { payload = { body: e.data?.text() || '' } }
+  e.waitUntil(notificationTray.push(payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}))
 })
 
 sw.addEventListener('notificationclick', (e) => {
   e.notification.close()
   e.waitUntil((async () => {
-    let target = '/'
-    try {
-      const u = new URL((e.notification.data && e.notification.data.url) || '/', sw.location.origin)
-      if (u.origin === sw.location.origin) target = u.pathname + u.search + u.hash
-    } catch { /* adresse illisible */ }
+    const target = notificationUrl(e.notification.data?.url, sw.location.origin) ?? '/'
     const wins = await sw.clients.matchAll({ type: 'window', includeUncontrolled: true })
     for (const c of wins) {
       if (c.url.startsWith(sw.location.origin)) {

@@ -21,10 +21,17 @@ import { killTerminal } from './pmProcs'
 // shown: the task id as the user sees it (CMP-9, not its fixed CP-9).
 export type StallNotify = (task: Task, s: Stall, shown: string) => Promise<number>
 
-const pushNotify: StallNotify = async (task, s, shown) =>
-  await notificationAllowed('stuck', { workspaces: [] }, undefined, { machine: task.machine ?? '', project: task.project, board: true })
-    ? pushSend({ title: `${shown} needs you`, body: `${task.title}: stalled, ${s.reason}`, tag: `pm-stall-${task.id}`, url: `/#/board?task=${encodeURIComponent(task.id)}` })
-    : 0
+export function stallOccurrence(task: Task, stall: Stall) {
+  const handled = task.stalls?.[stall.cause]?.handled
+  return handled === undefined ? undefined : JSON.stringify([stall.cause, stall.since, handled])
+}
+
+const pushNotify: StallNotify = async (task, s, shown) => {
+  if (!await notificationAllowed('stuck', { workspaces: [] }, undefined, { machine: task.machine ?? '', project: task.project, board: true })) return 0
+  const occurrence = stallOccurrence(task, s)
+  return pushSend({ title: `${shown} needs you`, body: `${task.title}: stalled, ${s.reason}`, tag: `pm-stall-${task.id}`, url: `/#/board?task=${encodeURIComponent(task.id)}`,
+    source: occurrence ? { kind: 'stall', key: task.id, occurrence } : undefined })
+}
 
 // The agent the stall waits on: the step's holder (idle), else the worker (red CI).
 const agentOf = (task: Task, plan: PlannedStep[], runs: Run[], s: Stall) => {

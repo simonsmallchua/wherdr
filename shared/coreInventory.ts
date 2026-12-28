@@ -18,6 +18,7 @@ export interface CoreTerminal {
   // Completed turns (`herdr.seen` is compared to it), and when the status last changed (ms).
   turn?: number
   status_ms?: number | null
+  created_ms?: number
   // The terminal that started this one (a sub-agent has a parent).
   parent?: string | null
   keep?: boolean

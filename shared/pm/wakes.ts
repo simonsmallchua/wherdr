@@ -240,10 +240,18 @@ export const inWake = (q: Wake[], coordinator: string) => mine(q, coordinator).s
 export const sinceYesterday = (now: number) => { const d = new Date(now); d.setDate(d.getDate() - 1); return d.setHours(0, 0, 0, 0) }
 
 // Last record per id wins (the file is append-only); old ended wakes dropped.
-export function readQueue(lines: string[], now: number, keepMs = 86_400_000): Wake[] {
+export function readQueue(lines: string[], now: number, keepMs = 86_400_000, strict = false): Wake[] {
   const byId = new Map<string, Wake>()
   for (const l of lines) {
-    try { const w = JSON.parse(l) as Wake; if (w && typeof w.id === 'string' && typeof w.coordinator === 'string') byId.set(w.id, w) } catch { /* a cut line */ }
+    if (!l.trim()) continue
+    try {
+      const w = JSON.parse(l) as Wake
+      if (w && typeof w.id === 'string' && typeof w.coordinator === 'string') byId.set(w.id, w)
+      else if (strict) throw new Error('Invalid wake record')
+    } catch (error) {
+      if (strict) throw error
+      // Tolerate a cut line for other readers.
+    }
   }
   return [...byId.values()].filter(w => w.endedAt === undefined || now - w.endedAt < keepMs)
 }
