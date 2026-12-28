@@ -36,6 +36,7 @@ export interface SummaryCard {
   yourTurn?: string
   hidden?: Card['hidden']
   needsHuman?: Card['needsHuman']
+  setupFallback?: Card['setupFallback']
   needsPerson?: true // what needs a person whatever its agent does (a *Needs you now* item, a question, a red CI)
   userLabel?: string
   asks?: { kind: NonNullable<Card['asks']>['kind'], text: string } // the first line only: the whole question is on the card's sheet
@@ -94,6 +95,7 @@ export function summaryCard(c: Card, enabled = true): SummaryCard {
     ...(c.yourTurn ? { yourTurn: c.yourTurn } : {}), ...(c.hidden ? { hidden: c.hidden } : {}),
     ...(c.needsHuman ? { needsHuman: c.needsHuman } : {}), ...(needsPerson(c) ? { needsPerson: true as const } : {}),
     ...(c.userLabel ? { userLabel: c.userLabel } : {}),
+    ...(c.setupFallback ? { setupFallback: c.setupFallback } : {}),
     ...(c.asks ? { asks: { kind: c.asks.kind, text: c.asks.text } } : {}),
     ...(c.stopped ? { stopped: c.stopped } : {}), ...(c.stall ? { stall: c.stall } : {}), ...(c.held ? { held: c.held } : {}),
     ...(c.parked ? { parked: c.parked } : {}), ...(c.after ? { after: c.after } : {}), ...(c.mergeAfter ? { mergeAfter: c.mergeAfter } : {}),

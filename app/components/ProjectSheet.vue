@@ -17,6 +17,7 @@
 // Workflow and Autopilot start with their name, what each is and a link to the
 // other (PartHead).
 import type { Project } from '#shared/pm/project'
+import type { SetupInstallWarning } from '#shared/pm/setupFallback'
 import type { CoordinatorView } from '#shared/pm/coordinator'
 import { PROJECT_COLORS, shownKey } from '#shared/pm/projectKey'
 import { envFolder } from '#shared/pm/environment'
@@ -35,7 +36,7 @@ import { projectTarget, uiTarget } from '#shared/uiTargets'
 import { showHalo, waitForElement } from '~/utils/uiHalo'
 
 // projects: every project, for the other projects its coordinator may act on (ProjectReach).
-const props = defineProps<{ project: Project, tab: ProjectTab, review?: boolean, projects?: Project[] }>()
+const props = defineProps<{ project: Project, tab: ProjectTab, review?: boolean, projects?: Project[], setupWarnings?: SetupInstallWarning[] }>()
 const emit = defineEmits<{ tab: [tab: ProjectTab], close: [], changed: [] }>()
 const shown = ref(true)
 // Unsaved autopilot settings (CoordinatorAutopilot): asked before the sheet closes or the tab changes.
@@ -92,6 +93,11 @@ const toggleEvent = (e: StateEvent, on: boolean) => { form.onStateEvents = STATE
 // The worktree setup: paths one per line (or comma separated). Folders to
 // share: empty is node_modules (no `share`), noShare is none (`share: []`).
 const setup = reactive({ copy: '', share: '', noShare: false, lockfile: '', command: '', timeout: '' })
+const setupAdvice: Record<SetupInstallWarning['reason'], string> = {
+  lockfile: 'The lockfile was missing or different. Check the Lockfile setting against the base branch.',
+  missing: 'No shared install was available. Check that the setup command creates every folder listed in Folders to share.',
+  copy: 'Shared folders could not be copied. Check free space and folder permissions on this machine.',
+}
 const fillSetup = (w: WorktreeSetup = {}) => Object.assign(setup, { copy: (w.copy ?? []).join('\n'), share: (w.share ?? []).join('\n'), noShare: !!w.share && !w.share.length, lockfile: w.lockfile ?? '', command: w.command ?? '', timeout: w.timeout ?? '' })
 const paths = (v: string) => v.split(/[\n,]/).map(x => x.trim()).filter(Boolean)
 const setupBody = () => ({ copy: paths(setup.copy), share: setup.noShare ? [] : paths(setup.share).length ? paths(setup.share) : undefined, lockfile: setup.lockfile.trim(), command: setup.command.trim(), timeout: setup.timeout.trim() })
@@ -379,6 +385,12 @@ async function remove() {
 
       <div class="project-panel" role="tabpanel" :aria-labelledby="`project-tab-${tab}`" data-testid="project-panel">
         <form v-if="tab === 'general'" class="sheet-form" :aria-busy="busy !== '' || auto.busy.value" data-testid="pm-general" @submit.prevent="commitKey(); auto.flush()" @focusout="commitKey(); auto.flush()">
+          <template v-if="loaded && !setup.noShare">
+            <p v-for="w in setupWarnings" :key="w.machine" class="pm-setup-warning" data-testid="pm-setup-warning">
+              <b>{{ tl(`${machineName(w.machine) || w.machine || t('This machine')}: setup ran instead of sharing ${w.count} times in a row.`) }}</b>
+              {{ t(setupAdvice[w.reason]) }}
+            </p>
+          </template>
           <p v-if="wsKind === 'member'" class="muted pm-follow-intro" data-testid="pm-follow-intro">{{ tl(`Settings come from ${wsName} unless you change one here.`) }}</p>
           <div class="pm-cols">
             <span class="pm-col">
@@ -679,6 +691,7 @@ async function remove() {
 .pm-on-state-events { display: flex; flex-wrap: wrap; gap: 0 16px; }
 .pm-on-state-events > * { min-height: 44px; align-items: center; }
 .pm-on-state-warn { color: var(--ui-warning); }
+.pm-setup-warning { overflow-wrap: anywhere; font-size: 14px; color: var(--ui-warning); }
 /* The worktree setup: short help lines, then two columns at most (one on the
    phone, under 540 px) filled in order; a .pm-wide item takes a whole row. */
 .pm-help { display: grid; gap: 2px; margin-bottom: 10px; }

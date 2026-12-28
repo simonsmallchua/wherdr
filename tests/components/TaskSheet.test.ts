@@ -23,6 +23,12 @@ const card: Card = {
 }
 const stubs = { AppSheet: { template: '<section><slot /></section>' } }
 
+it('explains why setup ran on the task sheet', async () => {
+  const w = await mountSuspended(TaskSheet, { props: { card: { ...card, setupFallback: 'missing' } }, global: { stubs } })
+  expect(w.text()).toContain('Setup ran instead of sharing: no shared install available')
+  w.unmount()
+})
+
 it('shows the merge running, then a refusal in plain words under the button and on the badge', async () => {
   const w = await mountSuspended(TaskSheet, { props: { card }, global: { stubs } })
   await w.get('[data-testid="step-user"]').trigger('click')

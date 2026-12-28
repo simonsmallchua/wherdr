@@ -2,6 +2,7 @@
 // and its own workflow (DATA_DIR/projects/workflows/<KEY>.json), which its tasks follow. Stored in DATA_DIR/projects/projects.json.
 import { isRelPath, type Prefs, type WorkflowError, type WorktreeSetup } from './workflow'
 import type { Task } from './run'
+import type { SetupInstallWarning } from './setupFallback'
 import type { RepoVisibility } from './visibility'
 import { isProjectColor, type ProjectColor } from './projectKey'
 import { PAUSED, isStrategy, type Strategy } from './placement'
@@ -66,7 +67,10 @@ export interface Project {
 export type ProjectInput = Omit<Project, 'addedAt' | 'from' | 'label' | 'aliases' | 'kind' | 'group' | 'shared' | 'workspace' | 'overrides' | 'preferredMachine' | 'offlineFallback' | 'stopWoken'> & { template?: string }
 export interface TemplateInfo { id: string, version?: number }
 // GET /api/pm/overview: the switch, projects and templates, never the tasks (the board reads those).
-export interface PmOverview { enabled: boolean, projects: Project[], templates: TemplateInfo[] }
+export interface PmOverview {
+  enabled: boolean, projects: Project[], templates: TemplateInfo[]
+  setupInstallWarnings?: Record<string, SetupInstallWarning[]>
+}
 
 export const KEY_RE = /^[A-Z][A-Z0-9]{1,9}$/
 const ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/

@@ -87,6 +87,7 @@ it('the base\'s lockfile changes: the first task installs once, the next ones sh
   expect(a.log).toMatch(/not shared node_modules \(package-lock\.json differs from the clone's\); ran .* \(\d+ s\); kept node_modules for the next tasks \(0\.0 GB\)$/)
   const b = await start()
   expect(b.log).toBe(own)
+  expect([a.outcome, b.outcome]).toEqual(['lockfile', 'shared'])
   expect(b.note).toContain('node_modules shared from wherdr\'s copy. Do not reinstall')
   expect([b.made, await ran()]).toEqual(['{"v":2}', 1])
   // The task's own copy: writing into it reaches no other.
@@ -198,6 +199,15 @@ it('an answer cut short says nothing: read again, else the start stops before th
   await expect(start()).rejects.toThrow('machine unreachable')
 })
 
+it('distinguishes a task lockfile edit from an older base, and ignores sharing switched off', async () => {
+  const edited = await start({}, { edit: at => fs.writeFile(path.join(at, 'package-lock.json'), '{"v":9}') })
+  expect(edited.outcome).toBe('branch-lockfile')
+  await push('{"v":3}')
+  const behind = await start({}, { edit: at => git(at, 'checkout', '-q', 'HEAD~1') })
+  expect(behind.outcome).toBe('lockfile')
+  expect((await start({ share: [] })).outcome).toBeUndefined()
+})
+
 it('keeps only what a new task on the base made: not after a worker, on another lockfile or commit', async () => {
   const said = async (...a: Parameters<typeof start>) => (await start(...a)).log
   expect(await said({}, { fresh: false })).not.toContain('kept')
@@ -302,6 +312,7 @@ it('the clone has some of the folders only: the whole set is made once and kept;
   const needs = { ...w, command: `echo run >> ${runs}; cp node_modules/a/made-for generated.tmp && mkdir generated` }
   for (const runsNow of [3, 5, 6]) { // tried without the clone twice
     const r = await start(needs)
+    expect(r.outcome).toBe('missing')
     expect([r.failed, r.made, await generated(r), await ran()]).toEqual([undefined, 'the clone', [], runsNow])
     expect(r.log).toMatch(/shared node_modules from the clone; not shared generated \(not in the clone\); ran .* \(0 s\)$/)
   }
@@ -360,6 +371,8 @@ it('a restore cut between two folders is undone by the next try, never completed
 })
 
 it.each([
+  ['cut off before the command', '', false],
+  ['timed out in the command', 'started', true],
   ['cut off before the folder checks', 'run 0 0', false],
   ['timed out after the checks', 'run 0 0\ndone', true],
   ['timed out before the checks', 'run 0 0', true],
@@ -372,6 +385,7 @@ it.each([
   const r = await prepareWorktree(machine, undefined, repo, dir, { id: 'x', taskTypes: {}, worktree: { command: 'true', share: ['generated'] } })
   expect(r.failed).toBeDefined()
   expect(r.note ?? '').not.toContain('`true` ran')
+  expect(r.outcome).toBe(output ? 'missing' : undefined)
 })
 
 it.each(['generated', 'clone'])('a pending retry with the %s folder gone waits for it without repeating Setup', async (lost) => {

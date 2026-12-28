@@ -97,6 +97,15 @@ const lanes = (w: Awaited<ReturnType<typeof mount>>) => w.findAll('[data-testid=
 const card = (w: Awaited<ReturnType<typeof mount>>, id: string) => w.find(`[data-task="${id}"]`)
 const laneOf = (w: Awaited<ReturnType<typeof mount>>, id: string) => card(w, id).element.closest('[data-lane]')!.getAttribute('data-lane')
 
+it('shows why setup ran instead of sharing only on affected cards', async () => {
+  board.cards[0]!.setupFallback = 'branch-lockfile'
+  board.cards[1]!.setupFallback = 'copy'
+  const w = await mount()
+  expect(card(w, 'VIB-1').text()).toContain('Setup ran instead of sharing: this branch changed the lockfile')
+  expect(card(w, 'CO-1').text()).toContain('Setup ran instead of sharing: could not copy shared folders')
+  expect(card(w, 'CO-2').text()).not.toContain('Setup ran')
+})
+
 it('going back to the board paints its last cards before the read answers', async () => {
   (await mount()).unmount()
   hang = true

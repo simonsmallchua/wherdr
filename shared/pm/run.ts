@@ -22,6 +22,7 @@ import { uiGuide } from './uiGuide'
 import type { StateEvent } from './onState'
 import type { RepliedMark } from './elsewhere'
 import type { ReleaseIdle } from './releaseIdle'
+import type { SetupFallbackReason } from './setupFallback'
 
 // Who made a task: the user (the board, their turn), the coordinator in a
 // wake, an automation, a mission.
@@ -29,6 +30,7 @@ export type TaskOrigin = 'user' | 'coordinator' | 'automation' | 'mission'
 
 export interface Task {
   id: string // <project key>-<n>
+  setupFallback?: SetupFallbackReason
   project: string
   title: string
   description: string

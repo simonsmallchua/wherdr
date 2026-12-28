@@ -32,10 +32,15 @@ const workspaceOpen = ref(false)
 
 const machineName = (key: string) => key ? (appConfig.value.machines?.find(m => m.key === key)?.label || key) : (appConfig.value.hostLabel || t('This machine'))
 
+let asked = 0
 async function load() {
+  const n = ++asked
   loadError.value = ''
-  try { data.value = await api<PmOverview>('/api/pm/overview') }
-  catch (e) { (data.value ? error : loadError).value = (e as Error).message }
+  try {
+    const overview = await api<PmOverview>('/api/pm/overview')
+    if (n === asked) data.value = overview
+  }
+  catch (e) { if (n === asked) (data.value ? error : loadError).value = (e as Error).message }
 }
 watch(() => props.active, (on) => { if (on && !data.value) load(); if (on) loadCoordinators() }, { immediate: true })
 const proposes = (key: string) => projectCoordinators.value.some(c => c.project === key && c.proposal)
@@ -69,6 +74,8 @@ watch(() => props.active && route.query.target === 'projects.setup' && !!data.va
 
 // The open project and its tab, from the URL.
 const opened = computed(() => (props.active ? data.value?.projects.find(p => p.key === route.query.project) : undefined))
+// Follow the existing PM refresh cycle without reloading the sheet's editable fields.
+watch([coordinators, taskSheetTick], () => { if (opened.value) load() })
 const tab = computed(() => projectTab(route.query.tab))
 const review = computed(() => route.query.review === '1')
 const show = (project?: string, tab?: ProjectTab) => {
@@ -195,7 +202,7 @@ const noneText = (what: 'project' | 'workspace') => (searching.value ? tl(`No ${
       <p v-else-if="hasPlain" class="muted settings-hint" data-testid="pm-none">{{ noneText('project') }} <UButton v-if="tabPick !== TAB_ALL" variant="link" color="primary" class="pm-show-all" data-testid="pm-show-all" @click="showAll">{{ tl('Show all tabs') }}</UButton></p>
       <p v-else class="muted settings-hint" data-testid="pm-empty">{{ workspaces.length ? tl('No project outside a workspace.') : tl('No project yet.', 'Aucun projet pour l’instant.') }}</p>
       <WorkspaceAddSheet v-model:open="workspaceOpen" :taken="data.projects.flatMap(p => [p.key, ...(p.aliases ?? [])])" @added="k => { load(); show(k) }" />
-      <ProjectSheet v-if="opened" :key="opened.key" :project="opened" :tab="tab" :projects="data.projects" :review="review" @tab="k => show(opened!.key, k)" @close="show()" @changed="load" />
+      <ProjectSheet v-if="opened" :key="opened.key" :project="opened" :tab="tab" :projects="data.projects" :setup-warnings="data.setupInstallWarnings?.[opened.key]" :review="review" @tab="k => show(opened!.key, k)" @close="show()" @changed="load" />
     </template>
     <p v-if="error" class="form-error" role="alert">{{ t(error) }}</p>
   </div>

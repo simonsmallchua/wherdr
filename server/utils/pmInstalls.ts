@@ -33,7 +33,8 @@ madeby() { printf '%s\\n' "$1"; uname -sm; (cd "$dir" && ${PATH_SETUP}; node -v 
 hashof() { (cd "$dir" && git hash-object -- "$lock"); }
 # The lockfile $2 (its hash) is the one of origin's base branch $1 as last fetched.
 based() { [ -n "$1" ] && ref=refs/remotes/origin/$1 || ref=refs/remotes/origin/HEAD
-  [ "$(git -C "$dir" rev-parse -q --verify "$ref:$lock")" = "$2" ]; }
+  basehash=$(git -C "$dir" rev-parse -q --verify "$ref:$lock")
+  [ "$basehash" = "$2" ]; }
 # In or holding another git repository than the one at $2 (a workspace member under its root's own).
 nested() { [ -d "$1" ] && in=$1 || in=$(dirname "$1")
   [ "$(git -C "$in" rev-parse --show-toplevel 2>/dev/null)" != "$2" ] || { [ -d "$1" ] && [ -n "$(find "$1" -mindepth 1 -name .git -print -quit 2>/dev/null)" ]; }; }

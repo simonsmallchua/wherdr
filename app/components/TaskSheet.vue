@@ -160,6 +160,7 @@ const remove = () => run(async () => { const yes = await removeTaskApi(props.car
           <a v-if="pr" :href="pr.url" target="_blank" rel="noopener" class="board-chip task-pr" data-testid="task-pr">{{ linkLabel(pr) }}<span v-if="prSays" class="task-pr-state" :data-state="prSays" data-testid="task-pr-state">{{ tl(prSays) }}</span> <UIcon name="i-lucide-arrow-up-right" aria-hidden="true" /></a>
           <span v-if="total" class="task-total" :title="tl('Total time')" data-testid="task-total">{{ total }}</span>
         </div>
+        <SetupFallbackNote v-if="card.setupFallback" :reason="card.setupFallback" />
         <p v-if="recheck" class="task-times" data-testid="task-recheck">{{ recheck }}</p>
         <p v-if="card.archived" class="muted" data-testid="task-archived">{{ tl('Archived') }} {{ fmtWhen(new Date(card.archived).toISOString()) }}</p>
         <div class="task-sheet-actions">

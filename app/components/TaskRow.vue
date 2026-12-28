@@ -4,8 +4,9 @@
 // block (ChatTaskCard.vue) show the same row. `turn`: the task waits for the
 // user, its action in the Your turn colour.
 import type { ToHandle } from '#shared/pm/board'
+import type { SetupFallbackReason } from '#shared/pm/setupFallback'
 
-defineProps<{ row: Pick<ToHandle, 'shown' | 'color' | 'title' | 'action' | 'label'>, turn?: boolean }>()
+defineProps<{ row: Pick<ToHandle, 'shown' | 'color' | 'title' | 'action' | 'label'>, turn?: boolean, setupFallback?: SetupFallbackReason }>()
 </script>
 
 <template>
@@ -16,6 +17,7 @@ defineProps<{ row: Pick<ToHandle, 'shown' | 'color' | 'title' | 'action' | 'labe
       <small class="handle-label mono-label" :class="{ turn }">{{ t(row.label) }}</small>
     </span>
     <small class="handle-action">{{ t(row.action) }}</small>
+    <SetupFallbackNote v-if="setupFallback" :reason="setupFallback" />
   </button>
 </template>
 

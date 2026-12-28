@@ -10,6 +10,7 @@
 // elsewhere it is a plain copy, still much lighter than npm ci (no network, no
 // resolver, a few MB of memory instead of about 1 GB).
 import { SETUP_TIMEOUT, durationSecs, type Template, type WorktreeSetup } from '../../shared/pm/workflow'
+import type { SetupFallbackReason, SetupOutcome } from '../../shared/pm/setupFallback'
 import { PATH_SETUP, type CoreAdminDeps } from './coreCreate'
 import { STORE_LIB, claim, keep, madeBy, makingNow, storedOf, sweepStores, within, type Made, type Store } from './pmInstalls'
 import { exec, outOfReach } from './pmLaunch'
@@ -98,6 +99,7 @@ if [ -n "$from" ] && [ -z "$taken$pending" ]; then
     for f in $share; do [ -e "$dir/$f" ] || { mkdir -p "$(dirname "$dir/$f")" && mv "$tmp/$f" "$dir/$f"; } || own=; done
     if [ -n "$own" ]; then rm -f "$journal" "$g/wherdr-setup.failed" || exit 1; else undo; fi
   fi
+  [ -n "$own" ] || echo store-copy-failed
   rm -rf "$tmp"
 fi
 give= lack=
@@ -133,10 +135,16 @@ elif [ -f "$g/wherdr-setup" ]; then need=; fi
 [ -n "$need" ] && echo need
 if [ -n "$store" ]; then
 now=$(hashof); echo "lock $now"
-[ -n "$9" ] && based "$8" "$now" && git -C "$dir" merge-base --is-ancestor HEAD "$ref" && git -C "$dir" diff --quiet HEAD && echo keep
+if based "$8" "$now"; then
+  [ -n "$9" ] && git -C "$dir" merge-base --is-ancestor HEAD "$ref" && git -C "$dir" diff --quiet HEAD && echo keep
+elif [ -n "$need" ] && [ -n "$now" ] && [ -n "$basehash" ]; then
+  # A different lock alone could be an old worktree behind a moving base.
+  fork=$(git -C "$dir" merge-base HEAD "$ref") &&
+    [ "$(git -C "$dir" rev-parse -q --verify "$fork:$lock")" = "$basehash" ] && echo branch-lockfile
+fi
 fi
 echo done`
-// The setup command, in the worktree: prints `run <code> <seconds>`, then its
+// The setup command, in the worktree: prints `started`, `run <code> <seconds>`, then its
 // last output lines (`out <line>`) when it fails. Its output stays in the git
 // folder (wherdr-setup.log), read back when it runs past its time. PATH_SETUP:
 // node and the rest from Homebrew or nvm, as a login shell would find them.
@@ -150,6 +158,7 @@ IFS='
 '
 [ ! -e "$g/wherdr-setup.pending" ] && : > "$g/wherdr-setup.failed" || exit 1
 start=$(date +%s)
+echo started
 (cd "$dir" && sh -c "$cmd") > "$g/wherdr-setup.log" 2>&1 </dev/null; code=$?
 echo "run $code $(( $(date +%s) - start ))"
 if [ "$code" = 0 ]; then
@@ -168,6 +177,7 @@ const lockOf = (w: WorktreeSetup) => w.lockfile || 'package-lock.json'
 const toSay = (r: SetupResult, w: WorktreeSetup) => (w.share ? r.notShared : r.notShared.filter(x => !x.why.startsWith('no ')))
 
 export interface SetupResult {
+  reason?: SetupFallbackReason
   copied: string[], skipped: { path: string, why: string }[], shared: { path: string, kept: boolean, own?: true }[]
   notShared: { path: string, why: string }[], need: boolean, ran?: { code: number | null, secs: number, tail: string, missing: string[] }
   lock?: string, keep?: true, pending?: true, whole?: true, stored?: string // whole: the script ran to its end; stored: what became of the store, for the log
@@ -183,6 +193,8 @@ export function setupOf(out: string, w: WorktreeSetup): SetupResult {
     const [kind, how, ...rest] = line.trim().split(' ')
     if (kind === 'need') r.need = true
     if (kind === 'keep') r.keep = true
+    if (kind === 'store-copy-failed') r.reason = 'copy'
+    if (kind === 'branch-lockfile' && r.reason !== 'copy') r.reason = 'branch-lockfile'
     if (kind === 'pending') r.pending = true
     if (kind === 'done') r.whole = true
     if (kind === 'lock' && how) r.lock = how
@@ -192,8 +204,12 @@ export function setupOf(out: string, w: WorktreeSetup): SetupResult {
       else if (how !== 'kept') r.skipped.push({ path, why: WHY[how] ?? how })
     }
     if (kind === 'share' && how && rest.length) {
-      if (how === 'no') r.notShared.push({ path: rest.slice(0, -1).join(' '), why: WHY[rest.at(-1)!] ?? rest.at(-1)! })
-      else r.shared.push({ path: rest.join(' '), kept: how === 'kept', ...(how === 'own' ? { own: true as const } : {}) })
+      if (how === 'no') {
+        const why = rest.at(-1)!
+        r.notShared.push({ path: rest.slice(0, -1).join(' '), why: WHY[why] ?? why })
+        if (['failed', 'nested', 'linked'].includes(why)) r.reason = 'copy'
+        else if (['nolock', 'differs'].includes(why)) r.reason ??= 'lockfile'
+      } else r.shared.push({ path: rest.join(' '), kept: how === 'kept', ...(how === 'own' ? { own: true as const } : {}) })
     }
   }
   return r
@@ -246,7 +262,8 @@ const needsClone = new Set<string>(), misses = new Map<string, number>()
 
 // Runs the setup in a task's worktree. failed: why the worker may not start,
 // with the command's last output (the task then waits for the user).
-export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: string | undefined, repo: string, worktree: string, t: Template, own?: Store): Promise<{ log: string, note?: string, failed?: string }> {
+export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: string | undefined, repo: string, worktree: string, t: Template, own?: Store): Promise<{ log: string, note?: string, failed?: string, outcome?: SetupOutcome }> {
+  let outcome: SetupOutcome | undefined
   const w = t.worktree ?? {}, command = w.command?.trim() ? w.command : undefined, folders = shareOf(w), share = folders.join('\n')
   const store = command && share && !overlaps(w) ? own : undefined
   const made = store ? madeBy(command!, folders, lockOf(w)) : ''
@@ -282,6 +299,8 @@ export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: str
     const clone = r.notShared.filter(x => x.why === PART || x.why === FAILED).map(x => x.path)
     // Part of the limit is for reading its output when it runs past it.
     const ran = await exec(deps, on, RUN_SCRIPT, [worktree, command!, (w.share ?? clone).join('\n'), clone.join('\n')], undefined, left() - Math.min(5, left() / 5)).catch(() => ({ code: null, out: '' }))
+    // A launch can run twice (a partial clone). Keep one outcome, even if a later read replaces r.
+    if (share && /^(started|run \d+ \d+)$/m.test(ran.out)) outcome ??= r.reason ?? 'missing'
     r.ran = ranOf(ran.code === 0 ? ran.out : '')
     if (r.ran.code === null && ran.code !== null) {
       delete r.ran
@@ -349,5 +368,6 @@ export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: str
     ? `The worktree setup command failed: \`${w.command}\` ${r.ran.code === null ? `ran past its ${limit} limit${waited ? ` (${waited} s of it waiting for another task's install)` : ''}` : `exited with code ${r.ran.code}`}. Last output:\n${r.ran.tail || '(none)'}`
     : lacking ? `The worktree setup command \`${w.command}\` did not make ${lacking}, and the clone cannot give it. Have the command make it, or take it off the folders to share`
       : stop ? `The worktree setup did not finish${left() <= 0 ? ` in its ${limit} limit` : ''}: ${stop}. Try again` : undefined
-  return { log: setupLog(r, w), note: setupNote(r, w), ...(failed ? { failed } : {}) }
+  if (!failed && !r.need && !r.notShared.length && r.shared.some(x => !x.kept)) outcome ??= 'shared'
+  return { log: setupLog(r, w), note: setupNote(r, w), ...(failed ? { failed } : {}), ...(outcome ? { outcome } : {}) }
 }

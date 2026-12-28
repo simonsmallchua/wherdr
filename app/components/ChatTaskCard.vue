@@ -11,7 +11,7 @@ const row = computed(() => (card.value ? taskRow(card.value) : null))
 
 <template>
   <div class="chat-task" :data-task="id">
-    <TaskRow v-if="row" :row="row" :turn="!!card?.yourTurn" @click="openTaskSheet(card!.id)" />
+    <TaskRow v-if="row" :row="row" :turn="!!card?.yourTurn" :setup-fallback="card?.setupFallback" @click="openTaskSheet(card!.id)" />
     <p v-else class="chat-task-missing mono-label">{{ id }} · {{ card === null ? tl('Not on the board') : tl('Loading…') }}</p>
   </div>
 </template>

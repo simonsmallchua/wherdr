@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createPmStore, type PmStore } from '../server/utils/pmStore'
 import { FETCH_BRANCH_SCRIPT, START_BRANCH_SCRIPT, WORKTREE_SCRIPT, reconcileRuns, startTask, wherdrBase, type PmLaunchDeps } from '../server/utils/pmLaunch'
 import { shortTmp } from '../server/utils/pmHome'
+import { cardOf } from '../shared/pm/board'
+import { summaryCard } from '../shared/pm/boardSummary'
 import { uploadShot } from '../server/utils/pmBoard'
 import { agentLine, duplicateAgents, publicTask, reconcile, workerPlan, type Run, type Task } from '../shared/pm/run'
 import type { Template } from '../shared/pm/workflow'
@@ -340,6 +342,37 @@ describe('startTask', () => {
     expect(await startTask(deps, 'WEB-1')).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(/`npm ci` exited with code 1\. Last output:\nnpm ERR! boom$/) })
     expect(runs).toHaveLength(0)
     expect((await store.task('WEB-1'))!.log!.at(-1)!.text).toBe('worktree setup: not shared node_modules (package-lock.json differs from the clone\'s); ran npm ci (exit code 1)')
+  })
+
+  it('counts actual Setup starts, not a retry keeping its folders, and remembers the reason on both cards', async () => {
+    let response = 'share no node_modules failed\nneed\ndone'
+    const exec = (s: string) => s.includes('ls-files') ? response : s.includes('sh -c "$cmd"') ? 'run 1 0\ndone' : undefined
+    const { store, deps, machine } = await setup({ template: { ...template, worktree: { command: 'npm ci' } }, exec })
+    for (const title of ['Two', 'Three']) await store.addTask({ project: 'WEB', title, type: 'simple' })
+    await Promise.all(['WEB-1', 'WEB-2'].map(id => startTask(deps, id)))
+    expect((await store.overview()).setupInstallWarnings).toBeUndefined()
+    await startTask(deps, 'WEB-3')
+    response = 'share kept node_modules\ndone'
+    const retry = await startTask(deps, 'WEB-1')
+    expect(summaryCard(cardOf(retry, [], [])).setupFallback).toBe('copy')
+    expect((await createPmStore(dir).overview()).setupInstallWarnings).toEqual({ WEB: [{ machine, count: 3, reason: 'copy' }] })
+  })
+
+  it('keeps streaks separate across machines and project generations; only sharing resets one', async () => {
+    const { store, machine } = await setup({ template: { ...template, worktree: { command: 'npm ci' } } })
+    await store.updateProject('WEB', { machines: ['other'], clones: { other: '/src' } })
+    const p = (await store.project('WEB'))!
+    const warnings = async () => (await store.overview()).setupInstallWarnings?.WEB
+    for (const on of [machine, 'other']) {
+      await Promise.all((['missing', 'copy', 'lockfile'] as const).map(reason => store.recordSetup(p, on, reason)))
+    }
+    await store.recordSetup({ ...p, addedAt: p.addedAt - 1 }, machine, 'shared')
+    await store.recordSetup(p, machine, 'branch-lockfile')
+    expect(await warnings()).toHaveLength(2)
+    await store.recordSetup(p, 'other', 'shared')
+    expect(await warnings()).toEqual([{ machine, count: 3, reason: 'lockfile' }])
+    await store.setWorkflowSetup('WEB', { worktree: { command: 'npm ci', share: [] } })
+    expect(await warnings()).toBeUndefined()
   })
 
   it('a missing program: waiting with the reason, no terminal', async () => {

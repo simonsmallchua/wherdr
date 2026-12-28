@@ -7,6 +7,7 @@
 // wakes.jsonl (the coordinators' wake queue, append-only: the last line of an id wins),
 // automations/<KEY>.json (the project's automations and where its tasks stood at the last tick),
 // incidents.json (why agents were gone, newest last: shared/pm/incident.ts),
+// setup-streaks.json (consecutive worktree fallbacks by project generation and machine),
 // maps/<WS>.json (a workspace's map: shared/pm/workspaceMap.ts),
 // env-trust/<KEY>/<recipe>.json, envs/<id>.json, env-strays.json (approved recipes, environments made, unknown ones: pmEnvTrust.ts, pmEnvironment.ts).
 // env-files/<KEY>-<addedAt>/ (what the user puts there for the project's environments: pmEnvLink.ts).
@@ -14,6 +15,7 @@
 // additionally use a redo journal and a reader barrier. Switched off, every
 // write is refused except turning it back on.
 import type { WokenBy } from './pmCoordinatorRest'
+import type { SetupInstallWarning, SetupOutcome } from '../../shared/pm/setupFallback'
 import type { Pushed } from './pmFinish'
 import { namedAgents } from './settings'
 import fs from 'node:fs/promises'
@@ -178,6 +180,9 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     coordinators: path.join(dir, 'coordinators'), replies: path.join(dir, 'replies'), wakes: path.join(dir, 'wakes.jsonl'), automations: path.join(dir, 'automations'),
     incidents: path.join(dir, 'incidents.json'), maps: path.join(dir, 'maps'), envTrust: path.join(dir, 'env-trust'), envs: path.join(dir, 'envs'), envStrays: path.join(dir, 'env-strays.json'), envFiles: path.join(dir, 'env-files'),
   }
+  const streakFile = path.join(dir, 'setup-streaks.json')
+  type Streaks = Record<string, { addedAt: number, machines: SetupInstallWarning[] }>
+  const streaks = async (): Promise<Streaks> => await readJson<Streaks>(streakFile) ?? {}
   const renameTransaction = createWorkflowRenameTransaction(dir)
   const read = renameTransaction.read
   // A staged launch can use a plan again after separate writes (worktree
@@ -373,6 +378,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     if (!disk) await checkRetiredTypes(t.project, [t.type])
     // The events seen stay seen, even when a caller's copy is older.
     const ran = disk?.stateRan || t.stateRan ? { stateRan: { ...disk?.stateRan, ...t.stateRan } } : {}
+    if (disk?.setupFallback && !t.setupFallback) t = { ...t, setupFallback: disk.setupFallback }
     // A task's type is immutable outside the rename transaction; normal
     // writers holding its pre-rename copy still save their intended update.
     const now = Date.now(), m = withMark({ ...t, ...ran, type: disk?.type ?? t.type }, disk?.marks ?? t.marks, now)
@@ -605,9 +611,40 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
 
   return {
     files,
-    overview: (): Promise<PmOverview> => read(async () => ({
-      enabled: await enabled(), projects: await readEffectiveProjects(), templates: await templates(),
-    })),
+    overview: (): Promise<PmOverview> => read(async () => {
+      const list = await projects(), all = await streaks()
+      const out: PmOverview = { enabled: await enabled(), projects: effectiveProjects(list), templates: await templates() }
+      for (const p of out.projects) {
+        const entry = all[p.key]
+        if (!entry || entry.addedAt !== p.addedAt) continue
+        const machines = allowedMachines(p)
+        const warnings = entry.machines.filter(x => x.count >= 3 && machines.includes(x.machine))
+        if (!warnings.length) continue
+        const setup = (await readWorkflow(p.key, list))?.worktree
+        if (setup?.command?.trim() && setup.share?.length !== 0) (out.setupInstallWarnings ??= {})[p.key] = warnings
+      }
+      return out
+    }),
+    // One outcome per launch, never per command attempt. Serialize the full read/modify/write
+    // so simultaneous starts don't lose increments or revive a streak cleared by a share.
+    recordSetup: (p: Project, machine: string, reason: SetupOutcome) => write(async () => {
+      if (reason === 'branch-lockfile') return
+      const { key, addedAt } = p
+      if (!(await readProjects()).some(x => x.key === key && x.addedAt === addedAt)) return
+      const all = await streaks(), prev = all[key]
+      const machines = prev?.addedAt === addedAt ? prev.machines : []
+      const i = machines.findIndex(x => x.machine === machine)
+      if (reason === 'shared') {
+        if (i < 0) return
+        machines.splice(i, 1)
+      } else {
+        const count = (machines[i]?.count ?? 0) + 1
+        machines[i < 0 ? machines.length : i] = { machine, reason, count }
+      }
+      if (machines.length) all[key] = { addedAt, machines }
+      else delete all[key]
+      await writeJson(streakFile, all)
+    }),
     setEnabled: (on: boolean) => serial(async () => writeJson(files.pm, { ...await pm(), v: 1, enabled: on })),
     // Marks the terminals this wherdr starts (wherdr.install), so that two
     // instances on one herdr-core never take each other's.

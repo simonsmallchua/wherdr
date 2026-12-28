@@ -259,6 +259,20 @@ it('a name-only Workflow proposal shows all names and reference intent, and a re
   await vi.waitFor(() => expect(inSheet('proposal-review')?.textContent).toContain('This workflow proposal no longer waits for you'))
 })
 
+it('shows the affected machine and fix, then clears the warning on the next PM refresh', async () => {
+  state = { ...state, enabled: true, projects: [web()], setupInstallWarnings: { WEB: [{ machine: 'host-a', count: 3, reason: 'lockfile' }] } }
+  mounted = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=general' })
+  await vi.waitFor(() => expect(inSheet('pm-setup-no-share')).toBeTruthy())
+  expect(inSheet('pm-setup-warning')).toBeNull()
+  inSheet('pm-setup-no-share')!.click()
+  await vi.waitFor(() => expect(inSheet('pm-setup-warning')?.textContent).toContain('host-a: setup ran instead of sharing 3 times in a row'))
+  expect(inSheet('pm-setup-warning')?.textContent).toContain('Check the Lockfile setting')
+  await vi.waitFor(() => expect(inSheet('pm-general')?.getAttribute('aria-busy')).toBe('false'))
+  delete state.setupInstallWarnings
+  await loadCoordinators()
+  await vi.waitFor(() => expect(inSheet('pm-setup-warning')).toBeNull())
+})
+
 // WHR-400: no Save button. A typed field saves after a pause in typing or on
 // blur, once, with its latest value; a switch at once; an invalid value is held
 // with its message; a refused save shows the server's message and keeps the text.

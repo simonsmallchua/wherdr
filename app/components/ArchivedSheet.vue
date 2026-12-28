@@ -43,7 +43,7 @@ const row = (c: Card) => ({ shown: c.shown, color: c.color, title: c.title, labe
       <p v-if="error" class="error">{{ error }}</p>
       <p v-else-if="!busy && !cards.length" class="muted">{{ q ? tl('No archived task matches.') : tl('No archived task.') }}</p>
       <ul class="archived-list">
-        <li v-for="c in cards" :key="c.id"><TaskRow :row="row(c)" data-testid="archived-row" :data-task="c.id" @click="emit('pick', c)" /></li>
+        <li v-for="c in cards" :key="c.id"><TaskRow :row="row(c)" :setup-fallback="c.setupFallback" data-testid="archived-row" :data-task="c.id" @click="emit('pick', c)" /></li>
       </ul>
       <UButton v-if="cards.length < total" color="neutral" variant="outline" size="xl" class="archived-more" :loading="busy" data-testid="archived-more" @click="load(true)">
         {{ tl('Show more') }} <span class="mono-label">{{ total - cards.length }}</span>

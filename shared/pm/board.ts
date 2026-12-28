@@ -31,6 +31,7 @@ export type Phase = 'todo' | 'working' | 'done'
 export const PHASES: Phase[] = ['todo', 'working', 'done']
 
 export interface Card {
+  setupFallback?: Task['setupFallback']
   id: string
   shown: string // the id as the user sees it, with the project's current key (projectKey.ts)
   color?: string // its project's badge color
@@ -154,6 +155,7 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
     || (s?.agent?.waits && s.agent.told === 'user' && !s.done ? s.agent.waits : undefined)
   return {
     id: task.id, shown: task.id, project: task.project, title: task.title, description: task.description,
+    ...(task.setupFallback ? { setupFallback: task.setupFallback } : {}),
     ...(task.specNotes?.length ? { specNotes: task.specNotes } : {}),
     ...(task.wsFiles?.names.length ? { wsFiles: task.wsFiles.names } : {}),
     column: plan.length ? columnOf((queued ? plan[0] : s?.done ? plan.at(-1) : step) ?? plan[0]!) : 'To do',
