@@ -364,13 +364,15 @@ describe('startTask', () => {
     const p = (await store.project('WEB'))!
     const warnings = async () => (await store.overview()).setupInstallWarnings?.WEB
     for (const on of [machine, 'other']) {
-      await Promise.all((['missing', 'copy', 'lockfile'] as const).map(reason => store.recordSetup(p, on, reason)))
+      for (const reason of ['missing', 'branch-lockfile', 'old-base'] as const) await store.recordSetup(p, on, reason)
+      expect((await warnings())?.some(x => x.machine === on)).not.toBe(true)
+      await store.recordSetup(p, on, 'old-base')
     }
     await store.recordSetup({ ...p, addedAt: p.addedAt - 1 }, machine, 'shared')
     await store.recordSetup(p, machine, 'branch-lockfile')
     expect(await warnings()).toHaveLength(2)
     await store.recordSetup(p, 'other', 'shared')
-    expect(await warnings()).toEqual([{ machine, count: 3, reason: 'lockfile' }])
+    expect(await warnings()).toEqual([{ machine, count: 3, reason: 'old-base' }])
     await store.setWorkflowSetup('WEB', { worktree: { command: 'npm ci', share: [] } })
     expect(await warnings()).toBeUndefined()
   })

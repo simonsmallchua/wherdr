@@ -203,9 +203,34 @@ it('distinguishes a task lockfile edit from an older base, and ignores sharing s
   const edited = await start({}, { edit: at => fs.writeFile(path.join(at, 'package-lock.json'), '{"v":9}') })
   expect(edited.outcome).toBe('branch-lockfile')
   await push('{"v":3}')
-  const behind = await start({}, { edit: at => git(at, 'checkout', '-q', 'HEAD~1') })
-  expect(behind.outcome).toBe('lockfile')
-  expect((await start({ share: [] })).outcome).toBeUndefined()
+  const old = (at: string) => git(at, 'checkout', '-q', 'HEAD~1')
+  expect((await start({}, { edit: old })).outcome).toBe('old-base')
+  expect((await start({}, { edit: (at) => { old(at); git(at, 'commit', '-q', '--allow-empty', '-m', 'work') } })).outcome).toBe('old-base')
+  // Its own lockfile change stays its own when the base moved too.
+  expect((await start({}, { edit: async (at) => { old(at); await fs.writeFile(path.join(at, 'package-lock.json'), '{"v":9}') } })).outcome).toBe('branch-lockfile')
+  expect((await start({ share: [] }, { edit: old })).outcome).toBeUndefined()
+})
+
+it('an old base whose install the clone can still give is shared, not a fallback', async () => {
+  await fs.mkdir(path.join(repo, 'node_modules'))
+  expect((await start({}, { edit: at => git(at, 'checkout', '-q', 'HEAD~1') })).outcome).toBe('shared')
+  expect(await ran()).toBe(0)
+})
+
+it('blames neither the base nor the task when their history does not settle it', async () => {
+  const head = () => { git(repo, 'fetch', '-q', 'origin', 'main'); return git(repo, 'rev-parse', 'origin/main') }
+  const commit = (tree: string, ...parents: string[]) => git(repo, 'commit-tree', `${tree}^{tree}`, '-m', 'x', ...parents.flatMap(p => ['-p', p]))
+  const v2 = head()
+  await push('{"v":3}')
+  const v3 = head()
+  await push('{"v":4}')
+  const v4 = head(), side = commit(v2, v2)
+  // Two common ancestors: one has the task's lockfile, the other does not.
+  git(repo, 'push', '-qf', 'origin', `${commit(v4, v3, side)}:refs/heads/main`)
+  const crossed = commit(v3, side, v3), unrelated = commit(v3)
+  for (const from of [crossed, unrelated]) {
+    expect((await start({}, { edit: at => git(at, 'checkout', '-q', from) })).outcome).toBe('lockfile')
+  }
 })
 
 it('keeps only what a new task on the base made: not after a worker, on another lockfile or commit', async () => {

@@ -94,6 +94,7 @@ const toggleEvent = (e: StateEvent, on: boolean) => { form.onStateEvents = STATE
 // share: empty is node_modules (no `share`), noShare is none (`share: []`).
 const setup = reactive({ copy: '', share: '', noShare: false, lockfile: '', command: '', timeout: '' })
 const setupAdvice: Record<SetupInstallWarning['reason'], string> = {
+  'old-base': 'The last task started from an older base with a different lockfile. Check which branch or commit new tasks start from; the setup command is not the cause.',
   lockfile: 'The lockfile was missing or different. Check the Lockfile setting against the base branch.',
   missing: 'No shared install was available. Check that the setup command creates every folder listed in Folders to share.',
   copy: 'Shared folders could not be copied. Check free space and folder permissions on this machine.',

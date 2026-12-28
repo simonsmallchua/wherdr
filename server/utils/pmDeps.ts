@@ -138,9 +138,19 @@ now=$(hashof); echo "lock $now"
 if based "$8" "$now"; then
   [ -n "$9" ] && git -C "$dir" merge-base --is-ancestor HEAD "$ref" && git -C "$dir" diff --quiet HEAD && echo keep
 elif [ -n "$need" ] && [ -n "$now" ] && [ -n "$basehash" ]; then
-  # A different lock alone could be an old worktree behind a moving base.
-  fork=$(git -C "$dir" merge-base HEAD "$ref") &&
-    [ "$(git -C "$dir" rev-parse -q --verify "$fork:$lock")" = "$basehash" ] && echo branch-lockfile
+  # Why it differs from the base's: the task's own change, or a start from an older
+  # base. Said only when every common ancestor agrees; a different lock alone proves neither.
+  said=
+  for fork in $(git -C "$dir" merge-base --all HEAD "$ref"); do
+    case $(git -C "$dir" rev-parse -q --verify "$fork:$lock") in
+      '') is=unsure ;;
+      "$now") is=old-base ;;
+      *) is=branch-lockfile ;;
+    esac
+    [ "\${said:-$is}" = "$is" ] || is=unsure
+    said=$is
+  done
+  [ "\${said:-unsure}" = unsure ] || echo "$said"
 fi
 fi
 echo done`
@@ -194,7 +204,7 @@ export function setupOf(out: string, w: WorktreeSetup): SetupResult {
     if (kind === 'need') r.need = true
     if (kind === 'keep') r.keep = true
     if (kind === 'store-copy-failed') r.reason = 'copy'
-    if (kind === 'branch-lockfile' && r.reason !== 'copy') r.reason = 'branch-lockfile'
+    if ((kind === 'branch-lockfile' || kind === 'old-base') && r.reason !== 'copy') r.reason = kind
     if (kind === 'pending') r.pending = true
     if (kind === 'done') r.whole = true
     if (kind === 'lock' && how) r.lock = how
