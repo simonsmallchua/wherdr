@@ -352,26 +352,53 @@ describe('startTask', () => {
     await Promise.all(['WEB-1', 'WEB-2'].map(id => startTask(deps, id)))
     expect((await store.overview()).setupInstallWarnings).toBeUndefined()
     await startTask(deps, 'WEB-3')
-    response = 'share kept node_modules\ndone'
+    response = 'share kept node_modules\nneed\ndone'
     const retry = await startTask(deps, 'WEB-1')
     expect(summaryCard(cardOf(retry, [], [])).setupFallback).toBe('copy')
     expect((await createPmStore(dir).overview()).setupInstallWarnings).toEqual({ WEB: [{ machine, count: 3, reason: 'copy' }] })
+    // A new miss counts, but the card keeps why the task's first one happened.
+    response = 'share no node_modules stale\nneed\ndone'
+    expect((await startTask(deps, 'WEB-1')).setupFallback).toBe('copy')
+    expect((await store.overview()).setupInstallWarnings).toEqual({ WEB: [{ machine, count: 4, reason: 'stale' }] })
+    response = 'share ok node_modules\nneed\ndone'
+    await startTask(deps, 'WEB-2')
+    expect((await store.overview()).setupInstallWarnings).toBeUndefined()
+  })
+
+  it('an outcome known late counts where it was decided', async () => {
+    const { store, machine } = await setup({ template: { ...template, worktree: { command: 'npm ci' } } })
+    const p = (await store.project('WEB'))!
+    const warnings = async () => (await store.overview()).setupInstallWarnings?.WEB
+    // Three Setups older than a share end after it.
+    await store.recordSetup(p, machine, 'shared', 4)
+    for (const at of [1, 2, 3]) await store.recordSetup(p, machine, 'space', at)
+    expect(await warnings()).toBeUndefined()
+    // Newest first: the reason is the newest one's. An older share then clears only what came before it.
+    for (const [at, reason] of [[9, 'space'], [8, 'copy'], [7, 'copy'], [5, 'copy']] as const) await store.recordSetup(p, machine, reason, at)
+    expect(await warnings()).toEqual([{ machine, count: 4, reason: 'space' }])
+    await store.recordSetup(p, machine, 'shared', 6)
+    expect(await warnings()).toEqual([{ machine, count: 3, reason: 'space' }])
+    // The streak saved before a restart is older than any share after it.
+    const restarted = createPmStore(dir)
+    await restarted.recordSetup(p, machine, 'shared', 1)
+    expect((await restarted.overview()).setupInstallWarnings).toBeUndefined()
   })
 
   it('keeps streaks separate across machines and project generations; only sharing resets one', async () => {
     const { store, machine } = await setup({ template: { ...template, worktree: { command: 'npm ci' } } })
     await store.updateProject('WEB', { machines: ['other'], clones: { other: '/src' } })
     const p = (await store.project('WEB'))!
+    let at = 0
     const warnings = async () => (await store.overview()).setupInstallWarnings?.WEB
     for (const on of [machine, 'other']) {
-      for (const reason of ['missing', 'branch-lockfile', 'old-base'] as const) await store.recordSetup(p, on, reason)
+      for (const reason of ['missing', 'branch-lockfile', 'old-base'] as const) await store.recordSetup(p, on, reason, ++at)
       expect((await warnings())?.some(x => x.machine === on)).not.toBe(true)
-      await store.recordSetup(p, on, 'old-base')
+      await store.recordSetup(p, on, 'old-base', ++at)
     }
-    await store.recordSetup({ ...p, addedAt: p.addedAt - 1 }, machine, 'shared')
-    await store.recordSetup(p, machine, 'branch-lockfile')
+    await store.recordSetup({ ...p, addedAt: p.addedAt - 1 }, machine, 'shared', ++at)
+    await store.recordSetup(p, machine, 'branch-lockfile', ++at)
     expect(await warnings()).toHaveLength(2)
-    await store.recordSetup(p, 'other', 'shared')
+    await store.recordSetup(p, 'other', 'shared', ++at)
     expect(await warnings()).toEqual([{ machine, count: 3, reason: 'old-base' }])
     await store.setWorkflowSetup('WEB', { worktree: { command: 'npm ci', share: [] } })
     expect(await warnings()).toBeUndefined()

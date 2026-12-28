@@ -36,8 +36,8 @@ import { projectTarget, uiTarget } from '#shared/uiTargets'
 import { showHalo, waitForElement } from '~/utils/uiHalo'
 
 // projects: every project, for the other projects its coordinator may act on (ProjectReach).
-const props = defineProps<{ project: Project, tab: ProjectTab, review?: boolean, projects?: Project[], setupWarnings?: SetupInstallWarning[] }>()
-const emit = defineEmits<{ tab: [tab: ProjectTab], close: [], changed: [] }>()
+const props = defineProps<{ project: Project, tab: ProjectTab, review?: boolean, projects?: Project[], setupWarnings?: SetupInstallWarning[], refreshError?: string }>()
+const emit = defineEmits<{ tab: [tab: ProjectTab], close: [], changed: [], refresh: [] }>()
 const shown = ref(true)
 // Unsaved autopilot settings (CoordinatorAutopilot): asked before the sheet closes or the tab changes.
 const autopilot = ref<{ leave: () => Promise<boolean> }>()
@@ -78,6 +78,7 @@ async function load(x = p.value) {
   fillSetup(workflow.value?.worktree)
   fillInstr(x)
   sentWas = snap(fields())
+  badgeWas = { key: form.key, color: form.color }
   filling = false
   fallbackFromAgy = false
   keyInput.value = form.key
@@ -94,9 +95,15 @@ const toggleEvent = (e: StateEvent, on: boolean) => { form.onStateEvents = STATE
 // share: empty is node_modules (no `share`), noShare is none (`share: []`).
 const setup = reactive({ copy: '', share: '', noShare: false, lockfile: '', command: '', timeout: '' })
 const setupAdvice: Record<SetupInstallWarning['reason'], string> = {
-  'old-base': 'The last task started from an older base with a different lockfile. Check which branch or commit new tasks start from; the setup command is not the cause.',
+  'old-base': 'The last counted task started from an older base with a different lockfile. Check which branch or commit new tasks start from; the setup command is not the cause.',
+  'start-lockfile': 'The last counted task started from a commit whose lockfile differs from the base branch. Check which branch or commit new tasks start from; the setup command is not the cause.',
+  'setup-lockfile': 'The setup command changes the lockfile, so its folders cannot be kept. Use one that leaves it as it is, like npm ci.',
   lockfile: 'The lockfile was missing or different. Check the Lockfile setting against the base branch.',
-  missing: 'No shared install was available. Check that the setup command creates every folder listed in Folders to share.',
+  missing: 'No shared install was available. Check that the setup command creates every folder listed in Folders to share, and that no file to copy is inside one of them.',
+  stale: 'The install in the project folder is older than its lockfile. Run the setup command there again.',
+  unshareable: 'A folder to share holds a login or another git repository, or depends on links or files outside it. The log of a recent task that ran setup says which: change the setup command, or take that folder off Folders to share.',
+  space: 'There is not enough free disk space to keep a shared install. Free some on this machine: 5 GB must stay free after the copy.',
+  time: 'The setup command used up its time limit, so its folders were not kept. Raise the time limit below.',
   copy: 'Shared folders could not be copied. Check free space and folder permissions on this machine.',
 }
 const fillSetup = (w: WorktreeSetup = {}) => Object.assign(setup, { copy: (w.copy ?? []).join('\n'), share: (w.share ?? []).join('\n'), noShare: !!w.share && !w.share.length, lockfile: w.lockfile ?? '', command: w.command ?? '', timeout: w.timeout ?? '' })
@@ -151,11 +158,14 @@ const fields = () => {
 }
 const snap = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, JSON.stringify(v)]))
 let sentWas: Record<string, string> = {}
+// Sent only when changed here: another session may have changed them since the form was filled.
+let badgeWas = { key: '', color: '' }
 const send = async () => {
   const { key, color } = form
   const was = last.value
   const changed = Object.fromEntries(Object.entries(fields()).filter(([k, v]) => JSON.stringify(v) !== sentWas[k]))
-  const r = await api<{ project: Project }>('/api/pm/project-update', { key: was.key, ...changed, ...(color && color !== was.color ? { color } : {}), ...(key.toUpperCase() !== shownKey(was) ? { newKey: key } : {}) })
+  const r = await api<{ project: Project }>('/api/pm/project-update', { key: was.key, ...changed, ...(color && color !== badgeWas.color ? { color } : {}), ...(key.toUpperCase() !== badgeWas.key.toUpperCase() ? { newKey: key } : {}) })
+  badgeWas = { key, color }
   sentWas = { ...sentWas, ...snap(changed) }
   if ((changed.prefs as Prefs | undefined)?.reviewFallbackAgent === form.reviewFallbackAgent) fallbackFromAgy = false
   // The form keeps what was typed; the shared lists that show its key, color and agents are read again.
@@ -385,6 +395,7 @@ async function remove() {
       </div>
 
       <div class="project-panel" role="tabpanel" :aria-labelledby="`project-tab-${tab}`" data-testid="project-panel">
+        <SettingsSkeleton v-if="refreshError" :error="refreshError" @retry="emit('refresh')" />
         <form v-if="tab === 'general'" class="sheet-form" :aria-busy="busy !== '' || auto.busy.value" data-testid="pm-general" @submit.prevent="commitKey(); auto.flush()" @focusout="commitKey(); auto.flush()">
           <template v-if="loaded && !setup.noShare">
             <p v-for="w in setupWarnings" :key="w.machine" class="pm-setup-warning" data-testid="pm-setup-warning">

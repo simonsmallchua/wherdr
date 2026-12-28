@@ -182,6 +182,8 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   }
   const streakFile = path.join(dir, 'setup-streaks.json')
   type Streaks = Record<string, { addedAt: number, machines: SetupInstallWarning[] }>
+  // The order of the outcomes since this server started (the ones before it are older): the last share, the misses since.
+  const decided = new Map<string, { shared: number, misses: number[] }>()
   const streaks = async (): Promise<Streaks> => await readJson<Streaks>(streakFile) ?? {}
   const renameTransaction = createWorkflowRenameTransaction(dir)
   const read = renameTransaction.read
@@ -626,20 +628,27 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       return out
     }),
     // One outcome per launch, never per command attempt. Serialize the full read/modify/write
-    // so simultaneous starts don't lose increments or revive a streak cleared by a share.
-    recordSetup: (p: Project, machine: string, reason: SetupOutcome) => write(async () => {
+    // so simultaneous starts don't lose increments. at: when it was decided (pmDeps.ts), as a slow
+    // Setup ends after newer starts: it must not revive a streak that one of them cleared.
+    recordSetup: (p: Project, machine: string, reason: SetupOutcome, at: number) => write(async () => {
       if (reason === 'branch-lockfile') return
       const { key, addedAt } = p
       if (!(await readProjects()).some(x => x.key === key && x.addedAt === addedAt)) return
       const all = await streaks(), prev = all[key]
       const machines = prev?.addedAt === addedAt ? prev.machines : []
-      const i = machines.findIndex(x => x.machine === machine)
+      const i = machines.findIndex(x => x.machine === machine), was = machines[i]
+      const id = JSON.stringify([key, addedAt, machine]), order = decided.get(id) ?? { shared: 0, misses: [] }
+      if (at < order.shared) return
       if (reason === 'shared') {
-        if (i < 0) return
-        machines.splice(i, 1)
+        const since = order.misses.filter(x => x > at)
+        decided.set(id, { shared: at, misses: since })
+        if (!was) return
+        if (since.length) machines[i] = { ...was, count: since.length }
+        else machines.splice(i, 1)
       } else {
-        const count = (machines[i]?.count ?? 0) + 1
-        machines[i < 0 ? machines.length : i] = { machine, reason, count }
+        const last = order.misses.every(x => x < at)
+        decided.set(id, { ...order, misses: [...order.misses, at] })
+        machines[was ? i : machines.length] = { machine, reason: was && !last ? was.reason : reason, count: (was?.count ?? 0) + 1 }
       }
       if (machines.length) all[key] = { addedAt, machines }
       else delete all[key]

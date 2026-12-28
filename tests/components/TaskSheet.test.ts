@@ -24,8 +24,8 @@ const card: Card = {
 const stubs = { AppSheet: { template: '<section><slot /></section>' } }
 
 it('explains why setup ran on the task sheet', async () => {
-  const w = await mountSuspended(TaskSheet, { props: { card: { ...card, setupFallback: 'missing' } }, global: { stubs } })
-  expect(w.text()).toContain('Setup ran instead of sharing: no shared install available')
+  const w = await mountSuspended(TaskSheet, { props: { card: { ...card, setupFallback: 'stale' } }, global: { stubs } })
+  expect(w.text()).toContain('Setup ran instead of sharing: the install in the project folder is older than its lockfile')
   w.unmount()
 })
 

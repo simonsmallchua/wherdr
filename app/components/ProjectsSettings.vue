@@ -27,6 +27,7 @@ const router = useRouter()
 const data = ref<PmOverview | null>(null)
 const error = ref('')
 const loadError = ref('')
+const refreshError = ref('') // a later read failed: what was read before stays, with Try again
 const busy = ref(false)
 const workspaceOpen = ref(false)
 
@@ -38,9 +39,11 @@ async function load() {
   loadError.value = ''
   try {
     const overview = await api<PmOverview>('/api/pm/overview')
-    if (n === asked) data.value = overview
+    if (n !== asked) return
+    data.value = overview
+    refreshError.value = ''
   }
-  catch (e) { if (n === asked) (data.value ? error : loadError).value = (e as Error).message }
+  catch (e) { if (n === asked) (data.value ? refreshError : loadError).value = (e as Error).message }
 }
 watch(() => props.active, (on) => { if (on && !data.value) load(); if (on) loadCoordinators() }, { immediate: true })
 const proposes = (key: string) => projectCoordinators.value.some(c => c.project === key && c.proposal)
@@ -74,8 +77,17 @@ watch(() => props.active && route.query.target === 'projects.setup' && !!data.va
 
 // The open project and its tab, from the URL.
 const opened = computed(() => (props.active ? data.value?.projects.find(p => p.key === route.query.project) : undefined))
-// Follow the existing PM refresh cycle without reloading the sheet's editable fields.
-watch([coordinators, taskSheetTick], () => { if (opened.value) load() })
+// The setup warnings follow the PM refresh cycle. They alone: the open sheet's form was filled from the project as it was.
+let polled = 0
+async function loadWarnings() {
+  const n = ++polled, full = asked
+  try {
+    const { setupInstallWarnings } = await api<PmOverview>('/api/pm/overview')
+    if (n === polled && full === asked && data.value) data.value = { ...data.value, setupInstallWarnings }
+  }
+  catch (e) { if (n === polled && full === asked) refreshError.value = (e as Error).message }
+}
+watch([coordinators, taskSheetTick], () => { if (opened.value) (refreshError.value ? load : loadWarnings)() })
 const tab = computed(() => projectTab(route.query.tab))
 const review = computed(() => route.query.review === '1')
 const show = (project?: string, tab?: ProjectTab) => {
@@ -202,7 +214,8 @@ const noneText = (what: 'project' | 'workspace') => (searching.value ? tl(`No ${
       <p v-else-if="hasPlain" class="muted settings-hint" data-testid="pm-none">{{ noneText('project') }} <UButton v-if="tabPick !== TAB_ALL" variant="link" color="primary" class="pm-show-all" data-testid="pm-show-all" @click="showAll">{{ tl('Show all tabs') }}</UButton></p>
       <p v-else class="muted settings-hint" data-testid="pm-empty">{{ workspaces.length ? tl('No project outside a workspace.') : tl('No project yet.', 'Aucun projet pour l’instant.') }}</p>
       <WorkspaceAddSheet v-model:open="workspaceOpen" :taken="data.projects.flatMap(p => [p.key, ...(p.aliases ?? [])])" @added="k => { load(); show(k) }" />
-      <ProjectSheet v-if="opened" :key="opened.key" :project="opened" :tab="tab" :projects="data.projects" :setup-warnings="data.setupInstallWarnings?.[opened.key]" :review="review" @tab="k => show(opened!.key, k)" @close="show()" @changed="load" />
+      <ProjectSheet v-if="opened" :key="opened.key" :project="opened" :tab="tab" :projects="data.projects" :setup-warnings="data.setupInstallWarnings?.[opened.key]" :refresh-error="refreshError" :review="review" @refresh="load" @tab="k => show(opened!.key, k)" @close="show()" @changed="load" />
+      <SettingsSkeleton v-if="refreshError && !opened" :error="refreshError" @retry="load" />
     </template>
     <p v-if="error" class="form-error" role="alert">{{ t(error) }}</p>
   </div>

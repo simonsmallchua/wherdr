@@ -99,10 +99,10 @@ const laneOf = (w: Awaited<ReturnType<typeof mount>>, id: string) => card(w, id)
 
 it('shows why setup ran instead of sharing only on affected cards', async () => {
   board.cards[0]!.setupFallback = 'branch-lockfile'
-  board.cards[1]!.setupFallback = 'old-base'
+  board.cards[1]!.setupFallback = 'space'
   const w = await mount()
   expect(card(w, 'VIB-1').text()).toContain('Setup ran instead of sharing: this branch changed the lockfile')
-  expect(card(w, 'CO-1').text()).toContain('Setup ran instead of sharing: this task starts from an older base with a different lockfile')
+  expect(card(w, 'CO-1').text()).toContain('Setup ran instead of sharing: not enough free disk space to keep a shared install')
   expect(card(w, 'CO-2').text()).not.toContain('Setup ran')
 })
 

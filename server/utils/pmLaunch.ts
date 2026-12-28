@@ -546,10 +546,10 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   if (skills) task = await store.logTask(task, 'engine', skills)
   // The project's worktree setup (files copied, folders shared, its command); a failed command: the user's turn.
   const setup = await prepareWorktree(deps, on, repo, paths.worktree, t, {
-    dir: storeDir(home, p), base: startBase(t, { type: task.type }, p).base ?? '', fresh: !task.run, projects: () => store.projects() })
+    dir: storeDir(home, p), base: startBase(t, { type: task.type }, p).base ?? '', fresh: !task.run, continues: paths.branch === task.fromBranch, projects: () => store.projects() })
   if (setup.outcome) {
-    if (setup.outcome !== 'shared') task = { ...task, setupFallback: setup.outcome }
-    await store.recordSetup(p, machine, setup.outcome)
+    if (setup.outcome !== 'shared' && !task.setupFallback) task = { ...task, setupFallback: setup.outcome }
+    await store.recordSetup(p, machine, setup.outcome, setup.decided)
   }
   if (setup.log) task = await store.logTask(task, 'engine', setup.log)
   if (setup.failed) return wait(store, task, setup.failed)

@@ -12,12 +12,13 @@ import { PATH_SETUP, homeOf, machineOn, type CoreAdminDeps } from './coreCreate'
 import { exec } from './pmLaunch'
 import { pmDir } from './pmHome'
 import { allowedMachines, type Project } from '../../shared/pm/project'
+import type { SetupFallbackReason } from '../../shared/pm/setupFallback'
 import type { WorktreeSetup } from '../../shared/pm/workflow'
 
 type Deps = Pick<CoreAdminDeps, 'call'>
 // base: the branch it is made for ('': origin's default). fresh: no worker ever
-// ran in the worktree. projects: every project as they are when it is called.
-export interface Store { dir: string, base: string, fresh: boolean, projects: () => Promise<Pick<Project, 'key' | 'addedAt'>[]> }
+// ran in the worktree. continues: its task took over an existing branch. projects: every project as they are when it is called.
+export interface Store { dir: string, base: string, fresh: boolean, continues?: boolean, projects: () => Promise<Pick<Project, 'key' | 'addedAt'>[]> }
 type Known = Pick<Project, 'key' | 'addedAt'>
 // A project added again under the same key is another one: it never finds the old one's.
 const nameOf = (p: Known) => `${p.key}.${p.addedAt}`
@@ -30,7 +31,7 @@ export const madeBy = (command: string, share: string[], lock: string) => create
 export const STORE_LIB = `copyto() { rm -rf "$2"; ( unset IFS; for how in "-a --reflink=auto" "-cRp" "-Rp"; do cp $how "$1" "$2" 2>/dev/null && exit 0; rm -rf "$2"; done; exit 1 ); }
 # $1 (madeBy), on this system and node, for this origin.
 madeby() { printf '%s\\n' "$1"; uname -sm; (cd "$dir" && ${PATH_SETUP}; node -v 2>/dev/null); git -C "$dir" config --get remote.origin.url | git hash-object --stdin; }
-hashof() { (cd "$dir" && git hash-object -- "$lock"); }
+hashof() { (cd "$dir" && git hash-object -- "$lock" 2>/dev/null); }
 # The lockfile $2 (its hash) is the one of origin's base branch $1 as last fetched.
 based() { [ -n "$1" ] && ref=refs/remotes/origin/$1 || ref=refs/remotes/origin/HEAD
   basehash=$(git -C "$dir" rev-parse -q --verify "$ref:$lock")
@@ -131,6 +132,14 @@ export function storedOf(out: string, share: string[], w: WorktreeSetup): string
   return `did not keep ${what} for the next tasks (${WHY[a ?? ''] ?? 'the copy failed'})`
 }
 
+// The same as a safe label for the cards: undefined when it was kept, or the base just moved on.
+export function unkeptOf(out: string): SetupFallbackReason | undefined {
+  const [how, why = ''] = (/^(?:kept|unkept) .*$/m.exec(out)?.[0] ?? '').split(' ')
+  if (how === 'kept' || why === 'moved') return
+  const LABEL: Record<string, SetupFallbackReason> = { room: 'space', time: 'time', lock: 'setup-lockfile', absent: 'missing' }
+  return LABEL[why] ?? (['secret', 'out', 'tied', 'nested', 'linked', 'unsure'].includes(why) ? 'unshareable' : 'copy')
+}
+
 // p's answer, or undefined after secs.
 export async function within<T>(p: Promise<T>, secs: number): Promise<T | undefined> {
   const late = Promise.withResolvers<undefined>(), timer = setTimeout(late.resolve, Math.max(0, secs) * 1000, undefined)
@@ -139,8 +148,8 @@ export async function within<T>(p: Promise<T>, secs: number): Promise<T | undefi
 
 // The installs being made, by machine, store, what makes them and lockfile: a
 // start that needs the same one waits for it. How it ended: kept; failed
-// (another start may make it); unkept (it installed, but cannot be kept: no use waiting again).
-export type Made = 'kept' | 'failed' | 'unkept'
+// (another start may make it); unkept, or why (it installed, but cannot be kept: no use waiting again).
+export type Made = 'kept' | 'failed' | 'unkept' | SetupFallbackReason
 const making = new Map<string, Promise<Made>>()
 export const makingNow = (id: string) => making.get(id)
 export function claim(id: string) {

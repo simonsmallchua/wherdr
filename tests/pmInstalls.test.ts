@@ -211,6 +211,129 @@ it('distinguishes a task lockfile edit from an older base, and ignores sharing s
   expect((await start({ share: [] }, { edit: old })).outcome).toBeUndefined()
 })
 
+// A task as pmLaunch.ts starts it: on its branch, at `from`, with its recorded start.
+const branch = async (w: WorktreeSetup = {}, { from = 'HEAD', base = '', continues = false, start = from, edit }: { from?: string, base?: string, continues?: boolean, start?: string, edit?: (wt: string) => unknown } = {}) => {
+  const at = path.join(dir, `task-${++n}`), name = `task/${n}`
+  git(repo, 'fetch', '-q', 'origin', 'main'); git(repo, 'remote', 'set-head', 'origin', 'main')
+  git(repo, 'worktree', 'add', '-q', '-b', name, at, from)
+  git(repo, 'config', `branch.${name}.wherdrstart`, git(repo, 'rev-parse', start))
+  await edit?.(at)
+  return prepareWorktree(deps, undefined, repo, at, { id: 'x', taskTypes: {}, worktree: { command: command(), ...w } }, { dir: store(), base, fresh: true, continues, projects: async () => [web] })
+}
+const lock = (text: string) => (at: string) => fs.writeFile(path.join(at, 'package-lock.json'), text)
+const noLock = (at: string) => fs.rm(path.join(at, 'package-lock.json'))
+
+it('a lockfile the task started with is not its own change, whichever commit that was; one it continues is', async () => {
+  // The clone's checkout has a lockfile of its own, and no install.
+  await lock('{"v":"clone"}')(repo); git(repo, 'commit', '-qam', 'clone')
+  const outcome = async (...a: Parameters<typeof branch>) => (await branch(...a)).outcome
+  expect(await outcome()).toBe('start-lockfile')
+  expect(await outcome({}, { from: 'HEAD~1' })).toBe('old-base')
+  expect(await outcome({}, { edit: lock('{"v":9}') })).toBe('branch-lockfile')
+  expect(await outcome({}, { edit: noLock })).toBe('branch-lockfile')
+  // The task took that branch over: with no base its start is its tip, with one its fork.
+  expect(await outcome({}, { continues: true })).toBe('branch-lockfile')
+  expect(await outcome({}, { continues: true, base: 'main', start: 'HEAD~1' })).toBe('branch-lockfile')
+  // Its start is still on the old base once it brought in a newer one.
+  await push('{"v":3}')
+  expect(await outcome({}, { from: 'origin/main~1', start: 'origin/main~2' })).toBe('old-base')
+})
+
+it('a lockfile added or removed counts as changed, with or without wherdr\'s own copy', async () => {
+  const overlap = { copy: ['node_modules/.env'] }
+  for (const w of [{}, overlap]) {
+    // The clone's checkout has the task's very lockfile, and no install.
+    await lock('{"v":9}')(repo)
+    expect((await branch(w, { from: 'origin/main', base: 'main', edit: lock('{"v":9}') })).outcome).toBe('branch-lockfile')
+    git(repo, 'checkout', '-q', 'package-lock.json')
+    expect((await branch(w, { from: 'origin/main', base: 'main', edit: noLock })).outcome).toBe('branch-lockfile')
+    expect((await branch(w, { from: 'origin/main', base: 'main', edit: lock('{"v":9}') })).outcome).toBe('branch-lockfile')
+    expect((await branch(w, { from: 'origin/main~1', base: 'main' })).outcome).toBe('old-base')
+  }
+  const w = path.join(dir, 'pusher')
+  git(w, 'rm', '-q', 'package-lock.json'); git(w, 'commit', '-qm', 'no lock'); git(w, 'push', '-q', 'origin', 'main')
+  for (const s of [{}, overlap]) {
+    expect((await branch(s, { from: 'origin/main', base: 'main', edit: lock('{"v":9}') })).outcome).toBe('branch-lockfile')
+    // The base has none either: the setting is wrong, not the task.
+    expect((await branch({ ...s, command: 'mkdir node_modules' }, { from: 'origin/main', base: 'main' })).outcome).toBe('lockfile')
+  }
+})
+
+it('a failed command run again on folders already there is no new miss; on a whole new share, it is a share', async () => {
+  const w = { command: `mkdir -p node_modules; ${command()}; exit 1` }, t: Template = { id: 'x', taskTypes: {}, worktree: w }
+  const first = await start(w)
+  expect([first.outcome, first.failed]).toEqual(['lockfile', expect.stringContaining('exited with code 1')])
+  const retry = () => prepareWorktree(deps, undefined, repo, first.at, t, { dir: store(), base: 'main', fresh: true, projects: async () => [web] })
+  const kept = await retry()
+  expect([kept.outcome, kept.failed, await ran()]).toEqual([undefined, expect.stringContaining('exited with code 1'), 2])
+  // The clone has it by now: taken from there, yet the command still has to succeed once.
+  git(repo, 'pull', '-q', '--ff-only', 'origin', 'main'); await fs.mkdir(path.join(repo, 'node_modules'))
+  await fs.rm(path.join(first.at, 'node_modules'), { recursive: true })
+  const whole = await retry()
+  expect([whole.outcome, whole.failed, await ran()]).toEqual(['shared', expect.stringContaining('exited with code 1'), 3])
+})
+
+it('numbers an outcome when it is decided, not when its command ends', async () => {
+  const held = Promise.withResolvers<void>(), running = Promise.withResolvers<void>()
+  before = (script) => {
+    if (!script.includes('sh -c "$cmd"')) return
+    before = () => {}; running.resolve()
+    return held.promise
+  }
+  const late = start({ command: `: slow; ${command()}` })
+  await running.promise
+  await start()
+  const share = await start()
+  held.resolve()
+  const miss = await late
+  expect([share.outcome, miss.outcome]).toEqual(['shared', 'lockfile'])
+  expect(miss.decided!).toBeLessThan(share.decided!)
+})
+
+it('a start that waited is numbered when it goes on to its own install, not when it began to wait', async () => {
+  await start()
+  await push('{"v":3}'); await room(5_242_880)
+  const held = Promise.withResolvers<void>(), running = Promise.withResolvers<void>(), waiting = Promise.withResolvers<void>()
+  let looks = 0
+  before = (script) => {
+    if (!script.includes('sh -c "$cmd"') || looks) return
+    looks = 1; running.resolve()
+    return held.promise
+  }
+  const maker = start()
+  await running.promise
+  after = (script) => { if (script === SETUP_SCRIPT) waiting.resolve() }
+  const waiter = start()
+  await waiting.promise
+  after = () => {}
+  // Meanwhile a task on the lockfile kept before shares it.
+  const share = await start({}, { edit: at => git(at, 'checkout', '-q', 'HEAD~1') })
+  held.resolve()
+  const [made, waited] = await Promise.all([maker, waiter])
+  expect([made.outcome, share.outcome, waited.outcome]).toEqual(['space', 'shared', 'space'])
+  expect(made.decided!).toBeLessThan(share.decided!)
+  expect(waited.decided!).toBeGreaterThan(share.decided!)
+})
+
+it('says why a shared install could not be kept, so that the next task has none', async () => {
+  await room(5_242_880)
+  gate(2)
+  // The one that waited for the other's install says so too.
+  expect((await Promise.all([start(), start()])).map(x => x.outcome)).toEqual(['space', 'space'])
+  await room(90_000_000)
+  before = after = () => {}
+  expect((await start({ command: `${command()}; echo '{}' > package-lock.json` })).outcome).toBe('setup-lockfile')
+  expect((await start({ command: `${command()}; echo x > node_modules/.npmrc` })).outcome).toBe('unshareable')
+  expect((await start({ share: ['member/node_modules'], command: 'git init -q member && mkdir -p member/node_modules' })).outcome).toBe('unshareable')
+})
+
+it('says when the clone\'s install is older than its lockfile', async () => {
+  git(repo, 'pull', '-q', '--ff-only', 'origin', 'main'); await fs.mkdir(path.join(repo, 'node_modules'))
+  await fs.utimes(path.join(repo, 'node_modules'), 1, 1)
+  const r = await start()
+  expect([r.outcome, r.log]).toEqual(['stale', expect.stringContaining('not installed for its package-lock.json in the clone')])
+})
+
 it('an old base whose install the clone can still give is shared, not a fallback', async () => {
   await fs.mkdir(path.join(repo, 'node_modules'))
   expect((await start({}, { edit: at => git(at, 'checkout', '-q', 'HEAD~1') })).outcome).toBe('shared')

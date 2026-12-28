@@ -261,7 +261,9 @@ it('a name-only Workflow proposal shows all names and reference intent, and a re
 
 it.each([
   ['lockfile', 'Check the Lockfile setting'],
-  ['old-base', 'Check which branch or commit new tasks start from'],
+  ['old-base', 'The last counted task started from an older base'],
+  ['stale', 'Run the setup command there again'],
+  ['space', '5 GB must stay free'],
 ] as const)('shows the affected machine and the fix for %s, then clears the warning on the next PM refresh', async (reason, fix) => {
   state = { ...state, enabled: true, projects: [web()], setupInstallWarnings: { WEB: [{ machine: 'host-a', count: 3, reason }] } }
   mounted = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=general' })
@@ -274,6 +276,38 @@ it.each([
   delete state.setupInstallWarnings
   await loadCoordinators()
   await vi.waitFor(() => expect(inSheet('pm-setup-warning')).toBeNull())
+})
+
+it('a warning refresh leaves the sheet as it was: another session\'s key and color are not sent back', async () => {
+  state = { ...state, enabled: true, projects: [{ ...web(), color: 'red' }] }
+  mounted = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=general' })
+  await vi.waitFor(() => expect(inSheet('pm-setup-no-share')).toBeTruthy())
+  inSheet('pm-setup-no-share')!.click()
+  await vi.waitFor(() => expect(calls).toHaveLength(1))
+  await vi.waitFor(() => expect(inSheet('pm-general')?.getAttribute('aria-busy')).toBe('false'))
+  state = { ...state, projects: [{ ...web(), label: 'NEW', color: 'blue' }], setupInstallWarnings: { WEB: [{ machine: 'host-a', count: 3, reason: 'space' }] } }
+  await loadCoordinators()
+  await vi.waitFor(() => expect(inSheet('pm-setup-warning')).toBeTruthy())
+  // A refresh fails: said in the sheet, the warning kept; Try again, or the next refresh, clears it.
+  const sheetError = () => inSheet('project-panel')!.querySelector('[data-testid="load-error"]')
+  for (const recover of [() => (sheetError()!.querySelector('[data-testid="load-retry"]') as HTMLElement).click(), () => loadCoordinators()]) {
+    down = true
+    await loadCoordinators()
+    await vi.waitFor(() => expect(sheetError()?.textContent).toContain('Overview unavailable'))
+    expect(inSheet('pm-setup-warning')).toBeTruthy()
+    down = false
+    await recover()
+    await vi.waitFor(() => expect(sheetError()).toBeNull())
+    expect(inSheet('pm-setup-warning')).toBeTruthy()
+  }
+  const name = (inSheet('pm-name')!.querySelector('input') ?? inSheet('pm-name')) as HTMLInputElement
+  // Twice: the first save's answer already has the other session's values.
+  for (const [i, text] of ['Site', 'Shop'].entries()) {
+    name.value = text; name.dispatchEvent(new Event('input')); name.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    await vi.waitFor(() => expect(calls).toHaveLength(i + 2))
+    expect(calls.at(-1)!.body).toEqual({ key: 'WEB', name: text })
+    await vi.waitFor(() => expect(inSheet('pm-general')?.getAttribute('aria-busy')).toBe('false'))
+  }
 })
 
 // WHR-400: no Save button. A typed field saves after a pause in typing or on
