@@ -934,6 +934,51 @@ or the prior binding or history cannot be proven, stop relying on that
 acceptance and have OMP reconcile readiness again. A trustworthy reset with
 the same binding and unchanged counter does not itself invalidate acceptance.
 
+#### Correction model for repeated send-backs
+
+By default, automatic send-backs keep using the worker's configured model.
+To opt into a stronger model for repeated corrections, ask the coordinator to
+add `correctionModel` to an independent reviewer verdict step in the workflow
+JSON, then accept the proposal. Set `rounds` to at least 3, and set `sendBack`
+to the id of an earlier worker report step in every task type that uses the
+review step. For example:
+
+```json
+{
+  "id": "review",
+  "holder": "reviewer",
+  "ends": "verdict",
+  "sendBack": "work",
+  "rounds": 6,
+  "correctionModel": "correction-model-id"
+}
+```
+
+Replace `correction-model-id` with a model available to your worker's Claude,
+Codex or OMP command. It must differ from the baseline worker model and both
+reviewer models (primary and fallback); `"same"` is not a correction model.
+An Antigravity worker cannot use one: its conversation cannot be taken up again.
+The worker still uses its configured command, and no agent settings change.
+
+| Automatic send-back | Worker conversation |
+| --- | --- |
+| 1–2 | Usual worker and model. |
+| 3–4 | Correction model in the existing worker conversation. The engine relaunches against the exact session to change models, then reuses it on round 4. |
+| 5 and later | A fresh conversation with the correction model for each send-back, in the same worktree with that round's findings. |
+
+The configured `rounds` still caps automatic send-backs. After the cap, the
+task goes to **Your turn** as before; explicit decisions do not use the
+correction routing. If a correction cannot start safely (for example, the exact
+session is missing, the account is out of quota, or the command refuses the
+model), the task waits with a reason. It does not silently use another model
+or start a fresh conversation in place of the required session. An OMP
+conversation whose session file wherdr has not recorded, or a Codex one whose
+exact session cannot be identified, cannot be safely switched. The task cannot
+move to another machine during a correction round. Fix the cause
+before using the task's usual recovery. To turn off escalation, remove `correctionModel` in a workflow
+change: this restores normal routing for subsequent automatic send-backs
+without stopping an ongoing run or discarding work or findings.
+
 ### Guards
 
 Needs: [Workflow](#workflow).

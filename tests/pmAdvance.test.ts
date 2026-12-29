@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { DONE_CMD, READ_SEP, chainState, dueText, parseRead, proofsOf, runsNow, signalEvent, signalKept, type SignalRead } from '../shared/pm/advance'
 import { SIGNAL_READ_SCRIPT, advanceTick } from '../server/utils/pmAdvance'
@@ -12,6 +12,13 @@ import { company, github, vibe, common } from '../shared/pm/examples'
 import type { Template } from '../shared/pm/workflow'
 import type { Task } from '../shared/pm/run'
 import { taskHistory } from '../shared/pm/history'
+import { CAPACITY_SCRIPT } from '../shared/pm/capacity'
+import { KIND_PROBE_SCRIPT } from '../server/utils/agentAvailability'
+import { actionsSettled } from '../server/utils/pmBoard'
+import { CoreError } from '../server/utils/core'
+import { reconcileRuns, startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
+import { reviveWorker } from '../server/utils/pmRelease'
+import { endAgents } from '../server/utils/pmStop'
 
 const read = (more: Partial<SignalRead> = {}): SignalRead => ({ head: 'abc1234', diffLines: 12, note: '', verdict: '', ...more })
 const major = '{"findings":[{"id":"no-test","severity":"major","title":"No test","proof":"npm test: 0 tests"}]}'
@@ -700,4 +707,345 @@ printf '%s\\n' "$@"`, { mode: 0o700 })
       expect(labels['wherdr.report']).toBe('done')
     } finally { await fs.rm(dir, { recursive: true, force: true }) }
   })
+})
+
+const BASELINE_MODEL = 'fixture-baseline'
+const CORRECTION_MODEL = 'fixture-correction'
+const REVIEW_MODEL = 'fixture-review'
+const BASELINE_SESSION = '11111111-1111-4111-8111-111111111111'
+const WORKTREE = '/worktrees/CO-1'
+const BRANCH = 'task/CO-1'
+const TASK_DIR = '/home/user/.wherdr/pm/tasks/CO-1'
+const REPORT = `${TASK_DIR}/report.md`
+const BEFORE = `${TASK_DIR}/report.before.md`
+const VERDICT = `${TASK_DIR}/verdict.json`
+const MACHINE = 'fixture-correction-host'
+const BASELINE = `${MACHINE}/baseline`
+
+const OMP_SESSION = '/home/user/.omp/agent/sessions/-worktrees-CO-1/baseline.jsonl'
+
+interface CorrectionOptions { session?: boolean, correction?: boolean, workerProgram?: 'claude' | 'omp' | 'agy' }
+
+async function correctionFixture(dir: string, { session = true, correction = true, workerProgram = 'claude' }: CorrectionOptions = {}) {
+  const template: Template = {
+    id: 'corrections',
+    // Refused in a workflow (validateTemplate): Antigravity comes from the task's own prefs.
+    prefs: { agent: workerProgram === 'agy' ? 'claude' : workerProgram, model: BASELINE_MODEL, reviewAgent: 'claude', reviewModel: REVIEW_MODEL },
+    taskTypes: { simple: { steps: [
+      { id: 'work', column: 'Working', holder: 'worker', ends: 'report', evidence: ['report'] },
+      { id: 'review', column: 'Review', holder: 'reviewer', ends: 'verdict', sendBack: 'work', rounds: 6, ...(correction ? { correctionModel: CORRECTION_MODEL } : {}) },
+      { id: 'ci', column: 'Review', ends: 'action', action: { kind: 'pipeline.watch', source: 'command', command: 'fixture-ci-check' } },
+    ] } },
+  }
+  const store = createPmStore(dir)
+  await store.setEnabled(true)
+  await store.saveTemplate(template)
+  await store.addProject({ key: 'CO', machine: MACHINE, path: '/src', template: template.id }, async (_m, p) => p)
+  await store.setVisibility('CO', { value: 'private', at: Date.now(), by: 'user' })
+  const t = await store.addTask({ project: 'CO', title: 'Fix the widget', type: 'simple' })
+  const first = onEvent(planSteps(template, t), initialState(), { kind: 'start' }, Date.now()).state
+  await store.saveRun({
+    id: 'baseline', task: t.id, role: 'worker', program: workerProgram, model: BASELINE_MODEL, machine: MACHINE,
+    worktree: WORKTREE, branch: BRANCH, instructions: `${TASK_DIR}/instructions.md`,
+    terminal: BASELINE, attempt: 1, state: 'running', startedAt: Date.now(),
+    ...(session ? { session: workerProgram === 'omp' ? OMP_SESSION : BASELINE_SESSION } : {}),
+  })
+  await store.saveTask({ ...t, ...(workerProgram === 'agy' ? { prefs: { agent: 'agy' } } : {}), state: 'working', machine: MACHINE, branch: BRANCH, run: 'baseline', step: { ...first, told: first.since } })
+  const install = await store.install()
+  const terminals = new Map<string, { state: 'running' | 'finished', status: { state: 'idle' }, labels: Record<string, string>, exit_code?: number }>([
+    [BASELINE, { state: 'running', status: { state: 'idle' }, labels: { 'wherdr.install': install, 'wherdr.task': t.id, 'wherdr.run': 'baseline', 'wherdr.role': 'worker' } }],
+  ])
+  const files = new Map([[REPORT, '## Initial report\nImplemented the widget.'], [`${TASK_DIR}/instructions.md`, 'Fix the widget.']])
+  const attempts: { method: string, target: string }[] = []
+  const launches: { address: string, role: string, on: string, cwd: string, line: string }[] = []
+  const messages: { terminal: string, text: string }[] = []
+  const scripts: string[] = []
+  const faults: { kill?: boolean, launch?: 'refused' | 'exited' | 'reply lost' } = {}
+  const done = (terminal: string) => { terminals.get(terminal)!.labels['wherdr.report'] = 'done' }
+  const machines = [{ name: MACHINE, state: 'connected' }]
+  const call = async (method: string, p: Record<string, unknown>) => {
+    const terminal = String(p.terminal ?? '')
+    if (method === 'machine.list') return { machines }
+    if (method === 'terminal.list') {
+      const selector = Object.entries((p.labels ?? {}) as Record<string, string>)
+      return { machines, terminals: [...terminals].filter(([, term]) => selector.every(([k, v]) => term.labels[k] === v))
+        .map(([address, term]) => ({ address, ...term, labels: { ...term.labels } })) }
+    }
+    if (method === 'terminal.get') return terminals.get(terminal) ?? { state: 'finished', exit_code: 1 }
+    if (method === 'terminal.read') return { text: '' }
+    if (method === 'terminal.label') return Object.assign(terminals.get(terminal)!.labels, p.labels)
+    if (method === 'terminal.send') {
+      if (terminals.get(terminal)?.state !== 'running') throw new Error('terminal is not running')
+      messages.push({ terminal, text: String(p.text) })
+      return {}
+    }
+    if (method === 'terminal.kill') {
+      attempts.push({ method, target: terminal })
+      if (faults.kill) throw new CoreError('rpc', 'herdr-core rejected the request')
+      Object.assign(terminals.get(terminal)!, { state: 'finished', exit_code: 0 })
+      return {}
+    }
+    if (method === 'terminal.run') {
+      const labels = p.labels as Record<string, string>, role = labels['wherdr.role']!
+      attempts.push({ method, target: role })
+      const fault = role === 'worker' ? faults.launch : undefined
+      if (fault === 'refused') throw new CoreError('rpc', 'herdr-core rejected the request')
+      const address = `${MACHINE}/term-${launches.length + 1}`
+      launches.push({ address, role, on: String(p.on), cwd: String(p.cwd), line: String(p.line) })
+      terminals.set(address, { status: { state: 'idle' }, labels: { ...labels }, ...(fault === 'exited' ? { state: 'finished', exit_code: 1 } : { state: 'running' }) })
+      if (fault === 'reply lost') throw new CoreError('timeout', 'herdr-core did not respond in time')
+      return { address }
+    }
+    if (method !== 'machine.exec') throw new Error(`Unexpected fake core call: ${method}`)
+    const [, , script, , first = '', second = '', note = '', verdict = '', , before = ''] = p.argv as [string, string, string, ...string[]]
+    scripts.push(script)
+    const out = script === SIGNAL_READ_SCRIPT
+      ? ['abc1234', '12', files.get(note) ?? '', files.get(verdict) ?? '', BRANCH, '', '', files.get(before) ?? ''].join(`\n${(p.argv as string[]).at(-1)}\n`)
+      // 2 GiB: one automatic slot. Replacing the outgoing worker must not ask for a second slot.
+      : script === CAPACITY_SCRIPT ? 'cores: 8\nloadavg: 0\nMemTotal: 2097152 kB\nMemAvailable: 1800000 kB'
+        : script === KIND_PROBE_SCRIPT ? 'claude\nomp\nagy' : script.includes('$HOME') ? '/home/user' : ''
+    if (script.includes('cp -f') && first === REPORT && second === BEFORE) files.set(BEFORE, files.get(REPORT)!)
+    if (typeof p.input === 'string' && script.includes('cat > "$1"')) {
+      files.set(first, Buffer.from(p.input, 'base64').toString('utf8'))
+      if (script.includes('rm -f "$2"')) files.delete(second)
+    }
+    if (script.includes('printf') && first === REPORT) files.set(REPORT, second)
+    return { code: 0, stdout: Buffer.from(out).toString('base64') }
+  }
+  const deps = {
+    store, call, machines: () => [{ key: MACHINE, local: false, status: 'online', label: MACHINE, error: null }],
+    quotas: async () => ({ claude: null, codex: null, accounts: [] }), launchWatchMs: 0,
+  } as unknown as PmLaunchDeps
+  const tick = async (active = deps) => {
+    vi.setSystemTime(Date.now() + 1000)
+    await advanceTick(active, Date.now())
+    await actionsSettled()
+  }
+  const task = async () => (await store.task(t.id))!
+  const reviewer = () => launches.find(r => r.role === 'reviewer')!.address
+  const sendBack = async (n: number, active = deps) => {
+    files.set(VERDICT, JSON.stringify({ findings: [{ id: `defect-${n}`, severity: 'major', title: `Defect ${n}`, proof: `widget.ts: ${n}` }] }))
+    done(reviewer())
+    await tick(active)
+    await tick(active)
+  }
+  const finish = async (terminal: string, report: string, active = deps) => {
+    files.set(REPORT, report)
+    done(terminal)
+    await tick(active)
+    await tick(active)
+  }
+  done(BASELINE)
+  await tick()
+  await tick()
+  return { attempts, deps, dir, done, faults, files, finish, launches, messages, reviewer, scripts, sendBack, store, task, terminals, tick }
+}
+
+type CorrectionFixture = Awaited<ReturnType<typeof correctionFixture>>
+
+async function withCorrectionFixture(test: (h: CorrectionFixture) => Promise<void>, options?: CorrectionOptions) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-advance-correction-'))
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(1_800_000_000_000)
+  try { await test(await correctionFixture(dir, options)) }
+  finally {
+    vi.useRealTimers()
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+}
+
+async function finishBaselineRounds(h: CorrectionFixture) {
+  for (const n of [1, 2]) {
+    await h.sendBack(n)
+    await h.finish(BASELINE, `${h.files.get(REPORT)}\n\nFix ${n}`)
+  }
+}
+
+describe('automatic correction model at advanceTick', () => {
+  it('uses its baseline twice, resumes exactly once, then starts two distinct stronger conversations before Your turn', () => withCorrectionFixture(async h => {
+    const originalReport = h.files.get(REPORT)!
+    expect(h.launches).toEqual([{ address: h.reviewer(), role: 'reviewer', on: MACHINE, cwd: WORKTREE, line: expect.stringMatching(new RegExp(`exec claude .*'--model' '${REVIEW_MODEL}'`)) }])
+    let worker = BASELINE
+    const freshSessions = new Set<string>()
+    for (const [round, replace] of [[1, false], [2, false], [3, true], [4, false], [5, true], [6, true]] as const) {
+      const before = h.files.get(REPORT)!, sent = h.messages.length, attempted = h.attempts.length
+      await h.sendBack(round)
+      const task = await h.task()
+      expect(task).toMatchObject({ state: 'working', branch: BRANCH, step: { at: 0, rounds: { review: round } } })
+      expect(task.step!.yourTurn).toBeUndefined()
+      expect(h.files.get(REPORT)).toBe(before)
+      expect(h.files.get(BEFORE)).toBe(before)
+      const run = (await h.store.runs()).find(r => r.id === task.run)!
+      expect(run).toMatchObject({ role: 'worker', state: 'running', program: 'claude', model: round <= 2 ? BASELINE_MODEL : CORRECTION_MODEL, worktree: WORKTREE, branch: BRANCH, attempt: 1 })
+      let prompt: string
+      if (replace) {
+        expect(h.attempts.slice(attempted)).toEqual([{ method: 'terminal.kill', target: worker }, { method: 'terminal.run', target: 'worker' }])
+        const launched = h.launches.at(-1)!
+        expect(launched).toMatchObject({ on: MACHINE, cwd: WORKTREE, role: 'worker', address: run.terminal, line: expect.stringMatching(new RegExp(`exec claude .*'--model' '${CORRECTION_MODEL}'`)) })
+        expect(launched.line).not.toMatch(/--continue|--last/)
+        expect(run.terminal).not.toBe(worker)
+        if (round === 3) {
+          expect(run.session).toBe(BASELINE_SESSION)
+          expect(launched.line).toContain(`'--resume' '${BASELINE_SESSION}'`)
+        } else {
+          expect(run.session).toEqual(expect.any(String))
+          expect(run.session).not.toBe(BASELINE_SESSION)
+          expect(launched.line).not.toContain('--resume')
+          expect(launched.line).toContain(`'--session-id' '${run.session}'`)
+          freshSessions.add(run.session!)
+        }
+        worker = launched.address
+        const readFile = /Read ([^ ]+\.md) and follow it/.exec(launched.line)?.[1]
+        prompt = [launched.line, readFile && h.files.get(readFile), ...h.messages.slice(sent).filter(m => m.terminal === worker).map(m => m.text)].filter(Boolean).join('\n')
+      } else {
+        expect(h.attempts.slice(attempted)).toEqual([])
+        expect(run.terminal).toBe(worker)
+        expect(run.session).toBe(BASELINE_SESSION)
+        expect(h.messages.slice(sent)).toEqual([{ terminal: worker, text: expect.stringContaining(`defect-${round} [major] Defect ${round}`) }])
+        prompt = h.messages[sent]!.text
+      }
+      expect(prompt).toContain(`defect-${round} [major] Defect ${round}`)
+      if (round > 1) expect(prompt).not.toContain(`defect-${round - 1} [major]`)
+      expect(prompt).toContain(`keep ${REPORT} as it is`)
+      expect(h.terminals.get(h.reviewer())?.state).toBe('running')
+
+      // A stale done at the wrong holder must not consume a new round.
+      h.done(h.reviewer())
+      await h.tick()
+      expect(h.attempts.slice(attempted)).toHaveLength(replace ? 2 : 0)
+      expect((await h.task()).step!.rounds.review).toBe(round)
+      const nextReport = `## Fix ${round}\nCorrected the widget.`
+      await h.finish(worker, round === 5 ? nextReport : `${before}\n\n${nextReport}`)
+      expect((await h.task()).step).toMatchObject({ at: 1, rounds: { review: round } })
+      expect(h.files.get(REPORT)).toContain(originalReport)
+      expect(h.files.get(REPORT)).toContain(nextReport)
+    }
+    expect(freshSessions.size).toBe(2)
+    expect(h.launches.filter(r => r.role === 'reviewer')).toHaveLength(1)
+    expect(h.messages.filter(m => m.terminal === h.reviewer())).toHaveLength(6)
+    const attempted = h.attempts.length, sent = h.messages.length
+    await h.sendBack(7)
+    h.done(h.reviewer())
+    await h.tick()
+    const task = await h.task()
+    expect(task.step).toMatchObject({ at: 1, rounds: { review: 7 }, yourTurn: { reason: 'rounds', badge: 'Decide: review failed 7 times' } })
+    expect(h.attempts).toHaveLength(attempted)
+    expect(h.messages).toHaveLength(sent)
+    expect(task.workReports?.map(r => r.text)).toEqual([originalReport, ...[1, 2, 3, 4, 5, 6].map(n => `## Fix ${n}\nCorrected the widget.`)])
+    expect(task.recovery).toBeUndefined()
+    expect(task.stalls).toBeUndefined()
+    expect(task.selfFix).toBeUndefined()
+    expect(task.step!.tries).toBeUndefined()
+    expect(h.scripts).toContain(CAPACITY_SCRIPT)
+    expect(h.scripts.join('\n')).not.toMatch(/fixture-ci-check|worktree (?:add|remove)/)
+  }))
+
+  it('without a correction model, the third send-back still uses the baseline terminal', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    expect(h.messages.at(-1)).toMatchObject({ terminal: BASELINE, text: expect.stringContaining('defect-3 [major] Defect 3') })
+    expect(h.attempts).toEqual([{ method: 'terminal.run', target: 'reviewer' }])
+  }, { correction: false }))
+
+  it('resumes the exact named OMP session rather than choosing the latest conversation', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    const worker = h.launches.at(-1)!
+    expect(worker).toMatchObject({ role: 'worker', on: MACHINE, cwd: WORKTREE, line: expect.stringContaining(`exec omp '--model' '${CORRECTION_MODEL}' '--resume=${OMP_SESSION}'`) })
+    expect(worker.line).not.toContain('--continue')
+    expect(h.launches.filter(r => r.role === 'reviewer')).toHaveLength(1)
+  }, { workerProgram: 'omp' }))
+
+  it('never escalates an Antigravity worker, whose conversation cannot be taken up again', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    const attempted = h.attempts.length
+    await h.sendBack(3)
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: expect.stringContaining('Antigravity') })
+    expect(h.attempts).toHaveLength(attempted)
+    expect(h.terminals.get(BASELINE)?.state).toBe('running')
+  }, { workerProgram: 'agy' }))
+
+  it.each([3, 5])('tries round %i again after herdr-core refused its start, without resuming the conversation that never began', round => withCorrectionFixture(async h => {
+    let worker = BASELINE
+    for (let n = 1; n < round; n++) {
+      await h.sendBack(n)
+      worker = n < 3 ? BASELINE : h.launches.filter(r => r.role === 'worker').at(-1)!.address
+      await h.finish(worker, `${h.files.get(REPORT)}\n\nFix ${n}`)
+    }
+    h.faults.launch = 'refused'
+    await h.sendBack(round)
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(/refused to start/) })
+    h.faults.launch = undefined
+    await startTask(h.deps, 'CO-1', { by: 'user' })
+    const line = h.launches.at(-1)!.line, run = (await h.store.runs()).find(r => r.terminal === h.launches.at(-1)!.address)!
+    expect(await h.task()).toMatchObject({ state: 'working', run: run.id })
+    expect(run).toMatchObject({ model: CORRECTION_MODEL, worktree: WORKTREE })
+    if (round === 3) expect(line).toContain(`'--resume' '${BASELINE_SESSION}'`)
+    else {
+      expect(line).toContain(`'--session-id' '${run.session}'`)
+      expect((await h.store.runs()).filter(r => r.session === run.session)).toHaveLength(1)
+    }
+    expect(line).toContain(`defect-${round} [major] Defect ${round}`)
+  }))
+
+  it('starts a released correction worker again in the same round, model and conversation', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    const first = h.launches.at(-1)!
+    await endAgents(h.deps, await h.task(), 'released')
+    await reviveWorker(h.deps, 'CO-1', 'a message of the coordinator', 'Keep the API unchanged.')
+    const again = h.launches.at(-1)!
+    expect(again.address).not.toBe(first.address)
+    expect(again.line).toContain(`'--model' '${CORRECTION_MODEL}' '--resume' '${BASELINE_SESSION}'`)
+    expect(again.line).toContain('Keep the API unchanged.')
+    expect(again.line).toContain('defect-3 [major] Defect 3')
+    expect((await h.task()).step).toMatchObject({ at: 0, rounds: { review: 3 } })
+    await h.finish(again.address, `${h.files.get(REPORT)}\n\nFix 3`)
+    expect((await h.task()).step).toMatchObject({ at: 1, rounds: { review: 3 } })
+  }))
+
+  it.each([
+    { failure: 'missing exact session', session: false, killed: false, launch: undefined, waiting: /exact .* conversation/ },
+    { failure: 'kill refused', session: true, killed: false, launch: undefined, waiting: /replace .* correction worker/ },
+    { failure: 'launch refused', session: true, killed: true, launch: 'refused' as const, waiting: /refused to start/ },
+    { failure: 'agent exits at launch', session: true, killed: true, launch: 'exited' as const, waiting: /stopped right after starting/ },
+  ])('holds the correction on $failure without a fresh fallback or a second attempt', ({ failure, session, killed, launch, waiting }) => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    if (failure === 'kill refused') h.faults.kill = true
+    h.faults.launch = launch
+    const attempted = h.attempts.length, sent = h.messages.length, report = h.files.get(REPORT)
+    await h.sendBack(3)
+    await h.tick({ ...h.deps, store: createPmStore(h.dir) })
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(waiting), step: { at: 0, rounds: { review: 3 } } })
+    expect(h.attempts.slice(attempted)).toEqual([
+      ...(session ? [{ method: 'terminal.kill', target: BASELINE }] : []),
+      ...(launch ? [{ method: 'terminal.run', target: 'worker' }] : []),
+    ])
+    expect(h.messages).toHaveLength(sent)
+    expect(h.launches.map(r => r.role)).toEqual(launch === 'exited' ? ['reviewer', 'worker'] : ['reviewer'])
+    expect(h.terminals.get(BASELINE)?.state).toBe(killed ? 'finished' : 'running')
+    expect(h.terminals.get(h.reviewer())?.state).toBe('running')
+    expect(h.files.get(REPORT)).toBe(report)
+  }, { session }))
+
+  it('reopens the on-disk receipt after a lost resume reply without launching or prompting twice', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    h.faults.launch = 'reply lost'
+    const sent = h.messages.length
+    await h.sendBack(3)
+    const restarted = { ...h.deps, store: createPmStore(h.dir) }, task = await restarted.store.task('CO-1')
+    const started = h.launches.at(-1)!
+    expect((await restarted.store.runs()).find(r => r.id === task!.run)).toMatchObject({ state: 'starting', session: BASELINE_SESSION, model: CORRECTION_MODEL })
+    expect(started.line).toContain(`'--resume' '${BASELINE_SESSION}'`)
+    await reconcileRuns(restarted)
+    await h.tick(restarted)
+    expect((await restarted.store.runs()).find(r => r.id === task!.run)).toMatchObject({ state: 'running', terminal: started.address })
+    expect(h.launches.map(r => r.role)).toEqual(['reviewer', 'worker'])
+    expect(h.messages).toHaveLength(sent)
+    h.faults.launch = undefined
+    await h.finish(started.address, `${h.files.get(REPORT)}\n\nFix 3`, restarted)
+    await h.sendBack(4, restarted)
+    expect(h.launches.map(r => r.role)).toEqual(['reviewer', 'worker'])
+    expect(h.messages.at(-1)).toMatchObject({ terminal: started.address, text: expect.stringContaining('defect-4 [major] Defect 4') })
+  }))
 })

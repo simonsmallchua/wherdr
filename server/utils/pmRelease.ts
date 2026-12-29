@@ -5,7 +5,7 @@
 // send-back, a conflict, red CI, or the user opening its conversation
 // (wakeReleased). The rules are in shared/pm/release.ts.
 import { taskWorker } from '../../shared/pm/attempts'
-import { LABEL, mergeStartWait, type LabelledTerminal, type Run, type StartWait, type Task } from '../../shared/pm/run'
+import { LABEL, correctionRound, mergeStartWait, type LabelledTerminal, type Run, type StartWait, type Task } from '../../shared/pm/run'
 import { CODEX_SESSION_SCRIPT, PUSH_LEFT_SCRIPT, idleSince, releaseDue, roomWanted, waitsForUser, waitsInQueue, wasReleased } from '../../shared/pm/release'
 import { DEFAULT_RELEASE_IDLE_MIN, releaseIdleMs, releaseIdleText, releasedWhy } from '../../shared/pm/releaseIdle'
 import { isRoomHold, roomShort } from '../../shared/pm/placement'
@@ -16,7 +16,7 @@ import { talkOf } from './pmTalk'
 import { errorText } from '../../shared/pm/actions'
 import { handoverText, revivedText } from '../../shared/pm/stop'
 import { movingNow, movingText } from '../../shared/pm/move'
-import { runOn, startTask, type PmLaunchDeps } from './pmLaunch'
+import { exactWorkerSession, runOn, startTask, type PmLaunchDeps } from './pmLaunch'
 import { actionShell } from './pmActions'
 import { endAgents, load } from './pmStop'
 import { forgetMemory } from './pmMemory'
@@ -99,7 +99,9 @@ export async function releaseIdle(deps: PmLaunchDeps, now = Date.now()) {
 
 // A Codex worker's conversation id, never pinned at launch: found in its
 // machine's Codex sessions (CODEX_SESSION_SCRIPT); undefined when not found.
+// A worker whose first message names its run: by that mark only, never the task's newest one.
 export async function codexSession(deps: PmLaunchDeps, run: Run): Promise<string | undefined> {
+  if (run.codexPrompt) return Promise.resolve().then(() => exactWorkerSession(deps, run)).catch(() => undefined)
   const mins = String(Math.max(1, Math.ceil((Date.now() - run.startedAt) / 60_000) + 1))
   const r = await Promise.resolve().then(() => actionShell(deps, runOn(deps, run))(CODEX_SESSION_SCRIPT, [run.instructions, mins])).catch(() => ({ code: 1, out: '' }))
   const id = r.code === 0 ? r.out.trim().split('\n').pop()?.trim() : undefined
@@ -175,15 +177,20 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
   const handover = handoverText({ ...current, stopped: { by: 'the engine', why: stopped, at: Date.now() } }, plan, worker.branch) + parkNote + work
   // A resumed conversation takes only this first message, not the handover file: the work goes with it ('': only that).
   const prompt = resume === undefined ? undefined : (resume + work).trimStart()
-  const { session = undefined, lost = undefined } = prompt === undefined ? {} : worker.program === 'codex' ? { session: worker.session ?? await codexSession(deps, worker) } : await keptSession(deps, worker)
-  const started = await startTask(deps, id, { handover, revive: true, ...(session ? { resume: { session, ...(prompt ? { text: prompt } : {}), program: worker.program, agent: worker.agent, model: worker.model } } : {}) })
+  // A correction round: the launcher finds its exact conversation and hands the round over itself (startCorrection),
+  // not through the instructions file. Only what is asked now goes with it ('': the user opens it, nothing said).
+  const correcting = correctionRound(plan, current.step)
+  const note = resume === revivedText(why, worker.instructions) ? work.trimStart() : prompt ?? work.trimStart()
+  const { session = undefined, lost = undefined } = prompt === undefined || correcting ? {} : worker.program === 'codex' ? { session: worker.session ?? await codexSession(deps, worker) } : await keptSession(deps, worker)
+  const started = await startTask(deps, id, correcting ? { revive: true, handoff: note || (resume === '' ? true : undefined) }
+    : { handover, revive: true, ...(session ? { resume: { session, ...(prompt ? { text: prompt } : {}), program: worker.program, agent: worker.agent, model: worker.model } } : {}) })
   if (started.state !== 'working') return store.logTask(started, 'engine', `could not start the worker again (${why}): ${started.waiting ?? ''}`)
   // The handover gives the step's text: not sent again.
   const step = started.step && { ...started.step, told: started.step.since }
   if (step?.agent && saved) step.agent = { ...step.agent, waits: undefined, revived: Date.now() }
   const unpark = parked && started.parked?.at === parked.at && started.parked.on === parked.on
   const active = await store.logTask({ ...started, step, ...(unpark ? { parked: undefined } : {}) }, 'engine', `started the worker again in its worktree: ${why}${lostNote(lost)}`)
-  if (unpark && parked.room) clearRoomWait(id, parked.on)
+  if (parked?.room && (unpark || correcting)) clearRoomWait(id, parked.on)
   return active
 }
 

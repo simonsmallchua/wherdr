@@ -4,7 +4,7 @@
 // conversation; the reviewer by the next advance pass). Its machine offline or paused, no room, or the start
 // refused: the status line says why; at the second failure the coordinator is
 // woken once. The rules are in shared/pm/watchdog.ts.
-import { LABEL, staleStarts, taskPlan, type LabelledTerminal, type Task } from '../../shared/pm/run'
+import { LABEL, staleStarts, taskPlan, type Task } from '../../shared/pm/run'
 import { taskRun, taskWorker } from '../../shared/pm/attempts'
 import { MACHINE_OFFLINE, MACHINE_PAUSED } from '../../shared/pm/release'
 import { isReadHold } from '../../shared/pm/sentinel'
@@ -14,7 +14,8 @@ import { showIds } from '../../shared/pm/projectKey'
 import { reviveWorker } from './pmRelease'
 import { HerdrError } from './herdr'
 import { killTerminal } from './pmProcs'
-import type { PmLaunchDeps } from './pmLaunch'
+import { correctionMustStop, runOn, settleStoppedCorrection, type PmLaunchDeps } from './pmLaunch'
+import type { CoreList } from './pmIncidents'
 import { holdStart, throttleFor } from './pmPlace'
 
 // Task id → its missing agent's watch. In memory: a restart starts the minutes again.
@@ -53,9 +54,19 @@ function machineWait(deps: PmLaunchDeps, p: Project, machine: string) {
 export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: string) => Promise<string[]>, now = Date.now()) {
   const { store } = deps
   const install = await store.install()
-  const { terminals } = await deps.call<{ terminals: LabelledTerminal[] }>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000)
+  const { terminals, machines } = await deps.call<CoreList>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000)
   // A start never confirmed: its terminal adopted by its labels, else the run ends (lost).
   for (const f of staleStarts(await store.runs(), terminals, install, now)) {
+    if (f.run.correction && f.state === 'running' && correctionMustStop(await store.task(f.run.task), f.run)) {
+      await settleStoppedCorrection(deps, f.run, f.terminal)
+      continue
+    }
+    // Lost only when its machine answers: its terminal may still run there.
+    if (f.run.correction && f.state === 'lost') {
+      let on: string | undefined
+      try { on = runOn(deps, f.run) } catch { continue }
+      if (on && machines && !machines.some(m => m.name === on && m.state === 'connected')) continue
+    }
     await store.saveRun(f.state === 'running' ? { ...f.run, terminal: f.terminal, state: 'running' } : { ...f.run, state: 'ended', endedBy: f.state })
   }
   const runs = await store.runs(), restarted: string[] = []

@@ -65,6 +65,7 @@ export interface Step {
   sendBack?: string // ends: verdict, an earlier step
   allowNoChange?: boolean // a worker's report step: it may end the task with nothing to change (noChange.ts); left out, its task type's
   rounds?: number // ends: verdict, send-backs before the after-N rule
+  correctionModel?: string // reviewer verdict: worker model for automatic send-backs from round 3
   action?: StepAction
 }
 
@@ -267,9 +268,15 @@ export function checkPrefs(p: unknown, path: string, errs: WorkflowError[], name
 }
 const AGENT_PREFS = ['agent', 'reviewAgent', 'reviewFallbackAgent']
 
-const STEP_KEYS = ['id', 'column', 'holder', 'instructions', 'ends', 'userLabel', 'badge', 'evidence', 'screenshots', 'recheck', 'timeout', 'sendBack', 'rounds', 'allowNoChange', 'action']
+const STEP_KEYS = ['id', 'column', 'holder', 'instructions', 'ends', 'userLabel', 'badge', 'evidence', 'screenshots', 'recheck', 'timeout', 'sendBack', 'rounds', 'allowNoChange', 'correctionModel', 'action']
+export const isCorrectionModel = (model: unknown): model is string => typeof model === 'string' && model.toLowerCase() !== SAME_MODEL && MODEL_RE.test(model)
+// Why a worker's program cannot run `model` for its corrections, or undefined. Antigravity's
+// conversation cannot be taken up again, so it never gets a stronger model in the same one.
+export const correctionMisfit = (program: string, model: string) => program === 'agy'
+  ? 'is not supported for an Antigravity worker: its conversation cannot be taken up again'
+  : modelMisfit(program, model, 'correctionModel')
 
-function checkStep(s: unknown, path: string, earlier: string[], errs: WorkflowError[]) {
+function checkStep(s: unknown, path: string, earlier: ReadonlyMap<string, Record<string, unknown>> | undefined, errs: WorkflowError[]) {
   const err = (field: string, message: string) => errs.push({ path: field ? `${path}.${field}` : path, message })
   if (!isObj(s)) return err('', 'must be a step or the id of a shared step')
   checkKeys(s, STEP_KEYS, path, errs)
@@ -289,13 +296,19 @@ function checkStep(s: unknown, path: string, earlier: string[], errs: WorkflowEr
   for (const k of ['recheck', 'timeout'])
     if (s[k] !== undefined && !(typeof s[k] === 'string' && DURATION.test(s[k]))) err(k, 'must be a duration like 30s, 5m, 2h or 1d')
   if (s.ends === 'verdict') {
-    if (!earlier.includes(s.sendBack as string)) err('sendBack', 'must name an earlier step')
+    if (!isStr(s.sendBack) || (earlier && !earlier.has(s.sendBack as string))) err('sendBack', 'must name an earlier step')
     if (s.rounds !== undefined && !(Number.isInteger(s.rounds) && (s.rounds as number) > 0)) err('rounds', 'must be a whole number above 0')
   }
   else for (const k of ['sendBack', 'rounds']) if (s[k] !== undefined) err(k, 'only for a step that ends with verdict')
   if (s.allowNoChange !== undefined) {
     if (typeof s.allowNoChange !== 'boolean') err('allowNoChange', 'must be true or false')
     else if (s.holder !== 'worker' || s.ends !== 'report') err('allowNoChange', 'only for a worker step that ends with report')
+  }
+  if (s.correctionModel !== undefined) {
+    if (!isCorrectionModel(s.correctionModel)) err('correctionModel', 'must name a pinned model other than "same"')
+    if (s.holder !== 'reviewer' || s.ends !== 'verdict') err('correctionModel', 'only for a reviewer step that ends with verdict')
+    else if (s.rounds === undefined || (Number.isInteger(s.rounds) && (s.rounds as number) > 0 && (s.rounds as number) < 3))
+      err('rounds', 'must be at least 3 with correctionModel')
   }
   if (s.ends === 'action' && s.action === undefined) err('action', 'is required for a step that ends with action')
   if (s.action === undefined) return
@@ -362,7 +375,7 @@ export function validateTemplate(t: unknown, named?: readonly NamedAgent[]): Wor
   for (const [id, s] of Object.entries(shared)) {
     if (isObj(s) && s.id !== id) errs.push({ path: `steps.${id}.id`, message: 'must match its key' })
     // A shared step's sendBack is checked where a task type uses it.
-    checkStep(s, `steps.${id}`, isObj(s) && isStr(s.sendBack) ? [s.sendBack as string] : [], errs)
+    checkStep(s, `steps.${id}`, undefined, errs)
   }
   if (!isObj(t.taskTypes) || !Object.keys(t.taskTypes).length) return [...errs, { path: 'taskTypes', message: 'needs at least one task type' }]
   for (const [name, tt] of Object.entries(t.taskTypes)) {
@@ -378,16 +391,32 @@ export function validateTemplate(t: unknown, named?: readonly NamedAgent[]): Wor
     checkPrefs(tt.prefs, `${path}.prefs`, errs, named)
     if (tt.childType !== undefined && !Object.hasOwn(t.taskTypes, tt.childType as string)) errs.push({ path: `${path}.childType`, message: 'must name a task type of this template' })
     if (!Array.isArray(tt.steps) || !tt.steps.length) { errs.push({ path: `${path}.steps`, message: 'needs at least one step' }); continue }
-    const seen: string[] = []
+    const seen = new Map<string, Record<string, unknown>>()
+    const typePrefs = isObj(tt.prefs) ? tt.prefs : undefined
+    const templatePrefs = isObj(t.prefs) ? t.prefs : undefined
+    const pick = (k: keyof Prefs) => typePrefs && isStr(typePrefs[k]) ? typePrefs[k] : templatePrefs?.[k]
     tt.steps.forEach((entry, i) => {
       const p = `${path}.steps[${i}]`
       if (typeof entry === 'string' && !Object.hasOwn(shared, entry)) errs.push({ path: p, message: `no shared step "${entry}"` })
       const step = typeof entry === 'string' ? shared[entry] : entry
       if (typeof entry !== 'string') checkStep(entry, p, seen, errs)
-      else if (isObj(step) && step.ends === 'verdict' && !seen.includes(step.sendBack as string)) errs.push({ path: p, message: `sendBack "${step.sendBack}" is not an earlier step here` })
-      const id = isObj(step) ? step.id as string : undefined
-      if (id && seen.includes(id)) errs.push({ path: `${p}.id`, message: `step "${id}" appears twice` })
-      if (id) seen.push(id)
+      if (!isObj(step)) return
+      const target = seen.get(step.sendBack as string)
+      if (typeof entry === 'string' && step.ends === 'verdict' && !target)
+        errs.push({ path: p, message: `sendBack "${step.sendBack}" is not an earlier step here` })
+      if (isCorrectionModel(step.correctionModel) && step.holder === 'reviewer' && step.ends === 'verdict') {
+        if (target && (target.holder !== 'worker' || target.ends !== 'report'))
+          errs.push({ path: `${p}.sendBack`, message: 'must name an earlier worker step that ends with report when using correctionModel' })
+        const conflict = (['model', 'reviewModel', 'reviewFallbackModel'] as const).find(k => pick(k) === step.correctionModel)
+        if (conflict) errs.push({ path: `${p}.correctionModel`, message: `must differ from the configured ${conflict}` })
+        const agent = pick('agent'), ref = typeof agent === 'string' ? resolveAgent(agent, named) : undefined
+        const misfit = ref && 'program' in ref && correctionMisfit(ref.program, step.correctionModel)
+        if (misfit) errs.push({ path: `${p}.correctionModel`, message: misfit })
+      }
+      const id = step.id as string
+      if (!id) return
+      if (seen.has(id)) errs.push({ path: `${p}.id`, message: `step "${id}" appears twice` })
+      else seen.set(id, step)
     })
     checkFallback(t as unknown as Template, name, shared, errs, named)
   }

@@ -45,7 +45,7 @@ const anywayLogged = new Set<string>()
 // Machines where a task paused for room waits to go on (pmPark.ts resumeParked): a new task starts elsewhere or waits.
 export interface RoomWait { task: string, text: string }
 export const roomWaits = new Map<string, RoomWait[]>()
-type PlaceOptions = { asked?: string, waits?: Record<string, string>, weight?: Weight }
+type PlaceOptions = { asked?: string, waits?: Record<string, string>, weight?: Weight, replace?: boolean }
 
 // The live inventory can be newer than the UI's (e.g. a machine just disconnected).
 async function inventory(deps: PmLaunchDeps): Promise<Inventory> {
@@ -62,7 +62,7 @@ function machineState({ known, listed }: Inventory, key: string) {
 
 // The same selection policy for a launch and Next; the read-only preview
 // won't promise offline fallback to a clone without an exact, fresh check.
-async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, waits = {}, weight }: PlaceOptions,
+async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, waits = {}, weight, replace }: PlaceOptions,
   read?: { machines: Inventory, template: Template | null, estimates: Record<Weight, Estimate>, now: Date }): Promise<Placement> {
   const fresh = task.machine === undefined && !task.run
   const prefer = fresh ? asked ?? task.startOn : undefined
@@ -96,7 +96,7 @@ async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, 
     const [capacity, running] = online ? await Promise.all([machineCapacity(deps, key), atWork(deps.store, key).catch(() => null)]) : [null, undefined] as const
     return {
       key, label, online, wait: wait ?? (notReady ? `not ready (${notReady})` : running === null ? 'could not read agents at work' : undefined),
-      settings: settings[key] ?? DEFAULT_MEMORY, capacity, running: running ?? [], unchecked,
+      settings: settings[key] ?? DEFAULT_MEMORY, capacity, running: (replace ? running?.filter(r => r.task !== task.id) : running) ?? [], unchecked,
     }
   }))
   const w = weight ?? weightOf(t, task).weight
@@ -119,7 +119,8 @@ async function placementOf(deps: PmLaunchDeps, p: Project, task: Task, { asked, 
 
 // asked: the machine the user or coordinator named for a new task. waits:
 // machines that take nothing now (paceOf). weight: work this start does when
-// not the task's usual weight (reviveWeight).
+// not the task's usual weight (reviveWeight). replace: its current worker stops
+// before its replacement starts, so it needs only one slot.
 export async function placeFor(deps: PmLaunchDeps, task: Task, opts: PlaceOptions = {}): Promise<Placement> {
   const p = (await deps.store.projects()).find(x => x.key === task.project)
   if (!p) throw new HerdrError('not_found', 'Unknown project')

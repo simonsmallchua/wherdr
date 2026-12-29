@@ -11,7 +11,7 @@ import { DONE_CMD, READ_SEP, appendLine, dueText, parseRead, reviewFile, runFile
 import { landed, onEvent, type PlannedStep } from '../../shared/pm/steps'
 import { followedBranch } from '../../shared/pm/branchName'
 import { taskRun, taskWorker } from '../../shared/pm/attempts'
-import { LABEL, agentEnv, agentLine, duplicateAgents, prefOf, programName, quotaOut, reviewerPlan, runLabels, startBase, taskPlan, tmpDirs, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
+import { LABEL, agentEnv, agentLine, correctionRound, duplicateAgents, prefOf, programName, quotaOut, reviewerPlan, runLabels, startBase, taskPlan, tmpDirs, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { accountOut } from '../../shared/pm/pace'
 import { codexError } from '../../shared/codexError'
 import { codexLimitReset } from './quotas'
@@ -20,7 +20,7 @@ import { reviewAccount, reviewCap, reviewTurn, reviewerOut, runningReviews } fro
 import { policyIn, readPolicies } from './pacingPolicies'
 import { showIds } from '../../shared/pm/projectKey'
 import { launchFailure } from './coreCreate'
-import { WRITE_SCRIPT, contextFolders, exec, linkSkills, oneStart, prepareTmp, runOn, taskAgentLine, unconfirmed, workspaceFiles, type PmLaunchDeps } from './pmLaunch'
+import { WRITE_SCRIPT, contextFolders, exec, linkSkills, oneStart, prepareTmp, runOn, startTask, taskAgentLine, unconfirmed, workspaceFiles, type PmLaunchDeps } from './pmLaunch'
 import { shortTmp } from './pmHome'
 import { contextSection } from '../../shared/pm/context'
 import { HerdrError } from './herdr'
@@ -98,8 +98,12 @@ async function context(deps: PmLaunchDeps, id: string): Promise<Ctx | null> {
   return { task, p, on, t, plan: taskPlan(t, task, p) }
 }
 
-const clearSignal = (deps: PmLaunchDeps, terminal: string) =>
-  deps.call('terminal.label', { terminal, labels: { [LABEL.report]: '' } }, 8000).catch(() => {})
+const clearSignal = (deps: PmLaunchDeps, terminal: string, strict = false) =>
+  deps.call('terminal.label', { terminal, labels: { [LABEL.report]: '' } }, 8000).catch(e => { if (strict) throw e })
+// The steps of a review that escalates its corrections: their "done" counts only
+// from the holder that was told this very round, so a stale one never makes another.
+const tracksDelivery = (plan: PlannedStep[], step?: PlannedStep) =>
+  !!step && (!!step.correctionModel || plan.some(p => p.correctionModel && p.sendBack === step.id))
 // Reviewer accounts a Codex reviewer's screen showed out ("You've hit your usage
 // limit"), until the reset its message gives: the quota reading has no numbers
 // then (rate_limits primary and secondary null) and cannot tell.
@@ -154,7 +158,7 @@ export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
     if (isNeedsHuman(said)) { if (await needsHumanReport(deps, run, said!, now).then(() => true, () => false)) await clearSignal(deps, run.terminal!); continue }
     if (said !== 'done' && !isNoChange(said)) continue
     // Cleared once handled; a failure leaves it for the next tick.
-    if (await signal(deps, run, now, said === 'done' ? undefined : said).then(() => true, () => false)) await clearSignal(deps, run.terminal!)
+    if (await signal(deps, run, now, said === 'done' ? undefined : said).then(kept => !kept, () => false)) await clearSignal(deps, run.terminal!)
   }
   const limited = await readLimits(deps, alive, now).catch(() => new Set<string>())
   // One task's error is logged on it, once, and never stops the others' pass.
@@ -162,20 +166,33 @@ export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
 }
 
 // A run said it is done, or that nothing needs to change (noChange: its label): the engine's event for the current step.
+// true: its label was cleared here already, or stays for a later pass.
 async function signal(deps: PmLaunchDeps, run: Run, now: number, noChange?: string) {
   const c = await context(deps, run.task)
   // Stopped: its agent's report moves nothing (it is taken up again by the user or the coordinator).
   if (!c || c.task.step!.done || c.task.stopped) return
-  const step = c.plan[c.task.step!.at]
+  const s = c.task.step!, step = c.plan[s.at]
+  const strict = tracksDelivery(c.plan, step) && !(s.agent && run.role === 'worker' && step?.holder !== 'worker')
+  if (strict && (c.task.run !== run.id || step?.holder !== run.role || s.since === undefined || s.told !== s.since
+    || c.task.parked || (s.agent && run.role === 'reviewer') || (s.yourTurn && s.yourTurn.reason !== 'timeout'))) return
+  // The mechanic clears an answered question or permission wait later in the pass: the holder's report is kept
+  // until then. A review the throttle queued still ends with its running reviewer's verdict.
+  if (strict && c.task.state !== 'working' && !(run.role === 'reviewer' && c.task.startWait?.kind === 'reviewer')) return !!c.task.waitKind
   const files = runFiles(taskWorker(await deps.store.runs(), c.task)?.instructions ?? run.instructions)
   const sep = `${READ_SEP}-${randomUUID()}`
   const r = await exec(deps, c.on, SIGNAL_READ_SCRIPT, [run.worktree, run.branch, files.note, files.verdict, c.task.base ?? '', files.before, sep])
   const read = parseRead(r.out, sep)
   // The worker rewrote its report file: the earlier rounds go back on top.
   if (read.rewrote && run.role === 'worker') await exec(deps, c.on, 'printf \'%s\\n\' "$2" > "$1"', [files.note, read.whole!])
-  const tell = (text: string) => deps.call('terminal.send', { terminal: run.terminal, text: showIds([c.p], text) }, 30000)
+  const tell = async (text: string) => {
+    if (strict) await clearSignal(deps, run.terminal!, true)
+    await deps.call('terminal.send', { terminal: run.terminal, text: showIds([c.p], text) }, 30000)
+  }
   const claim = noChange === undefined ? undefined : await noChangeClaim(deps, c, run, read, noChange)
-  if (claim && 'refused' in claim) return void await Promise.all([tell(claim.refused), deps.store.logTask(c.task, 'engine', `${step?.id ?? 'step'}: ${claim.refused}`)])
+  if (claim && 'refused' in claim) {
+    await Promise.all([tell(claim.refused), deps.store.logTask(c.task, 'engine', `${step?.id ?? 'step'}: ${claim.refused}`)])
+    return strict
+  }
   const ev = signalEvent(step, run.role, read, claim)
   const moved = !claim && ev && 'kind' in ev && ev.kind === 'report' ? workerBranch(c, run, read) : undefined
   if (moved) await follow(deps, c, run, moved)
@@ -189,28 +206,38 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number, noChange?: stri
     return
   }
   if (!ev) return
-  if ('fix' in ev) return void await tell(ev.fix)
+  if ('fix' in ev) { await tell(ev.fix); return strict }
   // A public repository with no leak check of its own: the engine scans the diff first.
   if (run.role === 'worker' && isPublic(c.p)) {
     const own = await readLeakCheck(deps, c.on, run, true)
     const leaks = own.check === undefined ? scanDiff(own.diff) : []
-    if (leaks.length) return void await Promise.all([tell(`${leakText(leaks)}\n\nWhen done: ${DONE_CMD}`), deps.store.logTask(c.task, 'engine', `${step!.id}: leak scan, ${leaks.length} finding(s)`)])
+    if (leaks.length) {
+      await Promise.all([tell(`${leakText(leaks)}\n\nWhen done: ${DONE_CMD}`), deps.store.logTask(c.task, 'engine', `${step!.id}: leak scan, ${leaks.length} finding(s)`)])
+      return strict
+    }
   }
   const res = onEvent(c.plan, c.task.step!, ev, now)
   // A proof is missing: the agent is told which, the step stays.
-  if (res.refused) return void await Promise.all([tell(`${res.refused}\n\nWhen done: ${DONE_CMD}`), deps.store.logTask(c.task, 'engine', `${step!.id}: ${res.refused}`)])
+  if (res.refused) {
+    await Promise.all([tell(`${res.refused}\n\nWhen done: ${DONE_CMD}`), deps.store.logTask(c.task, 'engine', `${step!.id}: ${res.refused}`)])
+    return strict
+  }
+  // A new visit can start in the same clock millisecond as the previous one:
+  // it is not delivered until its own holder is told.
+  const visit = res.state.at !== s.at || res.state.backFrom !== s.backFrom
+  const next = visit && (strict || tracksDelivery(c.plan, c.plan[res.state.at])) ? { ...res.state, told: undefined } : res.state
   const said = res.state.noChange && noChangeText(res.state.noChange)
   const skipped = claim ? c.plan.slice(c.task.step!.at + 1).filter(p => p.ends && skippedByNoChange(p)).map(p => p.id) : []
   const what = ev.kind === 'verdict' ? `verdict, ${ev.findings.length} finding(s)${said && res.state.done ? `; ${said}` : ''}`
     : said ? `${said}${skipped.length ? ` (skipped: ${skipped.join(', ')})` : ''}` : 'done'
   // Computed from the task read first: one stopped, answered, archived or taken as it is meanwhile is kept.
   unmoved(await deps.store.updateTask(run.task, x => {
-    if (!sameTurn(x, c.task)) return null
+    if (!sameTurn(x, c.task) || (strict && x.parked)) return null
     // A review the throttle queued (todo) ends with the verdict of the reviewer still running: back at work.
     const reviewed = run.role === 'reviewer' && x.startWait?.kind === 'reviewer'
     // Nothing to change: its PR is no longer read, so what kept the engine from reading it no longer holds.
     const unread = res.state.noChange && isReadHold(x.held)
-    return { ...x, ...(unread ? { held: undefined } : {}), ...(reviewed ? { state: 'working' as const, held: undefined, startWait: undefined } : {}), step: res.state, needsHuman: undefined, ...signalKept(x, step!.id, ev, read) }
+    return { ...x, ...(unread ? { held: undefined } : {}), ...(reviewed ? { state: 'working' as const, held: undefined, startWait: undefined } : {}), step: next, needsHuman: undefined, ...signalKept(x, step!.id, ev, read) }
   }, { by: `${run.role} ${run.program} ${run.model}`, text: `${step!.id}: ${what}` }))
 }
 
@@ -278,10 +305,13 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
   const { task, plan } = c, s = task.step!
   const runs = await deps.store.runs()
   if (s.done) {
+    let pending = false
     for (const r of runs.filter(x => x.task === id && x.state !== 'ended')) {
+      if (r.correction && r.state === 'starting') { pending = true; continue }
       if (alive(r)) await killTerminal(deps, r.terminal!).catch(() => {})
       await deps.store.saveRun({ ...r, state: 'ended', endedBy: 'exit' })
     }
+    if (pending) return // the watchdog settles the receipt before the worktree goes
     // Its agents ended: its worktree (and, merged, its local branch) goes, once tried.
     if (!task.cleanup) void cleanTask(deps, id).catch(() => {})
     // Done with its whole workflow: its plan lines are ticked, once (pmPlan.ts).
@@ -313,6 +343,12 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
   const told = { ...s, told: s.since }
   if (due.holder === 'reviewer') return oneStart(id, 'reviewer', () => reviewer(deps, c, due.text, alive(rv) && rv, queued?.out)).catch(busy)
   const worker = taskWorker(runs, task)
+  const correction = correctionRound(plan, s)
+  if (correction) {
+    if (task.state !== 'working' || task.stopped || task.parked || task.waitKind || task.recovery?.waits) return
+    return void await startTask(deps, id, { revive: true, correction }).catch(busy)
+  }
+  if (worker?.state === 'starting' && tracksDelivery(plan, plan[s.at])) return // the watchdog settles it first
   // The report file is kept, a copy of it too, before the worker is told or revived:
   // this round's section, added at its end, alone gives this step's proofs (parseRead).
   const files = runFiles(worker?.instructions ?? '')
@@ -331,10 +367,10 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
     await deps.store.saveRun({ ...worker!, state: 'ended', endedBy: 'lost' })
     return void await interruptTask(deps, task, i)
   }
-  await clearSignal(deps, worker!.terminal!)
   // The workspace's instructions files changed since the worker read them: the step gives them again.
   const ws = await workspaceFiles(deps, task, c.p, true)
   const again = ws.changed ? ['', '', 'The workspace\'s instructions files changed: follow them from now on.', '', ...ws.lines].join('\n') : ''
+  await clearSignal(deps, worker!.terminal!, tracksDelivery(plan, plan[s.at]))
   await deps.call('terminal.send', { terminal: worker!.terminal, text: showIds([c.p], `${due.text}\n\n${appendLine(files.note)}${again}`) }, 30000)
   await deps.store.logTask({ ...ws.task, step: told, run: worker!.id }, 'engine', `${plan[s.at]!.id}: sent to the worker`)
 }
@@ -342,9 +378,12 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
 // The reviewer's turn: its file written, then the running reviewer told, or a
 // new one started in the worker's worktree (another model, pinned).
 // out: the review agent is known to be out of quota (it hit its limit during the review).
-async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: string, live: Run | undefined | false, out?: string) {
+async function reviewer(deps: PmLaunchDeps, { task, p, t, on, plan: steps }: Ctx, text: string, live: Run | undefined | false, out?: string) {
   const { store } = deps
-  const worker = taskWorker(await store.runs(), task)
+  const runs = await store.runs()
+  const strict = tracksDelivery(steps, steps[task.step!.at])
+  if (strict && runs.some(r => r.task === task.id && r.role === 'reviewer' && r.state === 'starting')) return
+  const worker = taskWorker(runs, task)
   const named = await namedAgents()
   const type = task.type // names can change while this already resolved plan runs
   const main = reviewerPlan(t, task, undefined, named), now = Date.now(), q = await readAccounts(deps)
@@ -406,7 +445,7 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on }: Ctx, text: strin
     return void await waitFor(deps, task.id, 'Could not write the review file')
   const told = { ...task.step!, told: task.step!.since }
   if (live) {
-    await clearSignal(deps, live.terminal!)
+    await clearSignal(deps, live.terminal!, strict)
     await deps.call('terminal.send', { terminal: live.terminal, text: `Review again: read ${files.review} and follow it.` }, 30000)
     return void await store.logTask({ ...task, step: told, run: live.id }, 'engine', 'review: sent to the reviewer')
   }

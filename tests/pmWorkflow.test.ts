@@ -72,6 +72,60 @@ describe('validateTemplate', () => {
     ])
   })
 
+  it.each(['same', 'two words', 123])('refuses a non-pinned correction model (%s)', correctionModel => {
+    const t = template()
+    expect(validateTemplate({ ...t, steps: { review: { ...t.steps!.review, rounds: 6, correctionModel } } }))
+      .toEqual([{ path: 'steps.review.correctionModel', message: 'must name a pinned model other than "same"' }])
+  })
+
+  it('only allows correction models on reviewer verdict steps with at least three rounds', () => {
+    const t = template()
+    const review = t.steps!.review!
+    t.steps!.review = { ...review, correctionModel: 'strong-model' }
+    expect(paths(validateTemplate(t))).toEqual(['steps.review.rounds'])
+    t.steps!.review = { ...review, correctionModel: 'strong-model', rounds: undefined }
+    expect(paths(validateTemplate(t))).toEqual(['steps.review.rounds'])
+    t.steps!.review = { ...review, correctionModel: 'strong-model', rounds: 3, holder: 'coordinator' }
+    expect(paths(validateTemplate(t))).toEqual(['steps.review.correctionModel'])
+    t.steps!.review = { id: 'review', correctionModel: 'strong-model', holder: 'reviewer', ends: 'report' }
+    expect(paths(validateTemplate(t))).toEqual(['steps.review.correctionModel'])
+  })
+
+  it('checks that a shared reviewer sends back to an earlier worker report in every type', () => {
+    const t = template()
+    t.steps!.review = { ...t.steps!.review!, correctionModel: 'strong-model', rounds: 6 }
+    t.steps!.work = { id: 'work', holder: 'worker', ends: 'report' }
+    t.taskTypes.simple.steps[1] = 'work'
+    expect(validateTemplate(t)).toEqual([])
+    t.taskTypes.split.steps = [{ id: 'work', holder: 'coordinator', ends: 'report' }, 'review']
+    expect(paths(validateTemplate(t))).toEqual(['taskTypes.split.steps[1].sendBack'])
+    t.taskTypes.split.steps = [{ id: 'work', holder: 'worker', ends: 'user' }, 'review']
+    expect(paths(validateTemplate(t))).toEqual(['taskTypes.split.steps[1].sendBack'])
+    t.taskTypes.split.steps = ['review', 'work']
+    expect(paths(validateTemplate(t))).toEqual(['taskTypes.split.steps[0]'])
+  })
+
+  it('checks inline correction steps against the configured models of their task type', () => {
+    const t = template()
+    const tt = t.taskTypes.simple
+    tt.steps[3] = { ...t.steps!.review!, correctionModel: 'strong-model', rounds: 3 }
+    t.prefs = { agent: 'claude', model: 'strong-model', reviewModel: 'review-model', reviewFallbackAgent: 'codex', reviewFallbackModel: 'fallback-model' }
+    const validate = () => paths(validateTemplate(t))
+    expect(validate()).toEqual(['taskTypes.simple.steps[3].correctionModel'])
+    tt.prefs = { model: 'baseline', reviewModel: 'strong-model' }
+    expect(validate()).toEqual(['taskTypes.simple.steps[3].correctionModel'])
+    tt.prefs = { model: 'baseline', reviewModel: 'same', reviewFallbackModel: 'strong-model' }
+    expect(validate()).toEqual(['taskTypes.simple.steps[3].correctionModel'])
+    tt.prefs.reviewFallbackModel = 'fallback-model'
+    expect(validate()).toEqual([])
+    // The worker's own program must be able to run it, in a conversation that can be taken up again.
+    tt.steps[3] = { ...t.steps!.review!, correctionModel: 'gpt-5', rounds: 3 }
+    expect(validate()).toEqual(['taskTypes.simple.steps[3].correctionModel'])
+    tt.steps[3] = { ...t.steps!.review!, correctionModel: 'strong-model', rounds: 3 }
+    tt.prefs = { ...tt.prefs, agent: 'agy', reviewModel: 'review-model' }
+    expect(validate()).toEqual(['taskTypes.simple.steps[3].correctionModel'])
+  })
+
   it('checks a shared step against the task type that reuses it', () => {
     const t = template()
     t.taskTypes.simple.steps.splice(1, 1) // remove "work", the review's sendBack
@@ -181,9 +235,9 @@ describe('validateTaskInput', () => {
     expect(validateTaskInput({ type: 'simple', instructions: 'Also update the docs.', steps: { work: { instructions: 'x', timeout: '2h' } } })).toEqual([])
   })
 
-  it('refuses a task that changes rounds, sendBack or the holder', () => {
-    const errs = validateTaskInput({ type: 'simple', steps: { review: { rounds: 5, sendBack: 'todo', holder: 'none' } } })
-    expect(paths(errs)).toEqual(['steps.review.rounds', 'steps.review.sendBack', 'steps.review.holder'])
+  it('refuses a task that changes rounds, sendBack, correctionModel or the holder', () => {
+    const errs = validateTaskInput({ type: 'simple', steps: { review: { rounds: 5, sendBack: 'todo', correctionModel: 'strong-model', holder: 'none' } } })
+    expect(paths(errs)).toEqual(['steps.review.rounds', 'steps.review.sendBack', 'steps.review.correctionModel', 'steps.review.holder'])
     expect(errs[0]!.message).toMatch(/edit the template/)
   })
 })

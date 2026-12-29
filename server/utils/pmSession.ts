@@ -6,7 +6,7 @@
 // folder's newest file is only a guess (its reviewer works in the same folder), so it is never kept.
 import path from 'node:path'
 import { CLAUDE_SESSION_SCRIPT } from '../../shared/pm/programResume'
-import { sameAgent, workerPlan, type Run } from '../../shared/pm/run'
+import { correctionRound, sameAgent, sameCorrection, taskPlan, workerPlan, type Run } from '../../shared/pm/run'
 import type { CoreAdminDeps } from './coreCreate'
 import { AGENT_CHANGED, exec, runOn, type PmLaunchDeps } from './pmLaunch'
 import { namedAgents } from './settings'
@@ -65,8 +65,10 @@ export const sessionDoubt = (w: Run) =>
 // none recorded, or its file gone from its machine.
 export async function keptSession(deps: PmLaunchDeps, worker: Run): Promise<{ session?: string, lost?: string }> {
   if (worker.program !== 'omp') return { session: worker.session }
-  const { task, t } = await deps.store.taskWorkflow(worker.task)
-  const next = task && t ? workerPlan(t, task, await namedAgents()) : undefined
+  const { task, p, t } = await deps.store.taskWorkflow(worker.task)
+  // A correction worker's own round: it goes on with its correction model, not the configured one.
+  const round = worker.correction && task?.step && t ? correctionRound(taskPlan(t, task, p), { ...task.step, yourTurn: undefined }) : undefined
+  const next = task && t && !(round && sameCorrection(worker.correction, round)) ? workerPlan(t, task, await namedAgents()) : undefined
   if (next && 'program' in next && !sameAgent(next, worker)) return { lost: AGENT_CHANGED }
   if (!worker.session) return { lost: 'no omp session of it is known' }
   const seen = await Promise.resolve().then(() => exec(deps, runOn(deps, worker), '[ -s "$1" ] || exit 3', [worker.session!])).catch(() => null)

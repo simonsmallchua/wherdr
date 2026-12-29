@@ -34,7 +34,7 @@ import { isNeedsHuman, parseNeedsHuman } from '../../shared/pm/needsHuman'
 import { keptHolds, type KeptTerminal } from '../../shared/pm/programResume'
 import { cloneOn, taskMachine } from '../../shared/pm/project'
 import { taskWorker } from '../../shared/pm/attempts'
-import { LABEL, STARTING_MS, TMP_DIR, taskAgents, taskPaths, waitOf, workerPlan, type Run, type Task } from '../../shared/pm/run'
+import { LABEL, STARTING_MS, TMP_DIR, correctionRound, taskAgents, taskPaths, waitOf, workerPlan, type Run, type Task } from '../../shared/pm/run'
 import { handoverText, stoppedText } from '../../shared/pm/stop'
 import { throttleHit, throttleOf } from '../../shared/pm/throttle'
 import { isPublic, maskLeaks, scanDiff } from '../../shared/pm/visibility'
@@ -140,6 +140,9 @@ export async function moveTask(deps: PmLaunchDeps, id: unknown, to: string, { by
     const worker = last && await noteSession(deps, last, alive)
     const refused = moveRefusal(task, plan[task.step?.at ?? -1], worker, !!worker?.terminal && worker.state !== 'ended')
     if (refused || !worker) throw refuse(refused ?? 'It never started')
+    // Its worker is tied to that round's model and conversation, on this machine.
+    const correcting = correctionRound(plan, task.step)
+    if (correcting) throw refuse(`${task.id} is at correction round ${correcting.round} with its correction model: move it once its worker has reported`)
     const asks = async () => !!wake && !task.stopped && asksUser(await deps.call<Terminal>('terminal.get', { terminal: worker.terminal }, 5000))
     const no = wake && wakeMoveRefusal(task, wake.autopilot, await asks())
     if (no) throw refuse(no)

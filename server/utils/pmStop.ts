@@ -57,6 +57,7 @@ export async function endAgents(deps: Pick<PmLaunchDeps, 'store' | 'call'> & Par
   const { store } = deps
   let saved = task
   for (const live of ownLast((await store.runs()).filter(x => x.task === task.id && x.state !== 'ended'), [task])) {
+    if (live.correction && live.state === 'starting') continue // a late start is stopped when its receipt is resolved
     const r = await noteSession(deps, live) // an omp worker's session is only readable while it runs
     const err = r.terminal ? await killTerminal(deps, r.terminal).then(() => '', (e: Error) => e.message) : ''
     await store.saveRun({ ...r, state: 'ended', endedBy, ...(endedBy === 'released' ? { endedAt: Date.now() } : {}), ...extra })
@@ -97,7 +98,7 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
   const going = { ...task, stopped: undefined, waiting: undefined, waitKind: undefined, held: undefined, startWait: undefined, machineWait: undefined, ...(room ? { parked: undefined } : {}) }
   if (how === 'archive') {
     const archived = await store.logTask({ ...going, state: 'working', step: archivedStep(task.step ?? initialState()) }, logBy, 'archived; its worktree goes, its branch stays')
-    void cleanTask(deps, task.id).catch(() => {})
+    if (!(await store.runs()).some(r => r.task === task.id && r.correction && r.state === 'starting')) void cleanTask(deps, task.id).catch(() => {})
     return archived
   }
   if (how === 'as-is') {

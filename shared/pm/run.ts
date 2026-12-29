@@ -5,7 +5,7 @@ import type { Project } from './project'
 import { checkPrefs, modelMisfit, modelProgram, programName, reviewerCheck, validModel, type ContextSpec, type Program, type TextPref, type WorkflowError, type Prefs, type Step, type Template, type Weight } from './workflow'
 import { commandWords, resolveAgent, type AgentRef, type NamedAgent } from './namedAgents'
 import type { ContextFolder } from './context'
-import { fillBase, planSteps, type PlannedStep, type StepState } from './steps'
+import { DEFAULT_ROUNDS, fillBase, planSteps, type PlannedStep, type StepState } from './steps'
 import { needsShots, shotMode } from './shots'
 import type { Stopped } from './stop'
 import type { Move } from './move'
@@ -204,7 +204,24 @@ export interface Run {
   recoveredIncident?: string // the last interruption resolved without replacing this run
   spare?: true // ended while another of its role was the task's: that one is taken up again, never this one (attempts.ts)
   sessionSure?: true // Claude itself said, at the last look, that it is in that conversation (pmSession.ts)
+  codexPrompt?: true // its first message contains this run's unique correlation marker
+  correction?: CorrectionRound // the automatic send-back whose handoff this run received
   context?: ContextFolder[] // the read-only context folders it was given (context.ts): cleanup keeps them while its task is not done
+}
+
+export interface CorrectionRound { review: string, round: number, since: number, model: string }
+export const sameCorrection = (a: CorrectionRound | undefined, b: CorrectionRound) =>
+  !!a && a.review === b.review && a.round === b.round && a.since === b.since && a.model === b.model
+
+// Explicit choices send back only beyond the verdict's automatic round limit.
+export function correctionRound(plan: PlannedStep[], s: StepState | undefined): CorrectionRound | undefined {
+  if (!s?.started || s.done || s.yourTurn || s.agent || s.fix || !s.backFrom || s.since === undefined) return
+  const review = plan.findIndex(p => p.id === s.backFrom)
+  const step = plan[review], target = plan[s.at], round = s.rounds[s.backFrom] ?? 0
+  if (review <= s.at || step?.holder !== 'reviewer' || step.ends !== 'verdict' || !step.correctionModel
+    || target?.holder !== 'worker' || target.ends !== 'report' || step.sendBack !== target.id
+    || round < 3 || round > (step.rounds ?? DEFAULT_ROUNDS) || !s.reviews?.[step.id]?.length) return
+  return { review: step.id, round, since: s.since, model: step.correctionModel }
 }
 
 export const LABEL = { install: 'wherdr.install', task: 'wherdr.task', run: 'wherdr.run', role: 'wherdr.role', report: 'wherdr.report' } as const
