@@ -10,8 +10,14 @@
 // omp "Ask" box with several questions: its tabs above the question
 // (questions then Submit); ←/→ in the terminal moves between them.
 import type { Choices } from '#shared/types'
+import type { TrayView } from '#shared/pushTray'
+import { useTrayView } from '~/utils/notificationTray'
 
-const props = defineProps<{ paneId: string, prompt?: Choices | null, keys?: boolean }>()
+const props = defineProps<{ paneId: string, prompt?: Choices | null, keys?: boolean, trayView?: Extract<TrayView, { kind: 'question' }> }>()
+const choiceText = ref<HTMLElement>()
+const choiceList = ref<HTMLElement>()
+const choiceDetail = computed(() => choiceText.value ?? choiceList.value)
+useTrayView(choiceDetail, () => props.trayView)
 const busy = ref(false)
 const cursor = ref(props.prompt?.cursor)
 // Arrow keys sent and not answered yet: the same question read again (the
@@ -129,9 +135,9 @@ useCardKeys(() => keyboard.value, () => ({ digits: Math.min(9, props.prompt?.opt
     </div>
     <!-- Permission request: what is requested, instead of the raw box text. -->
     <PromptDetailBlock v-if="prompt?.detail" :detail="prompt.detail" />
-    <p v-if="question" class="choices-q">{{ question }}</p>
+    <p v-if="question" ref="choiceText" class="choices-q">{{ question }}</p>
     <p v-if="prompt?.unavailable" class="choices-note" role="status">{{ tl('Screen read failed. Retrying…', 'Lecture de l’écran impossible. Nouvelle tentative…') }}</p>
-    <div v-if="prompt" class="choices-list" :class="{ multi: prompt.multi }">
+    <div v-if="prompt" ref="choiceList" class="choices-list" :class="{ multi: prompt.multi }">
       <template v-for="(o, i) in prompt.options" :key="i">
         <button
           type="button" :class="{ cur: i === cursor, on: o.checked }"

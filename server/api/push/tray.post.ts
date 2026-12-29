@@ -9,5 +9,5 @@ export default defineApi((event, body) => {
   if (!auth.isUnlocked(reqOf(event))) throw new HerdrError('locked', 'App is locked')
   const request = parseTrayRequest(body)
   if (!request) throw new HerdrError('bad_tray', 'Invalid notification tray request')
-  return reconcilePushTray(request.endpoint, request.items, createTrayResolver)
+  return reconcilePushTray(request.endpoint, request.items, createTrayResolver, request.views, request.expectedScope)
 })

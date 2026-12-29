@@ -49,6 +49,11 @@ sw.addEventListener('install', (e) => {
 sw.addEventListener('message', (e) => {
   if (e.data?.type === 'skip-waiting') sw.skipWaiting()
   if (e.data?.type === 'push-tray-changed') e.waitUntil(notificationTray.reconcile())
+  const reply = e.ports?.[0] as MessagePort | undefined
+  if (reply && (e.data?.type === 'push-tray-binding' || e.data?.type === 'push-tray-viewed')) {
+    const work = e.data.type === 'push-tray-binding' ? notificationTray.binding() : notificationTray.view(e.data.binding, e.data.views)
+    e.waitUntil(work.then(result => reply.postMessage(result)).finally(() => reply.close()))
+  }
 })
 
 sw.addEventListener('activate', (e) => {

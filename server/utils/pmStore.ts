@@ -406,9 +406,19 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     // The events seen stay seen, even when a caller's copy is older.
     const ran = disk?.stateRan || t.stateRan ? { stateRan: { ...disk?.stateRan, ...t.stateRan } } : {}
     if (disk?.setupFallback && !t.setupFallback) t = { ...t, setupFallback: disk.setupFallback }
+    // Independent requests can overlap on one task. Keep each identity from disk
+    // until that request changes or leaves; a later identical request is new.
+    const sameAgent = disk?.state === 'waiting' && disk.waitKind === t.waitKind && disk.run === t.run && disk.waiting === t.waiting
+      && (disk.question === undefined || t.question === undefined || disk.question === t.question)
+    const agent = t.state === 'waiting' && t.waitKind ? sameAgent ? disk.decisionRequests?.agent : randomUUID() : undefined
+    const before = disk?.step, after = t.step
+    const sameStep = before && after && !before.done && before.at === after.at && before.since === after.since
+      && before.yourTurn?.reason === after.yourTurn?.reason && before.yourTurn?.badge === after.yourTurn?.badge
+    const step = after?.yourTurn && !after.done ? sameStep ? disk?.decisionRequests?.step : randomUUID() : undefined
+    const decisionRequests = agent || step ? { agent, step } : undefined
     // A task's type is immutable outside the rename transaction; normal
     // writers holding its pre-rename copy still save their intended update.
-    const now = Date.now(), m = withMark({ ...t, ...ran, type: disk?.type ?? t.type }, disk?.marks ?? t.marks, now)
+    const now = Date.now(), m = withMark({ ...t, ...ran, type: disk?.type ?? t.type, decisionRequests }, disk?.marks ?? t.marks, now)
     // Waits for you runs again at a new wait only for a project that opted in (onStateChange.repeatWaits): its setting is
     // read only when that would add a wait, so an ordinary write costs nothing extra and the default is once per task.
     // Not for a caller's older copy: the store keeps the disk's marks and only it adds one, so a copy whose marks are not

@@ -10,7 +10,7 @@ import type { Finding } from '../shared/pm/verdict'
 import type { Wake } from '../shared/pm/wakes'
 import { createPmStore } from '../server/utils/pmStore'
 import { userDecide } from '../server/utils/pmBoard'
-import { decisions, decisionsTick, resetDecisionsTold } from '../server/utils/pmDecisions'
+import { decisions, decisionsTick, decisionSummary, resetDecisionsTold, trayDecisions, type DecisionSummary } from '../server/utils/pmDecisions'
 
 const card = (id: string, state: Partial<StepState>, more: Partial<Card> = {}): Card => ({
   id, project: 'CO', title: `Task ${id}`, description: '', column: 'Review', phase: 'working', step: 'review', holder: 'none', tags: [], links: [], log: [], plan: [],
@@ -71,12 +71,20 @@ it('drops an unanswered wake once the coordinator acked a later one', () => {
   expect(decisionsOf(input({ wakes })).some(d => d.group === 'coordinator')).toBe(false)
 })
 
+it('drops a late-acked wake without reviving an earlier unanswered wake', () => {
+  const old = wake('aaaaaaa1', 1, { ended: 'unanswered' })
+  const latest = wake('aaaaaaa2', 2, { ended: 'unanswered' })
+  const outstanding = (wakes: Wake[]) => decisionsOf(input({ wakes })).filter(d => d.group === 'coordinator').map(d => d.id)
+  expect(outstanding([old, latest])).toEqual(['wake:aaaaaaa2'])
+  expect(outstanding([old, { ...latest, ackedAt: 3 }])).toEqual([])
+  expect(outstanding([old, { ...latest, ackedAt: 3 }, wake('aaaaaaa3', 4, { ended: 'unanswered' })])).toEqual(['wake:aaaaaaa3'])
+})
+
 it('pushes once for what is new, the count of all', () => {
   const ds = decisionsOf(input())
-  expect(decisionsPush(ds, new Set(ds.map(d => d.id)))).toBeNull()
-  const told = new Set(ds.filter(d => d.task !== 'CO-4').map(d => d.id))
-  expect(decisionsPush(ds, told)).toEqual({ title: '7 decisions wait for you', titleFr: '7 décisions t’attendent', body: 'CO-4: Merge the PR' })
-  expect(decisionsPush(ds, new Set())!.body.split('\n')).toEqual(['CO-5: Asks for a permission', 'CO-3: Decide: review failed 3 times: New finding: crash', 'CO-2: Decide: review failed 3 times: New finding: crash', '+4 more'])
+  expect(decisionsPush(ds.length, [])).toBeNull()
+  expect(decisionsPush(ds.length, ds.filter(d => d.task === 'CO-4'))).toEqual({ title: '7 decisions wait for you', titleFr: '7 décisions t’attendent', body: 'CO-4: Merge the PR' })
+  expect(decisionsPush(ds.length, ds)!.body.split('\n')).toEqual(['CO-5: Asks for a permission', 'CO-3: Decide: review failed 3 times: New finding: crash', 'CO-2: Decide: review failed 3 times: New finding: crash', '+4 more'])
 })
 
 let dir = ''
@@ -108,13 +116,16 @@ it('the user settles a review in one tap, and the grouped push tells only what i
   const task = await store.saveTask({ ...(await store.addTask({ project: 'GH', title: 'Fix it', type: 'simple' })), state: 'working', step: state })
 
   resetDecisionsTold()
-  const notify = vi.fn(async () => {})
+  const notify = vi.fn(async (_preview: unknown, _badge: number, _summary: DecisionSummary) => {})
   let muted = false
   const allow = async () => !muted
   expect(await decisionsTick(store, notify, allow)).toBeNull() // the first look only notes
+  const before = decisionSummary(await trayDecisions(store))
   await store.saveTask({ ...task, state: 'waiting', waitKind: 'question', waiting: 'Which port?' })
   expect(await decisionsTick(store, notify, allow)).toEqual({ title: '2 decisions wait for you', titleFr: '2 décisions t’attendent', body: 'GH-1: Which port?' })
-  expect(notify).toHaveBeenCalledTimes(1)
+  const live = decisionSummary(await trayDecisions(store))
+  expect(live.members).toEqual([expect.any(String), ...before.members])
+  expect(notify).toHaveBeenCalledExactlyOnceWith(expect.anything(), 2, { ...live, members: [live.members[0]] })
   expect(await decisionsTick(store, notify, allow)).toBeNull()
   // A muted project's new decision is not pushed, nor told once unmuted.
   muted = true
@@ -130,6 +141,36 @@ it('the user settles a review in one tap, and the grouped push tells only what i
   expect(after.step?.yourTurn).toBeUndefined()
   expect(after.log?.at(-1)).toMatchObject({ by: 'user', text: expect.stringMatching(/^review: user chose pass/) })
   await expect(userDecide(store, task.id, 'pass')).rejects.toThrow('Nothing to decide')
+})
+
+it('tells a new occurrence of the same question, without re-telling an unchanged update', async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-decisions-'))
+  const store = createPmStore(dir)
+  await store.setEnabled(true)
+  await fs.writeFile(store.files.projects, JSON.stringify({ v: 1, projects: [project] }))
+  const task = await store.addTask({ project: 'GH', title: 'Choose a port', type: 'simple' })
+  const question = { state: 'waiting', waitKind: 'question', waiting: 'Which port?' } as const
+  resetDecisionsTold()
+  const notify = vi.fn(async (_preview: unknown, _badge: number, _summary: DecisionSummary) => {})
+  expect(await decisionsTick(store, notify)).toBeNull()
+  const pending = await store.saveTask({ ...task, ...question })
+  expect(await decisionsTick(store, notify)).toMatchObject({ body: 'GH-1: Which port?' })
+  const firstMembers = notify.mock.lastCall?.[2].members
+  expect(firstMembers).toEqual([expect.any(String)])
+  const renamed = await store.saveTask({ ...pending, title: 'Pick a port' })
+  expect(await decisionsTick(store, notify)).toBeNull()
+  expect(decisionSummary(await trayDecisions(store)).members).toEqual(firstMembers)
+  const detailed = await store.saveTask({ ...renamed, question: 'Which port?\nFor the web server.' })
+  expect(await decisionsTick(store, notify)).toBeNull()
+  const replaced = await store.saveTask({ ...detailed, question: 'Which port?\nFor the test server.' })
+  expect(await decisionsTick(store, notify)).toMatchObject({ body: 'GH-1: Which port?' })
+  const replacementMembers = notify.mock.lastCall?.[2].members
+  expect(replacementMembers).not.toEqual(firstMembers)
+  const working = await store.saveTask({ ...replaced, state: 'working', waitKind: undefined, waiting: undefined, question: undefined })
+  await store.saveTask({ ...working, ...question })
+  expect(await decisionsTick(store, notify)).toMatchObject({ body: 'GH-1: Which port?' })
+  expect(notify.mock.lastCall?.[2].members).toEqual([expect.any(String)])
+  expect(notify.mock.lastCall?.[2].members).not.toEqual(replacementMembers)
 })
 
 describe('Allow / Deny on a permission', () => {

@@ -9,6 +9,7 @@
 // loads until the server answered (the others disabled), then shows it was sent.
 import type { Card } from '#shared/pm/board'
 import { QUESTIONS_HOST, type QuestionsHost } from '~/utils/questionsCard'
+import { useTrayView } from '~/utils/notificationTray'
 
 const props = defineProps<{ card: Card, busy: boolean, sent?: string }>()
 const emit = defineEmits<{ send: [text: string] }>()
@@ -17,6 +18,13 @@ const full = computed(() => asks.value.full || asks.value.text)
 const summary = computed(() => (asks.value.tldr ? md(asks.value.tldr, { plain: true }) : ''))
 const html = computed(() => md(full.value))
 const options = computed(() => messageChoices(full.value))
+const summaryEl = ref<HTMLElement>()
+const questionEl = ref<HTMLElement>()
+const questionDetail = computed(() => summaryEl.value ?? questionEl.value)
+useTrayView(questionDetail, () => {
+  const key = props.card.decisionViews?.agent
+  if (key && full.value.trim() && !props.sent) return { kind: 'decision', key }
+})
 const other = ref('')
 // What was pressed: a choice's text, or 'other' (Send).
 const pending = ref('')
@@ -35,7 +43,7 @@ const sentOther = computed(() => !!props.sent && !options.value.includes(props.s
   <section class="question" data-testid="review-question">
     <p class="mono-label">{{ tl('Its agent asks a question') }}</p>
     <!-- eslint-disable-next-line vue/no-v-html -- HTML sanitized by DOMPurify (utils/markdown.ts) -->
-    <div v-if="summary" class="question-tldr md-body" data-testid="review-question-tldr" v-html="summary" />
+    <div v-if="summary" ref="summaryEl" class="question-tldr md-body" data-testid="review-question-tldr" v-html="summary" />
     <TaskReview :card="card" />
     <div v-if="options.length" class="question-choices" role="group" :aria-label="tl('Answers')">
       <UButton v-for="o in options" :key="o" size="xl" color="neutral" variant="outline" :class="{ confirmed: sent === o }"
@@ -47,7 +55,7 @@ const sentOther = computed(() => !!props.sent && !options.value.includes(props.s
     </form>
     <details class="question-full" :open="!summary || undefined" data-testid="review-question-full">
       <summary class="mono-label"><UIcon name="i-lucide-chevron-right" class="question-fold" />{{ tl('Full question') }}</summary>
-      <div class="md-body question-md">
+      <div ref="questionEl" class="md-body question-md">
         <ChatMarkdown :html="html" :typing="null" />
       </div>
     </details>

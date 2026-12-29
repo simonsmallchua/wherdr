@@ -98,17 +98,20 @@ Do not disturb setting and notification deduplication still apply.
 
 ## Keeping the notification tray current
 
-On Android Chrome, opening or returning to wherdr, reconnecting, and receiving another
-notification give wherdr a chance to check the tray. While wherdr is open it also checks for
-changes made on your other devices. It removes alerts it can confirm are no longer actionable
-and silently updates an existing decision summary to the current count. A dismissed summary
-is not brought back just to change its count. Older alerts without enough information to
-identify the exact item are left alone.
+On Android Chrome, opening or returning to wherdr checks for stale alerts. If you open a task
+update or read a conversation in wherdr, its matching alert can clear on this device even if
+you did not tap the notification, answer the request, or change the task's status. Opening
+the app or looking at a list does not count as viewing an update. Unrelated alerts and newer
+requests you have not viewed stay in the tray.
 
-An offline phone cannot confirm that an item was resolved. If wherdr is closed, answering on a
-computer does not immediately update the phone: wherdr does not send a push just to clean up
-the tray. An already-in-flight push can still arrive after you act; if Chrome receives it in
-the background with no other notification showing, Chrome may show its own generic notice.
+An existing decision summary updates silently. Dismissing it keeps that update dismissed;
+a later request can still notify you. Older alerts that wherdr cannot safely match to your
+current device and the exact update are left alone.
+
+When wherdr is closed, the tray can catch up the next time you open it or a legitimate push
+arrives. An offline phone cannot confirm what changed, and wherdr does not send a push just
+to clean up the tray. Chrome can show a generic notice for an already-in-flight push if
+nothing else is showing.
 
 ## v2 only
 

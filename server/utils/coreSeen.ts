@@ -21,13 +21,25 @@ export async function coreRename(deps: CoreInputDeps, b: { pane_id?: unknown, la
   } catch (e) { failure(e) } finally { deps.refresh() }
 }
 
-// Read: `herdr.seen` goes up to the current turn, never down. Unread: one turn behind.
-export async function coreSeen(deps: CoreInputDeps, b: { pane_id?: unknown, read?: unknown }) {
+function displayedTurn(value: unknown) {
+  if (!value || typeof value !== 'object' || !('created' in value) || !('turn' in value)) return
+  const { created, turn } = value
+  if (typeof created === 'number' && Number.isSafeInteger(created) && created > 0 &&
+    typeof turn === 'number' && Number.isSafeInteger(turn) && turn > 0) return { created, turn }
+}
+
+// Explicit read/unread uses the current turn. An automatic read can credit only
+// the finished turn actually shown by the client, even if core advanced since.
+export async function coreSeen(deps: CoreInputDeps, b: { pane_id?: unknown, read?: unknown, displayed?: unknown }) {
   const p = target(deps, b.pane_id)
   const read = b.read !== false
+  const displayed = displayedTurn(b.displayed)
+  if ('displayed' in b && (!read || !displayed)) return { ok: true, changed: false }
   try {
     const t = await deps.call<CoreTerminal>('terminal.get', { terminal: p.coreAddress }, 8000)
-    const value = seenUpdate(t, read)
+    if (displayed && (t.created_ms !== displayed.created || typeof t.turn !== 'number' || !Number.isSafeInteger(t.turn) || t.turn < displayed.turn))
+      return { ok: true, changed: false }
+    const value = seenUpdate(displayed ? { turn: displayed.turn, labels: t.labels } : t, read)
     if (value !== null) await deps.call('terminal.label', { terminal: p.coreAddress, labels: { [SEEN_LABEL]: value } }, 8000)
     return { ok: true, changed: value !== null }
   } catch (e) { failure(e) } finally { deps.refresh() }

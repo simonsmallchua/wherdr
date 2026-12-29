@@ -162,6 +162,7 @@ const remove = () => run(async () => { const yes = await removeTaskApi(props.car
         </div>
         <SetupFallbackNote v-if="card.setupFallback" :reason="card.setupFallback" />
         <p v-if="recheck" class="task-times" data-testid="task-recheck">{{ recheck }}</p>
+        <TaskUpdates v-if="open && (card.stall || card.planUpdate)" :card="card" />
         <p v-if="card.archived" class="muted" data-testid="task-archived">{{ tl('Archived') }} {{ fmtWhen(new Date(card.archived).toISOString()) }}</p>
         <div class="task-sheet-actions">
           <StepButton v-if="stepAbove" :card="card" :busy="busy" :loading="pressing" @press="press" />

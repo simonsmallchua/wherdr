@@ -23,9 +23,21 @@ export const HANDLE_AFTER_MS = 30 * 60_000
 // cause: what stalls it, one nudge each (red:<commit>, idle:<step>:<attempt>); since: when it began.
 export interface Stall { cause: string, reason: string, since: number }
 
-const current = (task: Task, plan: PlannedStep[]) => {
+function stallStep(task: Task) {
   const s = task.step
-  return s?.started && !s.done && !task.stopped && !task.parked && !task.needsHuman && task.state === 'working' && !s.yourTurn ? { s, step: plan[s.at] } : undefined
+  if (s?.started && !s.done && !s.yourTurn && task.archived === undefined && !task.stopped && !task.parked && !task.needsHuman && task.state === 'working') return s
+}
+
+export function stallOccurrence(task: Pick<Task, 'stalls'>, stall: Stall) {
+  const handled = task.stalls?.[stall.cause]?.handled
+  return handled === undefined ? undefined : JSON.stringify([stall.cause, stall.since, handled])
+}
+
+export const activeStallOccurrence = (task: Task) => stallStep(task) && task.stall ? stallOccurrence(task, task.stall) : undefined
+
+const current = (task: Task, plan: PlannedStep[]) => {
+  const s = stallStep(task)
+  return s ? { s, step: plan[s.at] } : undefined
 }
 
 // The step waits for its holder's report or verdict, and its instructions were delivered.

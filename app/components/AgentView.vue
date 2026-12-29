@@ -30,6 +30,7 @@ import { uiOpenPanel } from '~/utils/settingsPanel'
 import { hasHeaderActions, registerHeaderActionsSlot } from '~/utils/headerActions'
 import type { UiOpenEvent } from '#shared/uiOpen'
 import type { UiShowEvent } from '#shared/uiShow'
+import type { TrayView } from '#shared/pushTray'
 
 const props = defineProps<{ paneId: string, cell?: boolean, active?: boolean, embedded?: boolean, selectedMode?: PaneViewMode }>()
 const emit = defineEmits<{ activate: [], 'update:selectedMode': [mode: PaneViewMode] }>()
@@ -87,14 +88,18 @@ let coordTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => { if (core) { loadCoordinators(); coordTimer = setInterval(() => { if (coord.value || !coordinatorsLoaded.value) loadCoordinators() }, 15_000) } })
 watch(eventsOpen, (open) => { if (core && open && !coordinatorsLoaded.value) loadCoordinators() })
 onUnmounted(() => clearInterval(coordTimer))
-// herdr-core: opening a finished agent reads it (herdr.seen), once per turn, while the page is visible.
 const pageVisible = ref(true)
 const syncVisible = () => { pageVisible.value = document.visibilityState !== 'hidden' }
 onMounted(() => { syncVisible(); document.addEventListener('visibilitychange', syncVisible) })
 onUnmounted(() => document.removeEventListener('visibilitychange', syncVisible))
-watch(() => (core && live.value && pageVisible.value && pane.value?.agent && pane.value.status === 'done' ? pane.value.id : null), (id) => {
-  if (id) api('/api/seen', { pane_id: id, read: true }).catch(() => {})
-}, { immediate: true })
+
+function readDisplayedTurn({ key, created, turn }: Extract<TrayView, { kind: 'finished' }>) {
+  const p = pane.value
+  // Keep the existing done/read behavior separate from local attention. Pass
+  // the displayed turn so a delayed request cannot mark a new reply read.
+  if (core && p?.status === 'done' && p.coreAddress === key && p.coreCreated === created && p.coreTurn === turn)
+    api('/api/seen', { pane_id: p.id, read: true, displayed: { created, turn } }).catch(() => {})
+}
 const compactPhone = computed(() => !desk.value && !tablet.value && !props.cell)
 const phoneKeysOpen = ref(false)
 watch(() => props.paneId, () => { phoneKeysOpen.value = false })
@@ -327,6 +332,14 @@ function reopenInteraction() {
 // A modal window over the whole app: only the pane in use shows it, never under the
 // lock screen. Another cell of a split keeps its "Open" button until it is activated.
 const interactionShown = computed(() => interactionOpen.value && interactionAvailable.value && live.value && !locked.value)
+const trayActive = computed(() => core && live.value && herdrState.value.ok && eventsOpen.value && !netDown.value && !offlineView.value && !machineDown.value && !paneStale(pane.value) && !locked.value)
+const questionView = computed<Extract<TrayView, { kind: 'question' }> | undefined>(() => {
+  const p = pane.value
+  const shown = prompt.value
+  if (!trayActive.value || p?.interaction !== 'native' || !p.coreAddress || p.coreCreated === undefined || p.coreTurn === undefined ||
+      !p.coreStamp || !shown?.identity || shown.unavailable || !shown.options.length) return
+  return { kind: 'question', key: p.coreAddress, created: p.coreCreated, turn: p.coreTurn, stamp: p.coreStamp, prompt: shown.identity }
+})
 // herdr-core on a computer: the composer stays under the terminal of an agent.
 const coreDeskComposer = computed(() => core && desk.value && live.value && !props.cell && Boolean(pane.value?.agent))
 const composerShown = computed(() => (coreDeskComposer.value || showComposer({ desk: desk.value, live: live.value, mode: mode.value, cell: Boolean(props.cell) })) && !(mode.value === 'chat' && interactionOpen.value))
@@ -711,7 +724,8 @@ const viewStyle = computed(() => (kbOpen.value ? { height: `${vvHeight.value}px`
       v-if="pane && mode === 'chat'" class="swipe-area" :class="enter ? (enter > 0 ? 'enter-next' : 'enter-prev') : undefined" :style="swipeStyle"
     >
       <ChatView
-        ref="chatRef" v-model:search="searchOpen" :pane="pane" :local-queued="localQueued"
+        ref="chatRef" v-model:search="searchOpen" :pane="pane" :local-queued="localQueued" :tray-active="trayActive && !interactionShown"
+        @displayed-turn="readDisplayedTurn"
         @goto-term="setMode('term')" @restored="composer?.focus()" @quote="composer?.focusEnd()" @answered="composer?.focusAnswer($event)" @choose="composer?.sendText($event)" @unanswered="unanswered = $event" @opens="turnOpens = $event" @sent="onSent"
       />
     </div>
@@ -729,7 +743,7 @@ const viewStyle = computed(() => (kbOpen.value ? { height: `${vvHeight.value}px`
     <button v-else-if="(interactive || interactionOpen) && interactionAvailable" type="button" class="interactive-terminal-reopen" @click="reopenInteraction">
       <UIcon name="i-lucide-square-terminal" />{{ tl('Open interactive terminal', 'Ouvrir le terminal interactif') }}
     </button>
-    <ChoicesPanel v-if="prompt && !interactionOpen && !interactive && !termShown && linkShown && !offlineView && !machineDown" :pane-id="paneId" :prompt="prompt" :keys="live" />
+    <ChoicesPanel v-if="prompt && !interactionOpen && !interactive && !termShown && linkShown && !offlineView && !machineDown" :pane-id="paneId" :prompt="prompt" :keys="live" :tray-view="questionView" />
     <div v-if="keybarToggleShown" class="phone-keybar-controls">
       <button type="button" class="phone-keybar-toggle" :class="{ on: phoneKeysOpen }" :aria-label="t('Show or hide terminal keys')" :aria-expanded="phoneKeysOpen" :aria-controls="keybarId"
         @pointerdown.prevent @mousedown.prevent @click.stop="togglePhoneKeys"><UIcon :name="phoneKeysOpen ? 'i-lucide-chevron-down' : 'i-lucide-chevron-up'" /></button>

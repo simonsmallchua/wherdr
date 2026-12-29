@@ -55,6 +55,26 @@ describe('core seen route', () => {
     expect(await coreSeen(again.d, { pane_id: 't1' })).toMatchObject({ changed: false })
     expect(again.calls.map(c => c[0])).toEqual(['terminal.get'])
   })
+  it('does not read a future turn or a replacement terminal when an automatic read arrives late', async () => {
+    const displayed = { created: 10, turn: 3 }
+    const request = { pane_id: 't1', read: true, displayed }
+    const later = deps({ ...term(4, '2'), created_ms: 10 })
+    await coreSeen(later.d, request)
+    expect(later.calls[1]).toEqual(['terminal.label', { terminal: 'm/t1', labels: { 'herdr.seen': '3' } }])
+
+    const seen = deps({ ...term(4, '3'), created_ms: 10 })
+    const replaced = deps({ ...term(4, '2'), created_ms: 20 })
+    const notYet = deps({ ...term(2, '1'), created_ms: 10 })
+    for (const t of [seen, replaced, notYet]) {
+      expect(await coreSeen(t.d, request)).toMatchObject({ changed: false })
+      expect(t.calls.map(c => c[0])).toEqual(['terminal.get'])
+    }
+  })
+  it('does not fall through to explicit read for a malformed automatic marker', async () => {
+    const t = deps({ ...term(4, '2'), created_ms: 10 })
+    expect(await coreSeen(t.d, { pane_id: 't1', read: true, displayed: { created: 10 } })).toMatchObject({ changed: false })
+    expect(t.calls).toEqual([])
+  })
   it('marks unread one turn behind', async () => {
     const t = deps(term(4, '4'))
     await coreSeen(t.d, { pane_id: 't1', read: false })

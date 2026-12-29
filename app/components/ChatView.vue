@@ -44,12 +44,15 @@ import { TONE_ICON, firstSentence, quietStreaks, runSum, wakeSum, type RunSum, t
 import { openTaskSheet } from '~/composables/useTaskSheet'
 import { QUESTIONS_HOST, type QuestionsHost } from '~/utils/questionsCard'
 import { answerTo, givenAnswer, tappedChoice } from '~/utils/choiceTap'
+import type { TrayView } from '#shared/pushTray'
+import { useTrayView } from '~/utils/notificationTray'
 
-const props = defineProps<{ pane: Pane, localQueued: OutboxItem[] }>()
+type FinishedView = Extract<TrayView, { kind: 'finished' }>
+const props = defineProps<{ pane: Pane, localQueued: OutboxItem[], trayActive?: boolean }>()
 // A version of a reply replaced while the agent writes takes its question marks with it.
 onMdDropped(forgetReply)
 const route = useRoute()
-const emit = defineEmits<{ gotoTerm: [], restored: [], quote: [], answered: [caret: number], unanswered: [count: number], opens: [links: string[]], sent: [queued: QueuedMessage | null], choose: [text: string] }>()
+const emit = defineEmits<{ gotoTerm: [], restored: [], quote: [], answered: [caret: number], unanswered: [count: number], opens: [links: string[]], sent: [queued: QueuedMessage | null], choose: [text: string], displayedTurn: [view: FinishedView] }>()
 const searchOpen = defineModel<boolean>('search', { default: false })
 
 const box = ref<HTMLElement | null>(null)
@@ -1120,6 +1123,28 @@ const blocks = computed<Block[]>(() => {
 // hidden, except while searching: search reads the text on screen.
 const searching = computed(() => searchOpen.value && search.q.trim().length >= 2)
 const shownBlocks = computed(() => (searching.value ? visibleBlocks.value : visibleBlocks.value.filter(b => !b.in || b.in.every(isOpen))))
+
+// Core's latest turn can advance before the transcript catches up. Find the
+// last reply inside a witnessed completed work interval, even if another turn
+// is working now. A cached/held tail, untimed text, and folded replies do not
+// establish that this completion is displayed.
+const finishedReply = computed(() => {
+  const { coreAddress, coreCreated, coreFinished: turn } = props.pane
+  if (!props.trayActive || readOnly.value || !coreAddress || !turn || turn.created !== coreCreated || chat.value.held) return
+  return blocks.value.findLast(b => b.k === 'assistant' && b.text.trim() && b.ms !== undefined &&
+    b.ms > turn.startedAt && b.ms <= turn.finishedAt)
+})
+const finishedElement = shallowRef<HTMLElement | null>(null)
+watchPostEffect(() => {
+  const reply = finishedReply.value
+  finishedElement.value = reply?.k === 'assistant' && !skeleton.value && shownBlocks.value.includes(reply) && typingAt(reply.id) === null
+    ? listEl.value?.querySelector<HTMLElement>('[data-tray-finished]') ?? null : null
+})
+useTrayView<FinishedView>(finishedElement, () => {
+  if (!finishedReply.value) return
+  const { coreAddress, coreFinished } = props.pane
+  if (coreAddress && coreFinished) return { kind: 'finished', key: coreAddress, created: coreFinished.created, turn: coreFinished.turn }
+}, view => emit('displayedTurn', view))
 // Opens the folds around a block (a reply to show, a search result).
 async function openFolds(key: string) {
   const b = blocks.value.find(x => x.key === key)
@@ -2374,7 +2399,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                   :ui="aiUi(`msg msg-ai tw-${agent || 'agent'}${canRun ? ' can-run' : ''}`)"
                 >
                   <template #content>
-                    <ChatMarkdown :html="b.html" :typing="typingAt(b.id)" :runs="runButtons" :check="hasTaskList(b) ? { pane: paneId, key: b.rid, at: b.ms ?? 0 } : undefined" @done="typingDone(b.id)" />
+                    <ChatMarkdown :html="b.html" :typing="typingAt(b.id)" :runs="runButtons" :check="hasTaskList(b) ? { pane: paneId, key: b.rid, at: b.ms ?? 0 } : undefined" :data-tray-finished="b === finishedReply ? '' : undefined" @done="typingDone(b.id)" />
                   </template>
                 </UChatMessage>
                 <div v-if="!b.endsTurn && (b.ts || !readOnly || readAloudEngine !== 'off')" class="msg-actions">
@@ -2384,7 +2409,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
                   <ReadAloudButton :id="`${paneId}:${b.key}`" :text="b.text" />
                   <MsgStamp v-if="b.ts" :ts="b.ts" />
                 </div>
-                <template v-if="coord"><template v-for="p in proposalCards.get(b.key)" :key="p.key"><AutomationProposalCard v-if="p.auto" :p="p.auto" /><ProposalCard v-else :c="coord" :answer="p.answer" :can-goto="!p.answer && !!proposalSaidKey" @goto="gotoOrigin(proposalSaidKey)" /></template></template>
+                <template v-if="coord"><template v-for="p in proposalCards.get(b.key)" :key="p.key"><AutomationProposalCard v-if="p.auto" :p="p.auto" /><ProposalCard v-else :c="coord" :answer="p.answer" :can-goto="!p.answer && !!proposalSaidKey" :tray-active="trayActive" @goto="gotoOrigin(proposalSaidKey)" /></template></template>
               </template>
 
               <UChatReasoning v-else-if="b.k === 'thinking'" class="omp-thinking" :text="b.text"
@@ -2553,7 +2578,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
               <UIcon name="i-lucide-message-square-dashed" class="chat-empty-icon" />
               <p>{{ t('No messages yet.') }}</p>
             </div>
-            <template v-if="coord"><template v-for="p in proposalCards.get('')" :key="p.key"><AutomationProposalCard v-if="p.auto" :p="p.auto" /><ProposalCard v-else :c="coord" :answer="p.answer" :can-goto="!p.answer && !!proposalSaidKey" @goto="gotoOrigin(proposalSaidKey)" /></template></template>
+            <template v-if="coord"><template v-for="p in proposalCards.get('')" :key="p.key"><AutomationProposalCard v-if="p.auto" :p="p.auto" /><ProposalCard v-else :c="coord" :answer="p.answer" :can-goto="!p.answer && !!proposalSaidKey" :tray-active="trayActive" @goto="gotoOrigin(proposalSaidKey)" /></template></template>
             <div v-if="loadError" class="chat-empty"><p>{{ loadError }}</p></div>
           </template>
         </div>

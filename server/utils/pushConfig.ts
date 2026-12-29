@@ -42,11 +42,18 @@ export function validPushSubscription(b: unknown): boolean {
 // New subscription of a device: replaces its entry (same endpoint) and,
 // after being turned off then on again (the browser changes endpoint),
 // the old `previous` entry, whose still-active quiet setting is carried over.
-export function replaceSubscription<T extends { endpoint: string, quiet?: Q }, Q>(
-  all: T[], next: T, previous: unknown, active: (quiet: Q) => boolean): T[] {
+export function replaceSubscription<T extends {
+  endpoint: string, quiet?: Q, gen?: string, registration?: string, keys?: { p256dh: string, auth: string },
+}, Q>(all: T[], next: T, previous: unknown, active: (quiet: Q) => boolean): T[] {
   const old = typeof previous === 'string' && previous !== next.endpoint ? previous : null
-  const quiet = [next.endpoint, old].map(e => all.find(s => s.endpoint === e)?.quiet).find(q => q !== undefined && active(q))
+  const current = all.find(s => s.endpoint === next.endpoint)
+  const quiet = [current?.quiet, old ? all.find(s => s.endpoint === old)?.quiet : undefined]
+    .find(q => q !== undefined && active(q))
   const subs = all.filter(s => s.endpoint !== next.endpoint && s.endpoint !== old)
-  subs.push(quiet === undefined ? next : { ...next, quiet })
+  // A refresh can change language and session settings without replacing the
+  // browser's registration. A re-add or different keys get a new identity.
+  const same = current?.keys && next.keys && current.gen === next.gen &&
+    current.keys.p256dh === next.keys.p256dh && current.keys.auth === next.keys.auth
+  subs.push({ ...next, ...(same && { registration: current.registration }), ...(quiet !== undefined && { quiet }) })
   return subs
 }

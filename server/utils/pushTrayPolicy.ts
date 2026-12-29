@@ -1,18 +1,18 @@
-import { REVIEW_PATHS } from '../../shared/appLinks'
 import { coreActivity, seenTurn, type CoreTerminal } from '../../shared/coreInventory'
 import type { Decision } from '../../shared/pm/decisions'
 import { pendingNeedsHuman } from './pmNeedsHuman'
 import type { Task } from '../../shared/pm/run'
-import type { Wake } from '../../shared/pm/wakes'
-import type { LegacyTrayItem, TraySource, TrayStatus } from '../../shared/pushTray'
+import { outstandingWake, type Wake } from '../../shared/pm/wakes'
+import { activeStallOccurrence } from '../../shared/pm/blocked'
+import type { TraySource, TrayStatus } from '../../shared/pushTray'
 import { decisionSummary, trayDecisions } from './pmDecisions'
-import { stallOccurrence } from './pmStall'
 import { pmStore } from './pmStore'
-import { getTrayPrompt, getTrayTerminal } from './state'
+import { getTrayPrompt, getTrayTerminal, hasTrayFinishedOccurrence } from './state'
 
 interface TrayAuthority {
   core: (address: string) => CoreTerminal | undefined
   prompt: (terminal: CoreTerminal, screenTrust?: boolean) => Promise<string | null | undefined>
+  finishedOccurrence: (terminal: CoreTerminal, stamp: number) => boolean
   decisions: () => Promise<Decision[]>
   task: (id: string) => Promise<Task | null>
   wakes: () => Promise<Wake[]>
@@ -20,6 +20,7 @@ interface TrayAuthority {
 const authority: TrayAuthority = {
   core: getTrayTerminal,
   prompt: getTrayPrompt,
+  finishedOccurrence: hasTrayFinishedOccurrence,
   decisions: () => pmStore().trayRead(trayDecisions),
   task: id => pmStore().trayRead(store => store.task(id)),
   wakes: () => pmStore().trayRead(store => store.wakes()),
@@ -27,9 +28,9 @@ const authority: TrayAuthority = {
 const unknown: TrayStatus = { state: 'unknown' }
 const active: TrayStatus = { state: 'active' }
 const resolved: TrayStatus = { state: 'resolved' }
-const legacyReviewUrls = new Set(REVIEW_PATHS.map(p => `/#${p}`))
 
-async function paneStatus(source: Extract<TraySource, { kind: 'question' | 'finished' }>, t: CoreTerminal | undefined, prompt: TrayAuthority['prompt']): Promise<TrayStatus> {
+async function paneStatus(source: Extract<TraySource, { kind: 'question' | 'finished' }>, t: CoreTerminal | undefined,
+  prompt: TrayAuthority['prompt'], finishedOccurrence: TrayAuthority['finishedOccurrence']): Promise<TrayStatus> {
   if (!t || t.address !== source.key || t.parent || t.state !== 'live') return unknown
   const { created, stamp, turn } = source
   const currentStamp = t.status_ms
@@ -50,7 +51,11 @@ async function paneStatus(source: Extract<TraySource, { kind: 'question' | 'fini
   if (source.kind === 'finished') {
     if (created === undefined && !comparableStamp) return unknown
     const seen = seenTurn(t)
-    return turn && seen !== null ? (seen >= turn ? resolved : active) : unknown
+    if (!turn) return unknown
+    if (seen !== null) return seen >= turn ? resolved : active
+    // A witnessed completion is still eligible for a device's exact receipt.
+    // It is not globally resolved just because its transcript was displayed.
+    return created !== undefined && t.turn === turn && finishedOccurrence(t, stamp) ? active : unknown
   }
   const status = coreActivity(t)
   if (status === 'unknown') return unknown
@@ -59,13 +64,12 @@ async function paneStatus(source: Extract<TraySource, { kind: 'question' | 'fini
   if (!currentStamp || !comparableStamp) return unknown
   if (status !== 'blocked' && status !== 'error') return advanced || currentStamp > stamp ? resolved : unknown
   if (advanced) return resolved
-  // A new native prompt can replace the old one without changing core's state.
-  // A generic status message or unrecognized/empty screen cannot prove this.
-  if (source.prompt) {
-    const current = await prompt(t)
-    return !current ? unknown : current === source.prompt ? active : resolved
-  }
-  return currentStamp === stamp ? active : unknown
+  // Compare screens only inside the same blocked occurrence. The same text in
+  // a later occurrence is a new question, not evidence about the earlier one.
+  if (currentStamp !== stamp) return unknown
+  if (!source.prompt) return active
+  const current = await prompt(t)
+  return !current ? unknown : current === source.prompt ? active : resolved
 }
 
 // The transport authenticates tracked sources and their device scope first.
@@ -83,35 +87,25 @@ export function createTrayResolver(deps: TrayAuthority = authority) {
     return pending
   }
   const decisionStatus = () => summary ??= deps.decisions().then(items => ({ state: 'summary', ...decisionSummary(items) }))
-  return async (source: TraySource | LegacyTrayItem): Promise<TrayStatus> => {
+  return async (source: TraySource): Promise<TrayStatus> => {
     try {
-      if ('tag' in source) {
-        // Private legacy notifications had a redacted home URL. The exact
-        // grouped tag identifies the summary, but pane tags never said its kind.
-        if (source.tag !== 'pm-decisions') return unknown
-        if (source.url === '/') {
-          const status = await decisionStatus()
-          return status.state === 'summary' ? { ...status, private: true } : status
-        }
-        return legacyReviewUrls.has(source.url) ? await decisionStatus() : unknown
-      }
       switch (source.kind) {
         case 'decisions': return await decisionStatus()
-        case 'question': case 'finished': return await paneStatus(source, deps.core(source.key), prompt)
+        case 'question': case 'finished': return await paneStatus(source, deps.core(source.key), prompt, deps.finishedOccurrence)
         case 'wake': {
           const all = await (wakes ??= deps.wakes())
           const wake = all.find(w => w.id === source.occurrence && w.coordinator === source.key)
           if (!wake) return unknown
-          if (wake.ackedAt !== undefined || all.some(w => w.coordinator === source.key && w.createdAt > wake.createdAt &&
-            (w.ackedAt !== undefined || w.ended === 'unanswered'))) return resolved
-          return wake.ended === 'unanswered' ? active : unknown
+          if (wake.ackedAt !== undefined) return resolved
+          if (wake.ended !== 'unanswered') return unknown
+          return outstandingWake(all, source.key) === wake ? active : resolved
         }
         case 'stall': case 'plan': case 'needs-human': {
           let pending = tasks.get(source.key)
           if (!pending) { pending = deps.task(source.key); tasks.set(source.key, pending) }
           const task = await pending
           if (!task || task.id !== source.key) return unknown
-          if (source.kind === 'stall') return task.stall && stallOccurrence(task, task.stall) === source.occurrence ? active : resolved
+          if (source.kind === 'stall') return activeStallOccurrence(task) === source.occurrence ? active : resolved
           if (source.kind === 'needs-human') {
             const ask = pendingNeedsHuman(task)
             return ask && String(ask.at) === source.occurrence ? active : resolved

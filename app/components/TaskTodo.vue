@@ -25,6 +25,7 @@ import type { Choice } from '#shared/pm/verdict'
 import type { Pane } from '#shared/types'
 import type { WaitKind } from '#shared/pm/run'
 import type { TodoKind } from '~/utils/taskTodo'
+import { useTrayView } from '~/utils/notificationTray'
 
 const props = defineProps<{ card: Card, kind: TodoKind, pane?: Pane, busy: boolean, pressing: boolean, refused: string, failed?: boolean, waitsFor?: string[], stepAbove?: boolean }>()
 const emit = defineEmits<{ press: [], start: [], resume: [how: Resume], decide: [choice: Choice], back: [note: string], review: [], worker: [], ask: [], fix: [], comments: [] }>()
@@ -42,6 +43,15 @@ const open = computed(() => mayAccept(props.card))
 const accepts = computed(() => !props.card.yourTurn && open.value)
 const updating = computed(() => (accepts.value ? prUpdating(props.card) : undefined))
 const badge = computed(() => (stuck.value ? tl(waits.value !== undefined ? 'Merge approved: it waits for its worker' : 'The merge waits for its worker') : goes.value ? tl('Merge approved: it merges by itself') : waits.value !== undefined ? `${tl('Merge approved, on hold')}: ${waits.value}` : accepts.value ? tl(stepLabels(props.card.plan[props.card.state!.at]!).badge) : stepRefusalText(props.card.yourTurn ?? '', told.value)))
+const decisionDetail = ref<HTMLElement>()
+useTrayView(decisionDetail, () => {
+  const { kind, card } = props
+  if (!card.yourTurn || ((kind === 'merge' || kind === 'step') && (stuck.value || goes.value || waits.value !== undefined || accepts.value))) return
+  const group = kind === 'decide' ? 'arbitrate' : kind === 'ask' ? 'agent' : kind === 'stopped' ? 'stopped'
+    : card.state?.yourTurn?.reason === 'timeout' ? 'overdue' : 'step'
+  const key = card.decisionViews?.[group]
+  if (key) return { kind: 'decision', key }
+})
 const advice = computed(() => props.card.state?.yourTurn?.advice)
 const choices = computed(() => (advice.value ? adviceChoices(advice.value) : { options: [] }))
 
@@ -104,7 +114,7 @@ const ASK_LABEL: Record<WaitKind, [string, string]> = { question: ['Its agent as
   <div class="todo" :data-todo="kind" data-testid="task-todo">
     <template v-if="kind === 'merge'">
       <LookAgainBanner v-if="card.state?.lookAgain" :look="card.state.lookAgain" />
-      <p class="todo-say" data-testid="task-badge">{{ badge }}</p>
+      <p ref="decisionDetail" class="todo-say" data-testid="task-badge">{{ badge }}</p>
       <TaskTldr :card="card" :worker="notes.worker" :review="notes.review" @comments="emit('comments')">
         <template #review><TaskReview :card="card" gallery /></template>
         <ShotsSince v-if="shotSteps(card)[0]" :task="card.id" :state="card.state" :step="shotSteps(card)[0]!.id" />
@@ -123,31 +133,31 @@ const ASK_LABEL: Record<WaitKind, [string, string]> = { question: ['Its agent as
 
     <template v-else-if="kind === 'decide' && advice">
       <p class="todo-say" data-testid="task-badge">{{ card.yourTurn }}</p>
-      <p class="muted">{{ advice.why }}</p>
+      <p ref="decisionDetail" class="muted">{{ advice.why }}</p>
     </template>
 
-    <p v-else-if="kind === 'stopped'" class="todo-say" data-testid="task-badge">{{ stoppedText(card.stopped!) }} · {{ fmtDateTime(card.stopped!.at) }}</p>
+    <p v-else-if="kind === 'stopped'" ref="decisionDetail" class="todo-say" data-testid="task-badge">{{ stoppedText(card.stopped!) }} · {{ fmtDateTime(card.stopped!.at) }}</p>
 
     <template v-else-if="kind === 'ask'">
       <p class="mono-label">{{ tl(...ASK_LABEL[card.asks!.kind]) }}</p>
-      <p class="todo-say task-desc" data-testid="task-badge">{{ card.asks!.text }}</p>
+      <p ref="decisionDetail" class="todo-say task-desc" data-testid="task-badge">{{ card.asks!.text }}</p>
       <p v-if="!pane" class="muted">{{ tl('Its agent is not on screen here: open it from its machine.') }}</p>
       <TaskReview :card="card" />
     </template>
 
     <template v-else-if="kind === 'coordinator' && coord">
       <p class="todo-say" data-testid="task-badge">{{ tl(`Waiting for the coordinator to check the ${coord.step}`) }}</p>
-      <p class="muted" data-testid="todo-coordinator-wait">{{ tl(`At this step for ${coordFor}`) }}<template v-if="coord.reason"> · {{ tl('Coordinator:') }} {{ coord.reason }}</template></p>
+      <p ref="decisionDetail" class="muted" data-testid="todo-coordinator-wait">{{ tl(`At this step for ${coordFor}`) }}<template v-if="coord.reason"> · {{ tl('Coordinator:') }} {{ coord.reason }}</template></p>
       <TaskReview :card="card" />
     </template>
 
     <template v-else-if="kind === 'review'">
-      <p class="todo-say" data-testid="task-badge">{{ reviewSay }}</p>
+      <p ref="decisionDetail" class="todo-say" data-testid="task-badge">{{ reviewSay }}</p>
       <TaskReview :card="card" />
     </template>
 
     <template v-else-if="!refused">
-      <p class="todo-say" data-testid="task-badge">{{ badge }}</p>
+      <p ref="decisionDetail" class="todo-say" data-testid="task-badge">{{ badge }}</p>
       <TaskTldr :card="card" :worker="notes.worker" :review="notes.review" @comments="emit('comments')">
         <template #review><TaskReview :card="card" /></template>
       </TaskTldr>

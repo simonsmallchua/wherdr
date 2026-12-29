@@ -39,6 +39,7 @@ import type { MenuItem } from '~/composables/useUi'
 import type { TaskEnding } from '~/utils/pmStop'
 import { projectOption, type ProjectOption } from '~/utils/projectOption'
 import { projectColorVar } from '~/utils/projectColor'
+import { useTrayView } from '~/utils/notificationTray'
 
 const emit = defineEmits<{ closed: [] }>()
 const open = ref(true)
@@ -127,6 +128,18 @@ const kind = computed(() => (card.value ? taskTodo(card.value) : undefined))
 const approves = computed(() => !!card.value && (kind.value === 'merge' || kind.value === 'step') && mayAccept(card.value))
 const fixes = computed(() => !!card.value && fixFirst(card.value, kind.value))
 const acts = computed(() => approves.value && !gone.value)
+const approvalDetail = ref<HTMLElement>()
+useTrayView(approvalDetail, () => {
+  const key = card.value?.decisionViews?.step
+  if (open.value && acts.value && !done.value && key) return { kind: 'decision', key }
+})
+const needsHumanDetail = ref<HTMLElement>()
+useTrayView(needsHumanDetail, () => {
+  const current = card.value
+  if (open.value && !gone.value && !done.value && current?.needsHuman) {
+    return { kind: 'needs-human', key: current.id, occurrence: String(current.needsHuman.at) }
+  }
+})
 const row = computed<ToHandle | undefined>(() => (card.value ? taskRow(card.value) : undefined))
 const shotStep = computed(() => (card.value ? shotSteps(card.value)[0] : undefined))
 const shots = computed(() => (shotStep.value ? card.value!.state!.shots![shotStep.value.id]! : []))
@@ -301,7 +314,7 @@ function onKey(e: KeyboardEvent) {
       </p>
 
       <div class="review-stage" :data-motion="still ? 'fade' : 'slide'" data-testid="review-stage">
-        <Transition :name="motion">
+        <Transition :name="motion" @before-leave="el => el.setAttribute('inert', '')">
       <article v-if="card && row" :key="card.id" class="review-item" :data-task="card.id" :data-kind="approves ? 'approve' : 'answer'" data-testid="review-item">
         <header class="review-head">
           <ProjectBadge :text="card.shown" :color="card.color" copy />
@@ -310,13 +323,15 @@ function onKey(e: KeyboardEvent) {
           <UButton v-if="!gone" icon="i-lucide-eye-off" color="neutral" variant="ghost" size="lg" class="icon-btn" :disabled="hiding" :aria-label="tl('Dismiss')" :title="tl('Dismiss until something new happens')" data-testid="review-dismiss" @click="hide({ dismiss: true })" />
         </header>
         <p v-if="gone" class="muted review-gone" data-testid="review-gone">{{ tl(`Handled elsewhere: ${gone}`) }}</p>
-        <p v-if="card.needsHuman" class="review-needs" data-testid="review-needs">
+        <p v-if="card.needsHuman" ref="needsHumanDetail" class="review-needs" data-testid="review-needs">
           <b>{{ tl(`Needs you now: ${card.needsHuman.kind}`) }}</b>
           <a v-if="/^https?:\/\//.test(card.needsHuman.url ?? '')" :href="card.needsHuman.url" target="_blank" rel="noopener" data-testid="review-needs-url">{{ card.needsHuman.url }}</a>
         </p>
         <div class="review-scroll">
         <TaskReplied v-if="card.replied" :replied="card.replied" />
+        <TaskUpdates v-if="open && !gone && (card.stall || card.planUpdate)" :card="card" />
         <template v-if="approves">
+          <p v-if="card.decisionViews?.step && card.yourTurn" ref="approvalDetail" class="muted">{{ stepRefusalText(card.yourTurn) }}</p>
           <LookAgainBanner v-if="card.state?.lookAgain" :look="card.state.lookAgain" />
           <TaskTldr :card="card" :worker="notes.worker" :review="notes.review" @comments="answer()">
             <template #review><TaskReview :card="card" :gallery="!!(shots.length && shotStep)" /></template>

@@ -58,6 +58,17 @@ describe('replaceSubscription', () => {
     expect(replaceSubscription([sub('https://p/a', { until: 5000 })], sub('https://p/a'), undefined, active)[0]).toMatchObject({ quiet: { until: 5000 } })
     expect(replaceSubscription([sub('https://p/old', { until: 10 })], sub('https://p/new'), 'https://p/old', active)).toEqual([sub('https://p/new')])
   })
+  it('retains a registration only on refresh of the same generation and browser keys', () => {
+    const saved = { ...sub('https://p/a'), keys: { p256dh: 'pk', auth: 'a' }, gen: 'lock-a', registration: 'original' }
+    const refreshed = { ...saved, lang: 'en', registration: 'new' }
+    expect(replaceSubscription([saved], refreshed, undefined, active)[0]).toMatchObject({ lang: 'en', registration: 'original' })
+    expect(replaceSubscription([], refreshed, undefined, active)[0]?.registration).toBe('new')
+    const rotated = { ...refreshed, keys: { ...refreshed.keys, auth: 'rotated' } }
+    expect(replaceSubscription([saved], rotated, undefined, active)[0]?.registration).toBe('new')
+    expect(replaceSubscription([saved], { ...refreshed, gen: 'lock-b' }, undefined, active)[0]?.registration).toBe('new')
+    const legacy = { ...saved, registration: undefined }
+    expect(replaceSubscription([legacy], refreshed, undefined, active)[0]?.registration).toBeUndefined()
+  })
   it('ignores a previous endpoint that is not a string', () => {
     const out = replaceSubscription([sub('https://p/a')], sub('https://p/b'), 42, active)
     expect(out.map(s => s.endpoint)).toEqual(['https://p/a', 'https://p/b'])

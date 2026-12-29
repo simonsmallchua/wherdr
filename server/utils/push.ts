@@ -12,14 +12,15 @@ import { pushConfig } from './pushConfig'
 import { loadSettings } from './settings'
 import { type Quiet, quietActive, silenced } from '../../shared/quiet'
 import { type PushDelivery, type PushDeviceView, classifyPushError, expiredLongAgo, pushProvider } from '../../shared/pushDelivery'
-import { trayTag, type LegacyTrayItem, type TrayItem, type TrayReply, type TraySource, type TrayStatus, type TraySummary } from '../../shared/pushTray'
-import { createTrayCodec, type TrayCodec } from './pushTray'
+import { trayTag, type TrayItem, type TrayReply, type TraySource, type TrayStatus, type TraySummary, type TrayView } from '../../shared/pushTray'
+import { createTrayBatchStore, createTrayCodec, TRAY_PUSH_TTL, type TrayCodec } from './pushTray'
 
 const fsp = fs.promises
 const VAPID_FILE = path.join(DATA_DIR, 'vapid.json')
 const SUBS_FILE = path.join(DATA_DIR, 'push.json')
 const QUIET_FILE = path.join(DATA_DIR, 'quiet.json')
 const TRAY_ORDER_FILE = path.join(DATA_DIR, 'push-tray-order.json')
+const trayBatches = createTrayBatchStore(path.join(DATA_DIR, 'push-tray-batches'))
 
 export interface PushSub {
   endpoint: string
@@ -33,6 +34,7 @@ export interface PushSub {
   // devices changes it, and this subscription is then dropped. Missing on
   // subscriptions saved before: kept until the next Lock all devices.
   gen?: string
+  registration?: string
 }
 // Text in English, with the French version for devices subscribed in French
 // (the language is stored with the subscription; English by default).
@@ -206,16 +208,18 @@ export const privatePayload = (p: PushPayload): PushPayload =>
 let lastPrivate = false
 const privateOn = () => loadSettings().then(s => (lastPrivate = s.privateNotifications === '1'), () => lastPrivate)
 
-type TrayResolver = (source: TraySource | LegacyTrayItem) => Promise<TrayStatus> | TrayStatus
+type TrayResolver = (source: TraySource) => Promise<TrayStatus> | TrayStatus
 
-export async function reconcilePushTray(endpoint: string, items: TrayItem[], createResolver: () => TrayResolver): Promise<TrayReply> {
+export async function reconcilePushTray(
+  endpoint: string, items: TrayItem[], createResolver: () => TrayResolver, views?: TrayView[], expectedScope?: string,
+): Promise<TrayReply> {
   const unknown: TrayStatus = { state: 'unknown' }
   const foreign: TrayStatus = { state: 'foreign' }
   const unresolved = () => ({ items: items.map(() => unknown) })
   const unbound = () => ({ items: items.map(item => 'alert' in item ? foreign : unknown) })
   const generation = auth.generation()
   const codec = trayCodec
-  if (!codec || !items.length) return unresolved()
+  if (!codec) return unresolved()
   const readScope = async () => {
     try {
       const sub = (await loadSubs()).find(s => s.endpoint === endpoint && !staleSub(s, generation))
@@ -226,18 +230,37 @@ export async function reconcilePushTray(endpoint: string, items: TrayItem[], cre
   const scope = await readScope()
   if (scope === null || auth.generation() !== generation) return unbound()
   if (scope === undefined) return unresolved()
+  const scopeMatches = expectedScope === undefined || expectedScope === scope
   let resolve: TrayResolver | undefined
-  const statuses = await Promise.all(items.map(async (item): Promise<TrayStatus> => {
-    if ('alert' in item && item.alert.scope !== scope) return foreign
-    // Do not let extra fields on an untrusted legacy item impersonate a source.
-    const source = 'alert' in item ? codec.open(scope, item.alert) : { tag: item.tag, url: item.url }
+  const statuses = scopeMatches ? await Promise.all(items.map(async (item): Promise<TrayStatus> => {
+    // An unscoped legacy notification cannot prove registration continuity.
+    if (!('alert' in item)) return unknown
+    if (item.alert.scope !== scope) return foreign
+    const source = codec.open(scope, item.alert)
     if (!source) return unknown
     try {
       resolve ??= createResolver()
       const status = await resolve(source)
-      return status.state === 'summary' ? { ...status, revision: codec.summaryRevision(scope, status.revision) } : status
+      if (status.state === 'summary') {
+        if (source.kind !== 'decisions') return unknown
+        const summary = { state: 'summary' as const, count: status.count, revision: codec.summaryRevision(scope, status.revision),
+          ...(status.private && { private: status.private }) }
+        if (!status.members) return summary
+        const batch = source.batch ? await trayBatches.recall(source.batch) : undefined
+        const original = batch && new Set(batch)
+        const batchMembers: string[] | undefined = original ? [] : undefined
+        const members = status.members.map(key => {
+          const id = codec.occurrence(scope, { kind: 'decision', key })!
+          if (batchMembers && original?.has(key)) batchMembers.push(id)
+          return id
+        })
+        return { ...summary, members, ...(batchMembers && { batchMembers }) }
+      }
+      if (status.state !== 'active' && status.state !== 'resolved') return status
+      const occurrence = codec.occurrence(scope, source)
+      return occurrence ? { state: status.state, occurrence } : { state: status.state }
     } catch { return unknown }
-  }))
+  })) : []
   if (statuses.some(status => status.state === 'summary') && await privateOn()) {
     for (const status of statuses) if (status.state === 'summary') status.private = true
   }
@@ -247,9 +270,19 @@ export async function reconcilePushTray(endpoint: string, items: TrayItem[], cre
     const current = await readScope()
     if (auth.generation() !== generation) return unbound()
     if (current === undefined || subsRevision !== recheck) return unresolved()
-    if (current !== scope) return unbound()
+    if (current !== scope) return current && expectedScope !== undefined ? { scope: current, items: [] } : unbound()
   }
-  return auth.generation() === generation ? { items: statuses } : unbound()
+  if (auth.generation() !== generation) return unbound()
+  if (!scopeMatches || !views?.length) return { scope, items: statuses }
+  const viewed = new Set<string>()
+  const acceptedViews: number[] = []
+  for (const [index, view] of views.entries()) {
+    const id = codec.occurrence(scope, view)
+    if (!id) continue
+    viewed.add(id)
+    acceptedViews.push(index)
+  }
+  return { scope, items: statuses, viewed: [...viewed], acceptedViews }
 }
 
 export async function pushSend(payload: PushPayload, audience?: PushAudience, force = false): Promise<number> {
@@ -271,6 +304,8 @@ export async function pushSend(payload: PushPayload, audience?: PushAudience, fo
   if (subs.length < all.length) await updateSubs(list => list.filter(s => !staleSub(s, auth.generation())))
   const globalQuiet = force ? null : await readGlobalQuiet()
   const results = new Map<string, PushDelivery>()
+  let trackedSource = source
+  let batchMembers = source?.kind === 'decisions' && issued !== undefined ? summary?.members : undefined
   let ok = 0
   for (const sub of subs) {
     if (auth.generation() !== generation) break
@@ -280,22 +315,29 @@ export async function pushSend(payload: PushPayload, audience?: PushAudience, fo
     if (!force && silenced(globalQuiet, sub.quiet)) continue
     if (audience && !audience(sub)) continue
     try {
-      const alert = codec && source && issued !== undefined ? codec.issue(codec.scope(sub, generation), source, issued) : undefined
-      const summaryRevision = alert && source?.kind === 'decisions' && summary
-        ? codec!.summaryRevision(alert.scope, summary.revision)
+      if (batchMembers) {
+        // The authenticated ticket references the exact batch without making
+        // Web Push size depend on the number of decisions.
+        try { trackedSource = { kind: 'decisions', batch: await trayBatches.remember(batchMembers) } }
+        catch { log('push: exact decision batch unavailable; sending without batch tracking') }
+        batchMembers = undefined
+        if (auth.generation() !== generation) break
+      }
+      const alert = codec && trackedSource && issued !== undefined ? codec.issue(codec.scope(sub, generation), trackedSource, issued) : undefined
+      const occurrence = alert && trackedSource ? codec!.occurrence(alert.scope, trackedSource) : undefined
+      const decisionSummary = alert && source?.kind === 'decisions' && summary
+        ? { count: summary.count, revision: codec!.summaryRevision(alert.scope, summary.revision) }
         : undefined
       const wire = {
         ...message,
         ...(sub.lang === 'fr' && { title: titleFr || message.title, body: bodyFr || message.body }),
         ...(alert && { alert, tag: trayTag(alert) }),
-        ...(isPrivate ? { private: true, summaryRevision } : {
-          badge,
-          summary: summary && summaryRevision ? { count: summary.count, revision: summaryRevision } : undefined,
-        }),
+        ...(occurrence && { occurrence }),
+        ...(isPrivate ? { private: true, summaryRevision: decisionSummary?.revision } : { badge, summary: decisionSummary }),
       }
       // Do not use provider Topic: an older concurrent request can arrive
       // there last and would replace the newer queued item before Chrome sees it.
-      await webpush.sendNotification(sub, JSON.stringify(wire), { TTL: 3600, urgency: 'high' })
+      await webpush.sendNotification(sub, JSON.stringify(wire), { TTL: TRAY_PUSH_TTL, urgency: 'high' })
       results.set(sub.endpoint, { at: new Date().toISOString(), status: 'ok' })
       ok++
     } catch (e) {

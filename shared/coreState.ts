@@ -86,6 +86,9 @@ export function coreState(terminals: CoreTerminal[], machines: CoreMachine[], do
     // idle after a turn nobody looked at yet = finished, unread ('done').
     const status = updated ? 'blocked' : (state === 'idle' || state === 'done') && terminal.labels?.[SEEN_LABEL] !== undefined ? (coreUnread(terminal) ? 'done' : 'idle') : state
     const pane: Pane = { id: `${workspace}:p${id}`, coreAddress: terminal.address, machine, workspace, tab, tabLabel: result.tabs!.find(t => t.id === tab)!.label,
+      ...(typeof terminal.created_ms === 'number' ? { coreCreated: terminal.created_ms } : {}),
+      ...(typeof terminal.turn === 'number' ? { coreTurn: terminal.turn } : {}),
+      ...(typeof terminal.status_ms === 'number' ? { coreStamp: terminal.status_ms } : {}),
       agent, name: addressOnly(terminal.name, terminal.address) ? null : maskCreds(terminal.name) || null, label: maskCreds(ownTitle(terminal)) || null, title: terminal.title == null ? null : cleanTitle(terminal.title), cwd, agentSession: null,
       status, interaction: 'unknown', ...(terminal.labels?.[LABEL.task] ? { task: terminal.labels[LABEL.task], ...(terminal.labels[LABEL.role] ? { role: terminal.labels[LABEL.role] } : {}), ...(waitOf(terminal) ? { wait: waitOf(terminal) } : {}) } : {}),
       ...(terminal.labels?.['wherdr.coordinator'] !== undefined ? { coordinator: true } : {}),

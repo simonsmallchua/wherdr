@@ -4,7 +4,9 @@
 // pace, then the same events listed, newest first, today then yesterday.
 import { DEFAULT_AUTOPILOT } from '#shared/pm/autopilot'
 import type { CoordinatorView } from '#shared/pm/coordinator'
-import { WAKE_LABEL, type Wake } from '#shared/pm/wakes'
+import { outstandingWake, WAKE_LABEL, type Wake } from '#shared/pm/wakes'
+import { wakeDecisionOccurrence } from '#shared/pm/decisions'
+import { useTrayView } from '~/utils/notificationTray'
 
 const props = defineProps<{ c: CoordinatorView }>()
 // The view comes again every few seconds: now moves with it.
@@ -13,18 +15,28 @@ watch(() => props.c, () => { now.value = Date.now() })
 const midnight = computed(() => new Date(now.value).setHours(0, 0, 0, 0))
 const ap = computed(() => props.c.autopilot ?? DEFAULT_AUTOPILOT)
 
-type Ev = { at: number, kind: 'sent' | 'skipped' | 'started', what: string, why: string, state?: string, problem?: boolean }
+type Ev = { at: number, kind: 'sent' | 'skipped' | 'started', what: string, why: string, state?: string, problem?: boolean, wake?: string }
 const PROBLEM = new Set(['pending', 'unanswered', 'timeout', 'quit'])
 const STATE: Record<string, string> = { pending: 'waiting', delivered: 'delivered', ack: 'handled', idle: 'ended idle', quit: 'coordinator quit', timeout: 'timed out', unanswered: 'no answer', merged: 'merged' }
 const wakeState = (w: Wake) => (w.ackedAt ? 'ack' : w.ended ?? (w.deliveredAt ? 'delivered' : 'pending'))
 const wakeWhat = (w: Wake) => (w.now ? 'Run now' : (w.kind ?? 'autopilot') === 'autopilot' && w.reasons[0]?.startsWith('Scheduled wake') ? 'Scheduled' : WAKE_LABEL[w.kind ?? 'autopilot'])
 const events = computed<Ev[]>(() => [
-  ...(props.c.wakes ?? []).map(w => ({ at: w.createdAt, kind: 'sent' as const, what: wakeWhat(w), why: `${w.reasons[0] ?? ''}${w.reasons.length > 1 ? ` (+${w.reasons.length - 1})` : ''}`, state: tl(STATE[wakeState(w)]!), problem: PROBLEM.has(wakeState(w)) })),
+  ...(props.c.wakes ?? []).map(w => ({ at: w.createdAt, kind: 'sent' as const, what: wakeWhat(w), why: `${w.reasons[0] ?? ''}${w.reasons.length > 1 ? ` (+${w.reasons.length - 1})` : ''}`, state: tl(STATE[wakeState(w)]!), problem: PROBLEM.has(wakeState(w)), wake: w.id })),
   ...(props.c.skips ?? []).map(s => ({ at: s.at, kind: 'skipped' as const, what: tl('Skipped'), why: s.why.replace(/^Scheduled wake: /, '') })),
   ...(props.c.started ?? []).map(s => ({ at: s.at, kind: 'started' as const, what: tl('Started'), why: `${s.task} ${s.title}` })),
 ].sort((a, b) => b.at - a.at))
 const today = computed(() => events.value.filter(e => e.at >= midnight.value))
 const yesterday = computed(() => events.value.filter(e => e.at < midnight.value))
+const unanswered = computed(() => outstandingWake(props.c.wakes ?? [], props.c.project))
+const timeline = ref<HTMLElement>()
+const unansweredRow = shallowRef<HTMLElement | null>(null)
+watchPostEffect(() => {
+  unansweredRow.value = unanswered.value && (today.value.length || yesterday.value.length)
+    ? timeline.value?.querySelector<HTMLElement>('[data-tray-unanswered]') ?? null : null
+})
+useTrayView(unansweredRow, () => {
+  if (unanswered.value) return { kind: 'decision', key: wakeDecisionOccurrence(unanswered.value) }
+})
 
 // Positions on the bar, in % of today.
 const pos = (at: number) => `${Math.min(100, Math.max(0, (at - midnight.value) / 864_000))}%`
@@ -42,7 +54,7 @@ const pct = (n: number | null) => `${Math.round(Math.min(100, Math.max(0, n ?? 0
 </script>
 
 <template>
-  <section class="tl" data-testid="autopilot-timeline">
+  <section ref="timeline" class="tl" data-testid="autopilot-timeline">
     <div class="tl-head">
       <span class="mono-label">{{ tl('Today') }}</span>
       <span class="mono-label tl-hours-text">{{ tl('Hours') }} {{ hoursText }}</span>
@@ -68,13 +80,13 @@ const pct = (n: number | null) => `${Math.round(Math.min(100, Math.max(0, n ?? 0
       <li v-if="nextText" class="tl-row next" data-testid="autopilot-next-wake"><span class="mono-label">{{ tl(`Next wake ${nextText}`) }}</span></li>
       <li class="tl-row now"><span class="mono-label">{{ tl('Now') }} {{ time(now) }}</span></li>
       <li v-for="(e, i) in today" :key="`t${i}`" class="tl-row" :class="[e.kind, { problem: e.problem }]" :data-kind="e.kind" data-testid="autopilot-event">
-        <span class="mono-label tl-time">{{ time(e.at) }}</span><span class="tl-what">{{ e.what }}</span><span class="tl-why">{{ e.why }}</span><span v-if="e.state" class="tl-state">{{ e.state }}</span>
+        <span class="mono-label tl-time">{{ time(e.at) }}</span><span class="tl-what">{{ e.what }}</span><span class="tl-why">{{ e.why }}</span><span v-if="e.state" class="tl-state" :data-tray-unanswered="unanswered && e.wake === unanswered.id ? '' : undefined">{{ e.state }}</span>
       </li>
       <li v-if="!today.length" class="tl-row muted">{{ tl('Nothing yet today.') }}</li>
       <template v-if="yesterday.length">
         <li class="tl-day mono-label">{{ tl('Yesterday') }}</li>
         <li v-for="(e, i) in yesterday" :key="`y${i}`" class="tl-row" :class="[e.kind, { problem: e.problem }]" :data-kind="e.kind" data-testid="autopilot-event">
-          <span class="mono-label tl-time">{{ time(e.at) }}</span><span class="tl-what">{{ e.what }}</span><span class="tl-why">{{ e.why }}</span><span v-if="e.state" class="tl-state">{{ e.state }}</span>
+          <span class="mono-label tl-time">{{ time(e.at) }}</span><span class="tl-what">{{ e.what }}</span><span class="tl-why">{{ e.why }}</span><span v-if="e.state" class="tl-state" :data-tray-unanswered="unanswered && e.wake === unanswered.id ? '' : undefined">{{ e.state }}</span>
         </li>
       </template>
     </ol>

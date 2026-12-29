@@ -35,6 +35,8 @@ import type { PmStore, PmTrayReads } from './pmStore'
 import { dismiss, hideOf, readHidden, show as showHidden, snooze, snoozeEnd, writeHidden } from '../../shared/pm/reviewHide'
 import { patchSettings, readSettings } from './settings'
 import { archiveDays, archiveDue, archivedMatch, archivedText, doneAt } from '../../shared/pm/archive'
+import { stallOccurrence } from '../../shared/pm/blocked'
+import { decisionOccurrence, taskDecisions } from '../../shared/pm/decisions'
 
 const planOf = (t: Template | null, task: Task, p?: Project) => (t ? taskPlan(t, task, p) : [])
 
@@ -85,7 +87,20 @@ function cardsOf({ projects, templates, runs: all }: BoardPlans, tasks: Task[], 
     // A project with several machines: the card names the one its task went to.
     const on = task.machine !== undefined && p && allowedMachines(p).length > 1 ? known.find(m => m.key === task.machine)?.label ?? (task.machine || localMachineLabel()) : undefined
     const plan = planOf(templates.get(task.project) ?? null, task, p), move = moveOf(task, plan, p, runs, known)
-    return withPr({ ...shownTexts(projects, cardOf(task, plan, runs)), ...(move ? { move: showIds(projects, move) } : {}), shown: shownTaskId(projects, task.id), ...(p?.color ? { color: p.color } : {}), ...(on ? { machine: on } : {}), ...(task.sameFiles && task.state === 'todo' ? { sameFiles: shownTaskId(projects, task.sameFiles) } : {}) })
+    const card = shownTexts(projects, cardOf(task, plan, runs))
+    const stall = task.stall
+    const stallView = stall && card.stall && stall.cause === card.stall.cause && stall.since === card.stall.since ? stallOccurrence(task, stall) : undefined
+    const tick = task.planTick
+    const planUpdate = tick && (tick.skipped !== undefined || tick.ticked?.length === 0) ? { at: tick.at, ...(tick.skipped ? { skipped: showIds(projects, tick.skipped) } : {}) } : undefined
+    const decisions = task.stopped || task.state === 'waiting' || card.state?.yourTurn ? taskDecisions(card, task) : undefined
+    return withPr({
+      ...card, shown: shownTaskId(projects, task.id),
+      ...(move ? { move: showIds(projects, move) } : {}),
+      ...(p?.color ? { color: p.color } : {}), ...(on ? { machine: on } : {}),
+      ...(task.sameFiles && task.state === 'todo' ? { sameFiles: shownTaskId(projects, task.sameFiles) } : {}),
+      ...(stallView ? { stallView } : {}), ...(planUpdate ? { planUpdate } : {}),
+      ...(decisions?.length ? { decisionViews: Object.fromEntries(decisions.map(d => [d.group, decisionOccurrence(d)])) } : {}),
+    })
   })
 }
 

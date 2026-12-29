@@ -44,6 +44,51 @@ async function mountIdle() {
 // Lets a read in flight finish (its render waits for a frame).
 const settle = async () => { await vi.advanceTimersByTimeAsync(50); await flushPromises() }
 
+it('credits only a displayed reply within the completed turn window while the pane is working', async () => {
+  const binding = { scope: 'a'.repeat(22), subscription: 'fixture-subscription' }
+  const postMessage = vi.fn((message, [reply]: MessagePort[] = []) => {
+    if (message.type === 'push-tray-binding') reply!.postMessage(binding)
+    if (message.type === 'push-tray-viewed') reply!.postMessage({ accepted: [0] })
+    reply?.close()
+  })
+  const oldWorker = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker')
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: Object.assign(new EventTarget(), { controller: { postMessage } }) })
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(target: Element) { this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }
+    takeRecords() { return [] }
+    unobserve() {}
+    disconnect() {}
+  })
+  const stamp = Date.parse(items.at(-1)!.ts!)
+  const completed = { created: stamp - 60_000, turn: 2, startedAt: stamp - 4_000, finishedAt: stamp + 1 }
+  const pane = { ...idle, status: 'working' as const, coreAddress: 't7', coreCreated: completed.created, coreTurn: 3 }
+  const w = await mountSuspended(ChatView, { attachTo: document.body, props: { pane: { ...pane, coreFinished: { ...completed, turn: 3, startedAt: stamp + 3, finishedAt: stamp + 4 } }, localQueued: [], trayActive: true } })
+  try {
+    await expect.poll(() => w.find('.chat').text()).toContain('Renamed.')
+    expect(postMessage).not.toHaveBeenCalled()
+
+    await w.setProps({ pane: { ...pane, coreFinished: completed }, trayActive: false })
+    const { promise: frame, resolve } = Promise.withResolvers<number>()
+    requestAnimationFrame(resolve)
+    await frame
+    expect(postMessage).not.toHaveBeenCalled()
+
+    await w.setProps({ trayActive: true })
+    await expect.poll(() => postMessage.mock.calls.map(([message]) => message)).toEqual([
+      { type: 'push-tray-binding' },
+      { type: 'push-tray-viewed', binding, views: [{ kind: 'finished', key: 't7', created: completed.created, turn: 2 }] },
+    ])
+  } finally {
+    w.unmount()
+    focus.mockRestore()
+    vi.unstubAllGlobals()
+    if (oldWorker) Object.defineProperty(navigator, 'serviceWorker', oldWorker)
+    else Reflect.deleteProperty(navigator, 'serviceWorker')
+  }
+})
+
 describe('conversation polling', () => {
   afterEach(() => { vi.useRealTimers(); herdrState.value = { ok: false, workspaces: [], panes: [] } })
 

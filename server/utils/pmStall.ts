@@ -4,7 +4,7 @@
 // The nudge and the restart are the engine's tries (selfFix.ts): the
 // coordinator is woken only once both failed. Each step goes to the task's log.
 import { SCRIPT } from '../../shared/pm/actions'
-import { backToWork, failingTests, nudgeText, stallMoves, stallOf, type Stall } from '../../shared/pm/blocked'
+import { backToWork, failingTests, nudgeText, stallMoves, stallOccurrence, stallOf, type Stall } from '../../shared/pm/blocked'
 import type { PlannedStep } from '../../shared/pm/steps'
 import type { Run, Task } from '../../shared/pm/run'
 import { taskRun } from '../../shared/pm/attempts'
@@ -20,11 +20,6 @@ import { killTerminal } from './pmProcs'
 
 // shown: the task id as the user sees it (CMP-9, not its fixed CP-9).
 export type StallNotify = (task: Task, s: Stall, shown: string) => Promise<number>
-
-export function stallOccurrence(task: Task, stall: Stall) {
-  const handled = task.stalls?.[stall.cause]?.handled
-  return handled === undefined ? undefined : JSON.stringify([stall.cause, stall.since, handled])
-}
 
 const pushNotify: StallNotify = async (task, s, shown) => {
   if (!await notificationAllowed('stuck', { workspaces: [] }, undefined, { machine: task.machine ?? '', project: task.project, board: true })) return 0

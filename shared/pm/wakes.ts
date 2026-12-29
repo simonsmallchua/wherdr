@@ -46,6 +46,17 @@ export interface Wake {
 
 export const WAKE = { QUIET_MS: 60_000, ACK_MS: 15 * 60_000, IDLE_MS: 2 * 60_000, TIMEOUT_MS: 3_600_000, TRIES: 2 } as const
 
+// A later unanswered wake supersedes the old one; a later acknowledgement
+// clears it. A late ack can leave `ended: 'unanswered'` for the history.
+export function outstandingWake(queue: readonly Wake[], coordinator: string): Wake | undefined {
+  let latest: Wake | undefined
+  for (const w of queue) {
+    if (w.coordinator !== coordinator || (w.ended !== 'unanswered' && w.ackedAt === undefined)) continue
+    if (!latest || w.createdAt >= latest.createdAt) latest = w
+  }
+  return latest?.ended === 'unanswered' && latest.ackedAt === undefined ? latest : undefined
+}
+
 const mine = (q: Wake[], c: string) => q.filter(w => w.coordinator === c)
 const same = (a: Pick<Wake, 'kind' | 'about'>, b: Pick<Wake, 'kind' | 'about'>) => (a.kind ?? 'autopilot') === (b.kind ?? 'autopilot') && a.about === b.about
 const pendings = (q: Wake[], c: string) => mine(q, c).filter(w => w.deliveredAt === undefined && !w.ended)

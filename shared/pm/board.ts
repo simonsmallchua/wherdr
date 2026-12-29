@@ -26,6 +26,7 @@ import { repliedOpen } from './elsewhere'
 import { questionKey } from './summary'
 import { MERGE_KINDS, mergedByStep } from './cleanup'
 import type { CardHide } from './reviewHide'
+import type { DecisionGroup } from './decisions'
 
 export type Phase = 'todo' | 'working' | 'done'
 export const PHASES: Phase[] = ['todo', 'working', 'done']
@@ -52,6 +53,9 @@ export interface Card {
   hidden?: CardHide // the user snoozed or dismissed its entry in Tasks to review: off the lists and counts, the task unchanged (reviewHide.ts)
   needsHuman?: Pick<NeedsHuman, 'kind' | 'url' | 'at'> // its worker cannot go on without a person: the *Needs you now* list (needsHuman.ts)
   stall?: Stall // stalled, the machine may still fix it (blocked.ts); past HANDLE_AFTER_MS, also its yourTurn
+  stallView?: string // notification occurrence, only alongside this same displayed stall
+  planUpdate?: { at: number, skipped?: string } // the saved plan write that left every line unticked
+  decisionViews?: Partial<Record<DecisionGroup, string>> // occurrence keys for the corresponding rendered detail
   userLabel?: string // the button of a step that waits for the user
   tags: string[]
   links: { label: string, url: string }[]
@@ -148,7 +152,7 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
   const queuedForMerge = (queue ?? 0) > 1 || (!!queueOut && !queueOut.startsWith(MERGE_REFUSED))
   // Just updated with its base: the user's turn waits for GitHub's read of the new commit (prUpdating).
   const settling = !!s?.caughtUp && !caughtUpSettled(s.caughtUp, undefined, now)
-  const needsHuman = queued || s?.done || task.stopped ? undefined : needsHumanOpen(task)
+  const needsHuman = queued || s?.done || task.stopped || task.archived !== undefined || task.parked ? undefined : needsHumanOpen(task)
   const yourTurn = queued || s?.done || move ? undefined : (needsHuman ? needsHumanTurn(needsHuman) : undefined) || ((queuedForMerge && s?.yourTurn?.reason === 'action') || settling ? undefined : s?.yourTurn?.badge) || (task.state === 'waiting' && !recovering(task) ? task.waiting || 'Waiting' : undefined)
     || (stall && now - stall.since >= HANDLE_AFTER_MS ? stallTurn(stall) : undefined)
     // Work handed to an agent that cannot do it, no coordinator woken for it: the user's.

@@ -4,6 +4,7 @@ import type { CoreTerminal } from '../shared/coreInventory'
 import type { Decision } from '../shared/pm/decisions'
 import type { Task } from '../shared/pm/run'
 import type { Wake } from '../shared/pm/wakes'
+import { initialState } from '../shared/pm/steps'
 
 const key = 'host-a/t1'
 const terminal = (extra: Partial<CoreTerminal> = {}): CoreTerminal => ({ address: key, cwd: '/demo', state: 'live', turn: 7, status_ms: 200, status: { state: 'blocked', msg: 'Approve changes?' }, ...extra })
@@ -15,10 +16,12 @@ const wake = (extra: Partial<Wake> = {}): Wake => ({ id: 'a1', coordinator: 'DEM
 const fixture = () => {
   const core = vi.fn<(address: string) => CoreTerminal | undefined>()
   const prompt = vi.fn(async (_terminal: CoreTerminal, _screenTrust?: boolean): Promise<string | null | undefined> => 'prompt-a')
+  const finishedOccurrence = vi.fn((_terminal: CoreTerminal, _stamp: number) => false)
   const decisions = vi.fn(async (): Promise<Decision[]> => [])
   const storedTask = vi.fn(async (_id: string): Promise<Task | null> => null)
   const wakes = vi.fn(async (): Promise<Wake[]> => [])
-  return { core, prompt, decisions, storedTask, wakes, request: () => createTrayResolver({ core, prompt, decisions, task: storedTask, wakes }) }
+  return { core, prompt, finishedOccurrence, decisions, storedTask, wakes,
+    request: () => createTrayResolver({ core, prompt, finishedOccurrence, decisions, task: storedTask, wakes }) }
 }
 
 it('keeps an offline, missing, or older generation of a pane unknown', async () => {
@@ -70,6 +73,34 @@ it('requires positive same-generation evidence for a screen-only trust alert', a
   expect(f.prompt).not.toHaveBeenCalled()
 })
 
+it('does not use the prompt of a different blocked occurrence for an old stamped question', async () => {
+  const f = fixture()
+  const first = { ...question, created: 10 }
+  const second = { ...first, stamp: 400 }
+  f.core.mockReturnValue(terminal({ created_ms: 10, status_ms: 400 }))
+  const r = f.request()
+  await expect(r(first)).resolves.toEqual({ state: 'unknown' })
+  await expect(r(second)).resolves.toEqual({ state: 'active' })
+  await expect(r({ ...second, stamp: 500 })).resolves.toEqual({ state: 'unknown' })
+  f.prompt.mockResolvedValue('prompt-b')
+  await expect(f.request()(first)).resolves.toEqual({ state: 'unknown' })
+  await expect(f.request()(second)).resolves.toEqual({ state: 'resolved' })
+})
+
+it('recognizes an exact witnessed completion even without a global seen label', async () => {
+  const f = fixture()
+  const source = { ...finished, created: 10 }
+  f.finishedOccurrence.mockImplementation((_t, stamp) => stamp === source.stamp)
+  f.core.mockReturnValue(terminal({ created_ms: 10, status_ms: 300, status: { state: 'working' } }))
+  const r = f.request()
+  await expect(r(source)).resolves.toEqual({ state: 'active' })
+  await expect(r({ ...source, stamp: 300 })).resolves.toEqual({ state: 'unknown' })
+  await expect(r({ ...source, created: 20 })).resolves.toEqual({ state: 'unknown' })
+  await expect(r(finished)).resolves.toEqual({ state: 'unknown' })
+  f.core.mockReturnValue(terminal({ created_ms: 10, turn: 8 }))
+  await expect(r(source)).resolves.toEqual({ state: 'unknown' })
+})
+
 it('checks the actual alerted finished turn, not whether the current pane is idle', async () => {
   const f = fixture(), resolve = f.request()
   f.core.mockReturnValue(terminal({ status: { state: 'idle' } }))
@@ -89,17 +120,14 @@ it('recognizes an exact finished turn after reconnect without comparing differen
   await expect(resolve(fromLiveEvent)).resolves.toEqual({ state: 'unknown' })
 })
 
-it('reconciles only exact legacy decision summaries and invalidates same-count previews', async () => {
+it('reconciles tracked decision summaries and invalidates same-count previews', async () => {
   const f = fixture()
   f.decisions.mockResolvedValue([decision()])
   const r = f.request()
-  const current = await r({ tag: 'pm-decisions', url: '/#/review' })
-  expect(current).toMatchObject({ state: 'summary', count: 1, revision: expect.any(String) })
+  const current = await r({ kind: 'decisions' })
+  expect(current).toMatchObject({ state: 'summary', count: 1, revision: expect.any(String), members: [expect.any(String)] })
   expect(current).not.toHaveProperty('body')
   await expect(r({ kind: 'decisions' })).resolves.toEqual(current)
-  await expect(r({ tag: 'pm-decisions', url: '/' })).resolves.toEqual({ ...current, private: true })
-  await expect(r({ tag: 'pm-decisions', url: '/#/board' })).resolves.toEqual({ state: 'unknown' })
-  await expect(r({ tag: 'pane-t1', url: '/#/a/t1' })).resolves.toEqual({ state: 'unknown' })
   expect(f.decisions).toHaveBeenCalledTimes(1)
 
   f.decisions.mockResolvedValue([decision({ text: 'Which host instead?' })])
@@ -118,9 +146,15 @@ it('resolves the previous stall occurrence without touching the new one', async 
   const f = fixture()
   const source = { kind: 'stall', key: 'DEMO-1', occurrence: JSON.stringify(['red:abc', 200, 400]) } as const
   const stall = { cause: 'red:abc', since: 200, reason: 'CI red' }
-  f.storedTask.mockResolvedValue(task({ stall, stalls: { 'red:abc': { since: 200, handled: 400 } } }))
+  const step = { ...initialState(), started: true }
+  const stalled = task({ step, stall, stalls: { 'red:abc': { since: 200, handled: 400 } } })
+  f.storedTask.mockResolvedValue(stalled)
   await expect(f.request()(source)).resolves.toEqual({ state: 'active' })
-  f.storedTask.mockResolvedValue(task({ stall: { ...stall, since: 500 }, stalls: { 'red:abc': { since: 200, handled: 800, back: 500 } } }))
+  for (const change of [{ archived: 700 }, { step: { ...step, done: true } }, { state: 'waiting' } as const]) {
+    f.storedTask.mockResolvedValue({ ...stalled, ...change })
+    await expect(f.request()(source)).resolves.toEqual({ state: 'resolved' })
+  }
+  f.storedTask.mockResolvedValue(task({ step, stall: { ...stall, since: 500 }, stalls: { 'red:abc': { since: 200, handled: 800, back: 500 } } }))
   const r = f.request()
   await expect(r(source)).resolves.toEqual({ state: 'resolved' })
   await expect(r({ ...source, occurrence: JSON.stringify(['red:abc', 500, 800]) })).resolves.toEqual({ state: 'active' })
@@ -128,6 +162,18 @@ it('resolves the previous stall occurrence without touching the new one', async 
   await expect(f.request()(source)).resolves.toEqual({ state: 'resolved' })
   f.storedTask.mockRejectedValue(new Error('Cannot read task'))
   await expect(f.request()(source)).resolves.toEqual({ state: 'unknown' })
+})
+
+it('resolves only the exact outstanding ask for a person', async () => {
+  const f = fixture(), source = { kind: 'needs-human', key: 'DEMO-1', occurrence: '200' } as const
+  const step = { ...initialState(), started: true }
+  const needsHuman = { kind: 'login', at: 200, pushed: 1, step: step.at }
+  f.storedTask.mockResolvedValue(task({ step, needsHuman }))
+  await expect(f.request()(source)).resolves.toEqual({ state: 'active' })
+  f.storedTask.mockResolvedValue(task({ step, needsHuman: { ...needsHuman, at: 300 } }))
+  await expect(f.request()(source)).resolves.toEqual({ state: 'resolved' })
+  f.storedTask.mockResolvedValue(task({ step, needsHuman, parked: { on: 'DEMO-2', need: 'login', at: 400, before: [] } }))
+  await expect(f.request()(source)).resolves.toEqual({ state: 'resolved' })
 })
 
 it('keeps plan alerts until a different authoritative outcome is recorded', async () => {
@@ -148,6 +194,10 @@ it('resolves a failed wake only against its coordinator’s authoritative queue'
   await expect(f.request()(source)).resolves.toEqual({ state: 'active' })
   f.wakes.mockResolvedValue([wake(), wake({ id: 'a2', createdAt: 20, ackedAt: 21 })])
   await expect(f.request()(source)).resolves.toEqual({ state: 'resolved' })
+  f.wakes.mockResolvedValue([wake(), wake({ id: 'a2', createdAt: 20, ended: 'unanswered', ackedAt: 21 })])
+  const afterLateAck = f.request()
+  await expect(afterLateAck(source)).resolves.toEqual({ state: 'resolved' })
+  await expect(afterLateAck({ ...source, occurrence: 'a2' })).resolves.toEqual({ state: 'resolved' })
   f.wakes.mockResolvedValue([wake({ ackedAt: 21 })])
   await expect(f.request()(source)).resolves.toEqual({ state: 'resolved' })
   f.wakes.mockResolvedValue([])

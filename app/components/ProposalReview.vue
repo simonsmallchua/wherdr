@@ -7,6 +7,8 @@
 // refused by the server: its reason shows here.
 import type { CoordinatorView } from '#shared/pm/coordinator'
 import { changeHeadline, changeTitle } from '#shared/pm/workflowChanges'
+import { proposalDecisionOccurrence } from '#shared/pm/decisions'
+import { useTrayView } from '~/utils/notificationTray'
 
 // canGoto, goto: opened from the conversation, the link back to the request.
 const props = defineProps<{ c: CoordinatorView, canGoto?: boolean }>()
@@ -31,6 +33,12 @@ const VIEWS = computed(() => {
 // Its title says what it does: 'New task type proposed', 'First workflow proposed'…
 const title = computed(() => `${changeTitle(current.value.proposal?.changes)} proposed`)
 const headline = computed(() => changeHeadline(current.value.proposal?.changes ?? { all: [], types: [] }))
+const headlineEl = ref<HTMLElement>()
+const diffEl = ref<HTMLElement>()
+useTrayView(computed(() => headlineEl.value ?? diffEl.value), () => {
+  const { project, proposal } = current.value
+  if (open.value && proposal) return { kind: 'decision', key: proposalDecisionOccurrence(project, proposal.at) }
+})
 // The task types it changes (a change to them all: every type).
 const types = computed(() => (changes.value?.types.length ? changes.value.types.map(x => x.type) : Object.keys(proposed.value?.taskTypes ?? {})))
 const type = ref('')
@@ -51,7 +59,7 @@ const VIEW_LABEL = { diagram: 'Diagram', readable: 'List', json: 'JSON' }
   <AppSheet v-model:open="open" :title="tl(title)" tall wide top>
     <div class="review" data-testid="proposal-review">
       <template v-if="current.proposal">
-        <p v-if="headline" class="review-headline" data-testid="proposal-headline">{{ headline }}</p>
+        <p v-if="headline" ref="headlineEl" class="review-headline" data-testid="proposal-headline">{{ headline }}</p>
         <ProposalOrigin :c="current" :can-goto="canGoto" @goto="emit('goto')" />
         <span class="mono-label muted">{{ tl('Proposed') }} · {{ fmtDateTime(current.proposal.at) }}</span>
         <div v-if="VIEWS.length > 1" class="segmented review-tabs" role="tablist" :style="{ '--segment-count': VIEWS.length }">
@@ -66,7 +74,7 @@ const VIEW_LABEL = { diagram: 'Diagram', readable: 'List', json: 'JSON' }
           <WorkflowChart v-if="type" :key="type" :workflow="proposed" :type="type" :changes="changes" :headline="headline" />
         </template>
         <ProposalChanges v-else-if="changes && view === 'readable'" :changes="changes" />
-        <pre v-else class="review-diff" data-testid="proposal-diff"><span v-for="(d, i) in lines" :key="i" :class="d.k">{{ d.l }}
+        <pre v-else ref="diffEl" class="review-diff" data-testid="proposal-diff"><span v-for="(d, i) in lines" :key="i" :class="d.k">{{ d.l }}
 </span></pre>
         <div class="review-actions">
           <UButton color="neutral" variant="outline" size="xl" :loading="busy === 'refuse'" :disabled="busy !== ''" data-testid="proposal-refuse" @click="answer(false, pinned?.id)">{{ tl('Refuse') }}</UButton>

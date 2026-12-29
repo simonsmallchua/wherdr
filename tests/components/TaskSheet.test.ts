@@ -9,6 +9,7 @@ import { readBody, setResponseStatus } from 'h3'
 import { cardOf, linkLabel, mainLink, type Card } from '#shared/pm/board'
 import type { Task } from '#shared/pm/run'
 import { AGENT_ENDED } from '#shared/pm/release'
+import { refreshNotificationTray } from '~/utils/notificationTray'
 
 const badge = 'Look at the screenshots, then merge: merge: the PR head is not the task\'s commit'
 let release: () => void = () => {}
@@ -27,6 +28,88 @@ it('explains why setup ran on the task sheet', async () => {
   const w = await mountSuspended(TaskSheet, { props: { card: { ...card, setupFallback: 'stale' } }, global: { stubs } })
   expect(w.text()).toContain('Setup ran instead of sharing: the install in the project folder is older than its lockfile')
   w.unmount()
+})
+
+function nextFrame() {
+  const { promise, resolve } = Promise.withResolvers<number>()
+  requestAnimationFrame(resolve)
+  return promise
+}
+
+it('retries only an unconfirmed, still displayed task update on app recovery', async () => {
+  let binding = { scope: 'a'.repeat(22), subscription: 'fixture-subscription' }
+  const receipts: { views: unknown[]; reply: MessagePort }[] = []
+  const postMessage = vi.fn((message, [reply]: MessagePort[] = []) => {
+    if (message.type === 'push-tray-binding') reply!.postMessage(binding)
+    if (message.type === 'push-tray-viewed') receipts.push({ views: message.views, reply: reply! })
+  })
+  const oldWorker = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker')
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: Object.assign(new EventTarget(), { controller: { postMessage } }) })
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(target: Element) { this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }
+    takeRecords() { return [] }
+    disconnect() {}
+  })
+  const overlay = document.createElement('div')
+  overlay.setAttribute('role', 'dialog')
+  overlay.dataset.state = 'open'
+  document.body.append(overlay)
+  const update = { cause: 'idle:1:90', since: 100, reason: 'The worker stopped before saying it is done' }
+  const w = await mountSuspended(TaskSheet, {
+    attachTo: document.body,
+    props: { card: { ...card, stall: update, stallView: 'occurrence-1', planUpdate: { at: 250, skipped: 'The plan file has uncommitted changes' } } },
+    global: { stubs },
+  })
+  try {
+    expect(w.get('[data-testid="task-stall-update"]').text()).toContain(update.reason)
+    expect(w.get('[data-testid="task-plan-update"]').text()).toContain('The plan file has uncommitted changes')
+    await nextFrame()
+    expect(postMessage).not.toHaveBeenCalled()
+    overlay.remove()
+    const stall = { kind: 'stall', key: card.id, occurrence: 'occurrence-1' }
+    const plan = { kind: 'plan', key: card.id, occurrence: '250' }
+    await expect.poll(() => receipts.map(({ views }) => views)).toEqual([[stall, plan]])
+    // The plan is confirmed, but the exact stall receipt was not.
+    receipts[0]!.reply.postMessage({ accepted: [1] })
+    await nextFrame()
+    expect(receipts.map(({ views }) => views)).toEqual([[stall, plan]])
+
+    document.body.append(overlay)
+    refreshNotificationTray()
+    await nextFrame()
+    expect(receipts.map(({ views }) => views)).toEqual([[stall, plan]])
+
+    overlay.remove()
+    refreshNotificationTray()
+    await expect.poll(() => receipts.map(({ views }) => views)).toEqual([[stall, plan], [stall]])
+    // A lost reply does not pin the view in flight across recovery.
+    refreshNotificationTray()
+    await expect.poll(() => receipts.map(({ views }) => views)).toEqual([[stall, plan], [stall], [stall]])
+    receipts[2]!.reply.postMessage({ accepted: [0] })
+    await nextFrame()
+    refreshNotificationTray()
+    await nextFrame()
+    expect(receipts.map(({ views }) => views)).toEqual([[stall, plan], [stall], [stall]])
+
+    const nextStall = { ...stall, occurrence: 'occurrence-2' }
+    await w.setProps({ card: { ...card, stall: update, stallView: nextStall.occurrence } })
+    await expect.poll(() => receipts.map(({ views }) => views)).toEqual([[stall, plan], [stall], [stall], [nextStall]])
+    binding = { ...binding, scope: 'b'.repeat(22) }
+    refreshNotificationTray()
+    await nextFrame()
+    await nextFrame()
+    expect(receipts.map(({ views }) => views)).toEqual([[stall, plan], [stall], [stall], [nextStall]])
+  } finally {
+    for (const receipt of receipts) receipt.reply?.close()
+    overlay.remove()
+    w.unmount()
+    focus.mockRestore()
+    vi.unstubAllGlobals()
+    if (oldWorker) Object.defineProperty(navigator, 'serviceWorker', oldWorker)
+    else Reflect.deleteProperty(navigator, 'serviceWorker')
+  }
 })
 
 it('shows the merge running, then a refusal in plain words under the button and on the badge', async () => {

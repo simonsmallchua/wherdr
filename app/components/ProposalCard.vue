@@ -12,8 +12,10 @@
 // canGoto, goto: in the conversation, the link back to that request.
 import type { CoordinatorView, ProposalAnswer } from '#shared/pm/coordinator'
 import { changeHeadline, changeTitle } from '#shared/pm/workflowChanges'
+import { proposalDecisionOccurrence } from '#shared/pm/decisions'
+import { useTrayView } from '~/utils/notificationTray'
 
-const props = defineProps<{ c: CoordinatorView, answer?: ProposalAnswer, canGoto?: boolean }>()
+const props = defineProps<{ c: CoordinatorView, answer?: ProposalAnswer, canGoto?: boolean, trayActive?: boolean }>()
 const emit = defineEmits<{ goto: [] }>()
 const review = ref(false)
 const { busy, error, answer: send } = useProposalAnswer(() => props.c.project)
@@ -21,6 +23,11 @@ const moot = computed(() => (props.answer ? undefined : props.c.proposalElsewher
 const pending = computed(() => (props.answer || moot.value ? undefined : props.c.proposal))
 // What the card describes: the proposal waiting, or the moot one.
 const shown = computed(() => pending.value ?? (moot.value ? props.c.proposal : undefined))
+const headlines = ref<HTMLElement[]>([])
+const preview = ref<HTMLElement>()
+useTrayView(computed(() => headlines.value[0] ?? preview.value), () => {
+  if (props.trayActive && pending.value) return { kind: 'decision', key: proposalDecisionOccurrence(props.c.project, pending.value.at) }
+})
 // An answer made before titles were kept: 'Workflow change'.
 const title = computed(() => (shown.value ? changeTitle(shown.value.changes) : props.answer?.title ?? 'Workflow change'))
 const summary = computed(() => (shown.value ? [changeHeadline(shown.value.changes ?? { all: [], types: [] })].filter(Boolean) : props.answer?.summary ?? []))
@@ -37,8 +44,8 @@ const outcome = computed(() => {
 <template>
   <div class="proposal-card" :class="{ answered: !pending }" data-testid="proposal-card">
     <PartHead part="workflow" :title="tl(title)" />
-    <p v-for="(l, i) in summary" :key="i" class="proposal-line" data-testid="proposal-headline">{{ l }}</p>
-    <div v-if="pending?.template && drawn" class="proposal-chart" role="button" tabindex="0" :aria-label="tl('See all changes')" data-testid="proposal-chart" @click="review = true" @keydown.enter.prevent="review = true" @keydown.space.prevent="review = true">
+    <p v-for="(l, i) in summary" :key="i" ref="headlines" class="proposal-line" data-testid="proposal-headline">{{ l }}</p>
+    <div v-if="pending?.template && drawn" ref="preview" class="proposal-chart" role="button" tabindex="0" :aria-label="tl('See all changes')" data-testid="proposal-chart" @click="review = true" @keydown.enter.prevent="review = true" @keydown.space.prevent="review = true">
       <WorkflowChart :workflow="pending.template" :type="drawn" :changes="pending.changes" :headline="summary[0]" compact />
     </div>
     <template v-if="pending">

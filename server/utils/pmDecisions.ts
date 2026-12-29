@@ -1,7 +1,7 @@
 // What waits for the user's choice, and one grouped push every 30 s for what is
 // new among it (server/plugins/pm.ts), instead of one per item. A tap opens Tasks to review.
 import { createHash } from 'node:crypto'
-import { decisionEvent, decisionsOf, decisionsPush, heldWaits, type Decision, type DecisionsInput } from '../../shared/pm/decisions'
+import { decisionEvent, decisionOccurrence, decisionsOf, decisionsPush, heldWaits, type Decision, type DecisionsInput } from '../../shared/pm/decisions'
 import type { Project } from '../../shared/pm/project'
 import type { TraySummary } from '../../shared/pushTray'
 import { decisionBoard } from './pmBoard'
@@ -37,10 +37,12 @@ export async function decisions(store: PmStore) {
   return snapshot ? decisionsOf(snapshot.input) : []
 }
 
+export interface DecisionSummary extends TraySummary { members: string[] }
+
 // Include display changes and stored identities. Transport blinds the
-// fingerprint per subscription before exposing it.
-export function decisionSummary(items: Decision[]) {
-  return { count: items.length, revision: createHash('sha256').update(JSON.stringify(items)).digest('base64url') }
+// fingerprint and members per subscription before exposing them.
+export function decisionSummary(items: Decision[], members = items.map(decisionOccurrence)): DecisionSummary {
+  return { count: items.length, revision: createHash('sha256').update(JSON.stringify(items)).digest('base64url'), members }
 }
 
 function displayed(items: Decision[], projects: Project[]) {
@@ -72,7 +74,7 @@ export async function trayDecisions(store: PmTrayReads) {
 let told: Set<string> | null = null
 // Among them, those a push named (a type may have been switched off, or on, since).
 let pushed = new Set<string>()
-type Notify = (p: { title: string, titleFr: string, body: string }, badge: number, summary: TraySummary) => Promise<unknown>
+type Notify = (p: { title: string, titleFr: string, body: string }, badge: number, summary: DecisionSummary) => Promise<unknown>
 const pushNotify: Notify = (p, badge, summary) => pushSend({ ...p, tag: 'pm-decisions', url: `/${REVIEW_LINK}`, badge, source: { kind: 'decisions' }, summary })
 
 // allow: whether a project may notify of this type (a type switched off, a mute…): what it may not is left out of the push.
@@ -82,17 +84,19 @@ export async function decisionsTick(store: PmStore, notify: Notify = pushNotify,
   // Told by a push of their own: a coordinator not answering (pmWakes.ts), a task that needs a person (pmNeedsHuman.ts).
   // Read the latest person alerts, which can be sent while the decisions are being filtered.
   const person = new Set((await store.tasks()).filter(t => t.needsHuman?.told).map(t => t.id))
-  const own = new Set(ds.filter(d => d.group === 'coordinator' || (d.group === 'agent' && person.has(d.task!))).map(d => d.id))
-  const p = told && decisionsPush(shown, new Set([...told, ...own]))
+  const fresh = shown.filter(d => !told?.has(decisionOccurrence(d)) && d.group !== 'coordinator' && !(d.group === 'agent' && d.task && person.has(d.task)))
+  const p = told && decisionsPush(shown.length, fresh)
   // The first look takes what waits as told before the restart.
-  const fresh = shown.filter(d => !told?.has(d.id) && !own.has(d.id))
-  told = new Set(ds.map(d => d.id))
+  told = new Set(ds.map(decisionOccurrence))
+  const members = fresh.map(decisionOccurrence)
   // A push that reached no device told nothing.
-  const sent = !p || await notify(showIds(snapshot!.projects, p), shown.length, decisionSummary(displayed(shown, snapshot!.projects))).catch(() => 0) !== 0
-  if (!sent) fresh.length = 0
-  pushed = new Set([...[...pushed].filter(id => told!.has(id)), ...fresh.map(d => d.id)])
-  for (const d of fresh) if (d.task && d.group !== 'agent' && d.group !== 'overdue') handedOver(d.task, now)
-  const by = ds.filter(d => pushed.has(d.id))
+  const sent = !p || await notify(showIds(snapshot!.projects, p), shown.length, decisionSummary(displayed(shown, snapshot!.projects), members)).catch(() => 0) !== 0
+  for (const key of pushed) if (!told.has(key)) pushed.delete(key)
+  if (sent) {
+    for (const key of members) pushed.add(key)
+    for (const d of fresh) if (d.task && d.group !== 'agent' && d.group !== 'overdue') handedOver(d.task, now)
+  }
+  const by = ds.filter(d => pushed.has(decisionOccurrence(d)))
   stillAsked(new Set(by.flatMap(d => d.group === 'agent' ? d.task! : [])))
   // Told now, its agent's finish goes, even once the user has answered; to be told later, the finish waits to know.
   // Whatever the switches say now: they count once it shows.

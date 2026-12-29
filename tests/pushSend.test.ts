@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { createCoreAlerts } from '../server/utils/coreAlerts'
+import type { CoreTerminal } from '../shared/coreInventory'
 
 const sendNotification = vi.fn()
 vi.mock('web-push', () => ({
@@ -120,6 +122,92 @@ describe('envoi Web Push', () => {
 })
 
 describe('tracked Web Push', () => {
+  it('matches a receipt from an empty local tray only to its exact device-scoped ticket', async () => {
+    const phone = sub('https://push.example/phone')
+    const tablet = sub('https://push.example/tablet')
+    await push.writeSubs([phone, tablet])
+    sendNotification.mockReset().mockResolvedValue(undefined)
+    const seen = { kind: 'finished' as const, key: 'host/pane', created: 10, turn: 2 }
+    // Load after the fixture sets DATA_DIR, so the policy shares its isolated auth and push modules.
+    const { createTrayResolver } = await import('../server/utils/pushTrayPolicy')
+    let terminal: CoreTerminal = { address: seen.key, cwd: '/demo', state: 'live', created_ms: seen.created, turn: 1, status_ms: 11, status: { state: 'working' } }
+    const alerts = createCoreAlerts({ settleMs: 100, current: () => terminal, send: vi.fn() })
+    const enter = (type: string, next: Partial<CoreTerminal>) => {
+      const before = terminal
+      terminal = { ...terminal, ...next }
+      alerts.onEvent({ type, terminal: seen.key }, before, terminal)
+    }
+    enter('status', { status: { state: 'done' }, status_ms: 25 })
+    enter('turn', { turn: 2, status_ms: 30 })
+    enter('status', { status: { state: 'working' }, status_ms: 36 })
+    terminal = { ...terminal, status_ms: 34 }
+    alerts.resync(() => terminal)
+    const resolve = vi.fn(() => createTrayResolver({
+      core: () => terminal, finishedOccurrence: alerts.finishedOccurrence, prompt: async () => undefined,
+      decisions: async () => [], task: async () => null, wakes: async () => [],
+    }))
+    const { scope } = await push.reconcilePushTray(phone.endpoint, [], resolve)
+    const receipt = await push.reconcilePushTray(phone.endpoint, [], resolve, [seen, seen], scope)
+    expect(receipt.scope).toMatch(/^[A-Za-z0-9_-]{22}$/)
+    expect(receipt.viewed).toHaveLength(1)
+    expect(receipt.acceptedViews).toEqual([0, 1])
+    expect(resolve).not.toHaveBeenCalled()
+    await push.pushSend({ title: 't', body: 'b', tag: 'x', url: '/', source: { ...seen, stamp: 30 } })
+    const [a, b] = sendNotification.mock.calls.map(([, raw]) => JSON.parse(raw))
+    expect(a.occurrence).toBe(receipt.viewed?.[0])
+    expect(b.occurrence).not.toBe(a.occurrence)
+    expect(await push.reconcilePushTray(phone.endpoint, [{ alert: a.alert }, { alert: b.alert }], resolve))
+      .toEqual({ scope: a.alert.scope, items: [{ state: 'active', occurrence: a.occurrence }, { state: 'foreign' }] })
+    enter('turn', { turn: 3, status_ms: 50 })
+    expect(await push.reconcilePushTray(phone.endpoint, [{ alert: a.alert }], resolve))
+      .toEqual({ scope: a.alert.scope, items: [{ state: 'unknown' }] })
+
+    await push.writeSubs([{ ...phone, registration: 're-added' }])
+    const rotated = await push.reconcilePushTray(phone.endpoint, [{ alert: a.alert }], resolve, [seen], scope)
+    expect(rotated.scope).not.toBe(receipt.scope)
+    expect(rotated).toEqual({ scope: rotated.scope, items: [] })
+    const current = await push.reconcilePushTray(phone.endpoint, [{ alert: a.alert }], resolve, [seen], rotated.scope)
+    expect(current.items).toEqual([{ state: 'foreign' }])
+    expect(current.viewed?.[0]).not.toBe(a.occurrence)
+    alerts.stop()
+  })
+
+  it('fits a large exact decision batch in Web Push and returns original survivors after restart', async () => {
+    const phone = sub('https://push.example/phone')
+    await push.writeSubs([phone])
+    sendNotification.mockReset().mockResolvedValue(undefined)
+    const members = Array.from({ length: 300 }, (_, i) => `decision-key-${i}`)
+    const other = 'later-decision'
+    const send = { title: 'Review', body: 'An agent needs you', tag: 'pm-decisions', url: '/', source: { kind: 'decisions' as const },
+      summary: { count: 401, revision: 'first', members } }
+    await push.pushSend(send)
+    await push.pushSend({ ...send, private: true, summary: { ...send.summary, members: [other] } })
+    const raw = sendNotification.mock.calls[0]![1] as string
+    const privateRaw = sendNotification.mock.calls[1]![1] as string
+    for (const wire of [raw, privateRaw]) {
+      expect(Buffer.byteLength(wire)).toBeLessThan(3993) // 4096 minus aes128gcm framing
+      expect(wire).not.toContain(members[299])
+    }
+    // Pending provider deliveries outlive a process restart.
+    vi.resetModules()
+    push = await import('../server/utils/push')
+    push.initVapid()
+    const current = { state: 'summary' as const, count: 2, revision: 'later', members: [members[299]!, other] }
+    const views = current.members.map(key => ({ kind: 'decision' as const, key }))
+    const items = [raw, privateRaw].map(wire => ({ alert: JSON.parse(wire).alert }))
+    const reply = await push.reconcilePushTray(phone.endpoint, items, () => () => current, views)
+    expect(reply.viewed).toHaveLength(2)
+    const corrected = { state: 'summary', count: 2, revision: expect.any(String), members: reply.viewed }
+    expect(reply.items).toEqual([
+      { ...corrected, batchMembers: [reply.viewed?.[0]] },
+      { ...corrected, batchMembers: [reply.viewed?.[1]] },
+    ])
+    expect(JSON.parse(privateRaw)).not.toHaveProperty('summary')
+    fs.rmSync(path.join(dir, 'push-tray-batches'), { recursive: true })
+    const noBatch = await push.reconcilePushTray(phone.endpoint, items, () => () => current)
+    expect(noBatch.items).toEqual([corrected, corrected])
+  })
+
   it('orders sends by invocation, without letting the push provider replace a new alert with a late send', async () => {
     await push.writeSubs([sub('https://push.example/first'), sub('https://push.example/second')])
     sendNotification.mockReset()
@@ -190,7 +278,7 @@ describe('tracked Web Push', () => {
     expect(current.summaryRevision).not.toBe('old')
     const resolve = () => ({ state: 'summary' as const, count: 9, revision: 'old' })
     expect(await push.reconcilePushTray('https://push.example/phone', [{ alert: old.alert }], () => resolve))
-      .toEqual({ items: [{ state: 'summary', count: 9, revision: current.summaryRevision }] })
+      .toEqual({ scope: current.alert.scope, items: [{ state: 'summary', count: 9, revision: current.summaryRevision }] })
   })
 
   it('uses the current private setting for tracked pushes and existing summary statuses', async () => {
@@ -210,7 +298,7 @@ describe('tracked Web Push', () => {
     fs.writeFileSync(settings, JSON.stringify({ v: 1, settings: { privateNotifications: '1' } }))
     try {
       expect(await push.reconcilePushTray(device.endpoint, items, () => resolve))
-        .toEqual({ items: [{ ...status, private: true }] })
+        .toEqual({ scope: visible.alert.scope, items: [{ ...status, private: true }] })
       expect(await push.pushSend(payload)).toBe(1)
       const redacted = JSON.parse(sendNotification.mock.calls[1]![1])
       expect(redacted).toEqual({
@@ -222,7 +310,7 @@ describe('tracked Web Push', () => {
     } finally {
       fs.writeFileSync(settings, JSON.stringify({ v: 1, settings: {} }))
     }
-    expect(await push.reconcilePushTray(device.endpoint, items, () => resolve)).toEqual({ items: [status, status] })
+    expect(await push.reconcilePushTray(device.endpoint, items, () => resolve)).toEqual({ scope: visible.alert.scope, items: [status, status] })
     expect(resolve).toHaveBeenLastCalledWith(payload.source)
   })
 
@@ -241,16 +329,11 @@ describe('tracked Web Push', () => {
     const secondItem = item(1)
     const invalid = { alert: { ...firstItem.alert, issued: firstItem.alert.issued - 1 } }
     const legacy = { tag: 'pm-decisions', url: '/#/review', kind: 'question', key: 'forged' }
-    const resolver = vi.fn(async (input: unknown) => {
-      if (input && typeof input === 'object' && !('kind' in input)) throw new Error('unreadable')
-      return { state: 'resolved' as const }
-    })
+    const resolver = vi.fn(async (_input: unknown) => ({ state: 'resolved' as const }))
     const factory = () => resolver
     expect(await push.reconcilePushTray(first.endpoint, [firstItem, secondItem, invalid, legacy], factory))
-      .toEqual({ items: [{ state: 'resolved' }, { state: 'foreign' }, { state: 'unknown' }, { state: 'unknown' }] })
-    expect(resolver).toHaveBeenCalledTimes(2)
-    expect(resolver).toHaveBeenCalledWith({ kind: 'question', key: 'terminal-private', turn: 1 })
-    expect(resolver).toHaveBeenCalledWith({ tag: 'pm-decisions', url: '/#/review' })
+      .toEqual({ scope: firstItem.alert.scope, items: [{ state: 'resolved' }, { state: 'foreign' }, { state: 'unknown' }, { state: 'unknown' }] })
+    expect(resolver).toHaveBeenCalledExactlyOnceWith({ kind: 'question', key: 'terminal-private', turn: 1 })
     resolver.mockClear()
     await push.writeSubs([second])
     expect(await push.reconcilePushTray(first.endpoint, [firstItem, legacy], factory))
@@ -270,7 +353,7 @@ describe('tracked Web Push', () => {
     const reply = await push.reconcilePushTray(device.endpoint, [item], () => async () => {
       await push.writeSubs([])
       return { state: 'summary', count: 2, revision: 'open' }
-    })
+    }, [{ kind: 'decision', key: 'decision-a' }])
     expect(reply).toEqual({ items: [{ state: 'foreign' }] })
   })
 })
@@ -292,8 +375,11 @@ describe('Web Push after Lock all devices', () => {
     auth.lockAll({ headers: { cookie } })
     expect(auth.generation()).not.toBe(before)
     const resolve = vi.fn(() => ({ state: 'resolved' as const }))
-    expect(await push.reconcilePushTray('https://push.example/phone', [saved], () => resolve)).toEqual({ items: [{ state: 'foreign' }] })
-    expect(await push.reconcilePushTray('https://push.example/legacy', [legacy], () => resolve)).toEqual({ items: [{ state: 'foreign' }] })
+    const views = [{ kind: 'decision' as const, key: 'decision-a' }]
+    expect(await push.reconcilePushTray('https://push.example/phone', [saved], () => resolve, views)).toEqual({ items: [{ state: 'foreign' }] })
+    const survivingLegacy = await push.reconcilePushTray('https://push.example/legacy', [legacy], () => resolve, views)
+    expect(survivingLegacy.items).toEqual([{ state: 'foreign' }])
+    expect(survivingLegacy.scope).not.toBe(legacy.alert.scope)
     expect(resolve).not.toHaveBeenCalled()
     sendNotification.mockClear()
     // Even when the subscription is still on disk (saved by a request under way).
