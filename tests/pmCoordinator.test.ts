@@ -1413,7 +1413,7 @@ describe('wakes', () => {
   })
 
   it('names tasks by the shown key of a renamed project: wakes, the push, pm list, logs, refusals', async () => {
-    await store.updateProject('CO', { key: 'ABC' })
+    await store.updateProject('CO', { key: 'ABC', coordinatorName: 'Pilot' })
     const id = await atDeploy(1000)
     expect(id).toBe('CO-1') // stored ids keep the fixed key
     const first = deliver('idle', 2000)
@@ -1425,7 +1425,7 @@ describe('wakes', () => {
     await deliver('idle', 3000 + WAKE.ACK_MS + WAKE.IDLE_MS).run()
     const last = deliver('idle', 3000 + 2 * (WAKE.ACK_MS + WAKE.IDLE_MS))
     await last.run()
-    expect(last.pushed).toEqual(['ABC: the coordinator is not answering'])
+    expect(last.pushed).toEqual(['Pilot: Not answering'])
     expect(last.bodies[0]).toContain('ABC-1 (Fix)')
     // Both keys still name the task; the output reads the shown one.
     expect((await cli(['list']) as { tasks: { id: string }[] }).tasks.map(t => t.id)).toEqual(['ABC-1'])
@@ -1458,7 +1458,7 @@ describe('wakes', () => {
     await deliver('idle', 3000 + WAKE.ACK_MS + WAKE.IDLE_MS).run()
     const last = deliver('idle', 3000 + 2 * (WAKE.ACK_MS + WAKE.IDLE_MS))
     await last.run()
-    expect(last.pushed).toEqual(['CO: the coordinator is not answering'])
+    expect(last.pushed).toEqual(['Company: Not answering'])
     await refused(cli(['ack', 'deadbeef']), 'No wake deadbeef')
   })
 

@@ -5,11 +5,11 @@ import webpush from 'web-push'
 import { fixture, startCore } from './core'
 import { pdfAuthDb } from './pdfAuth.mjs'
 import { createTrayBatchStore, createTrayCodec } from '../../server/utils/pushTray'
-import { promptIdentity } from '../../server/utils/choices'
+import { readCoreScreen } from '../../server/utils/coreScreen'
 import type { CoreEvent } from '../../shared/coreEvents'
 import type { CoreTerminal } from '../../shared/coreInventory'
 import type { TrayReply, TraySource } from '../../shared/pushTray'
-import { REVIEW_LINK } from '../../shared/appLinks'
+import { boardLink, REVIEW_LINK } from '../../shared/appLinks'
 import type { Board } from '../../shared/pm/board'
 import { decisionPushTitle } from '../../shared/pm/decisions'
 import { common } from '../../shared/pm/examples'
@@ -48,7 +48,11 @@ export async function startPushTrayFixture(decisionTasks = [4, 5, 6, 7, 8, 9], a
     readFile(new URL('../fixtures/devin-idle-edits.txt', import.meta.url), 'utf8'),
     readFile(new URL('../fixtures/codex-trust-folder.txt', import.meta.url), 'utf8'),
   ])
-  const prompt = promptIdentity(questionScreen, 'codex')
+  // Tray authority compares the native card's identity, not the full-screen
+  // fingerprint used by coreChoose to detect an input field opening.
+  const screen = readCoreScreen(questionScreen, 'codex', 'blocked')
+  const prompt = screen.choices?.identity
+  if (screen.interaction !== 'native' || !prompt) throw new Error('Expected a native folder question')
   const transcript = Buffer.from(JSON.stringify({
     schema_version: 'ATIF-v1.7', session_id: 'synthetic',
     steps: [{ step_id: 1, source: 'agent', message: savedReply, timestamp: new Date(stamp - 50).toISOString() }],
@@ -148,6 +152,23 @@ export async function startPushTrayFixture(decisionTasks = [4, 5, 6, 7, 8, 9], a
     await rename(`${file}.tmp`, file)
   }
   const batches = createTrayBatchStore(join(dataDir!, 'push-tray-batches'))
+  async function decisionKeys(page: Page, ids: number[]) {
+    const { cards } = await (await page.request.get(`${core.url}/api/pm/board`)).json() as Board
+    return ids.map(n => {
+      const card = cards.find(card => card.id === `DEMO-${n}`)!
+      const key = card.decisionViews?.agent ?? card.decisionViews?.step
+      if (!key) throw new Error(`Expected a decision for ${card.id}`)
+      return key
+    })
+  }
+  async function decision(page: Page, n: number) {
+    const [key] = await decisionKeys(page, [n])
+    const source = { kind: 'decision', key: key! } as const
+    return {
+      alert: alert(source), occurrence: codec.occurrence(scope, source), title: `DEMO-${n}: Create these tasks`, body: `Draft ${n}`,
+      url: `/${boardLink({ task: `DEMO-${n}` })}`,
+    }
+  }
   async function batch(page: Page, fresh: number[], body: string) {
     const response = await page.request.post(`${core.url}/api/push/tray`, {
       headers: { Origin: core.url }, data: { endpoint: device.endpoint, items: [{ alert: alert({ kind: 'decisions' }) }] },
@@ -155,13 +176,7 @@ export async function startPushTrayFixture(decisionTasks = [4, 5, 6, 7, 8, 9], a
     expect(response.ok()).toBe(true)
     const { items: [current] } = await response.json() as TrayReply
     if (current?.state !== 'summary') throw new Error('Expected outstanding decisions')
-    const { cards } = await (await page.request.get(`${core.url}/api/pm/board`)).json() as Board
-    const keys = fresh.map(n => {
-      const card = cards.find(card => card.id === `DEMO-${n}`)!
-      const key = card.decisionViews?.agent ?? card.decisionViews?.step
-      if (!key) throw new Error(`Expected a decision for ${card.id}`)
-      return key
-    })
+    const keys = await decisionKeys(page, fresh)
     return {
       alert: alert({ kind: 'decisions', batch: await batches.remember(keys) }),
       summary: { count: current.count, revision: current.revision },
@@ -172,6 +187,6 @@ export async function startPushTrayFixture(decisionTasks = [4, 5, 6, 7, 8, 9], a
     core, endpoint: device.endpoint, keys, chat, waiting, stamp, stall, question, finished,
     chatStatus: (state: 'working' | 'done', at: number, turn?: number) => setStatus(chat, state, at, turn),
     questionStatus: (state: 'working' | 'blocked', at: number) => setStatus(waiting, state, at),
-    resync, batch, addDecisionTask,
+    resync, batch, decision, addDecisionTask,
   }
 }

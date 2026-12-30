@@ -623,7 +623,7 @@ onMounted(() => {
         <div v-show="activeSection === 'notifications'" class="settings-section notify-section">
           <div class="settings-group" data-testid="notification-quiet" data-ui-target="notifications.do-not-disturb">
             <label class="settings-toggle quiet-toggle">
-              <span><b><UIcon :name="quietOn ? 'i-lucide-bell-off' : 'i-lucide-bell'" />{{ tl('Do not disturb', 'Silence') }}</b><small>{{ tl('Turns off every notification, no exceptions: the rules below are ignored.', 'Coupe toutes les notifications, sans exception : les réglages ci-dessous sont ignorés.') }}</small></span>
+              <span><b><UIcon :name="quietOn ? 'i-lucide-bell-off' : 'i-lucide-bell'" />{{ tl('Do not disturb', 'Silence') }}</b><small>{{ tl('Pauses automatic notifications. You can still send an example or test.', 'Suspend les notifications automatiques. Vous pouvez toujours envoyer un exemple ou un test.') }}</small></span>
               <USwitch v-model="quietOn" size="xl" />
             </label>
             <p class="notify-caption">{{ tl('Silence on', 'Couper pour') }}</p>
@@ -636,7 +636,7 @@ onMounted(() => {
           <NotificationRules />
           <div class="settings-group">
             <label class="settings-toggle">
-              <span><b>{{ t('Private notifications') }}</b><small>{{ t('Every notification only says “An agent needs you”: no message, task or conversation title, link or project name on the lock screen. On all devices.') }}</small></span>
+              <span><b>{{ t('Private notifications') }}</b><small>{{ tl('Notifications say “An agent needs you” on all devices. Examples are marked as examples. No message, task or conversation title, link or project name appears on the lock screen.', 'Sur tous les appareils, les notifications indiquent « Un agent a besoin de vous ». Les exemples sont signalés comme tels. Aucun message, titre de tâche ou de conversation, lien ou nom de projet ne s’affiche sur l’écran verrouillé.') }}</small></span>
               <USwitch v-model="privateNotificationsOn" size="xl" />
             </label>
           </div>

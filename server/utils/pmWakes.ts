@@ -6,6 +6,7 @@
 // end of an open wake, a missed ack tried again, then a push to the user. A stopped
 // coordinator is started for its wake, and stopped again after it, when the user chose so (pmCoordinatorRest.ts).
 import { randomUUID } from 'node:crypto'
+import { notificationCopy } from '../../shared/notificationCopy'
 import { MAIN, coordinatorBy, coordinatorWake } from '../../shared/pm/coordinator'
 import { LOOK_REASON, SKIP_WHY, quietEvents, autopilotEvents, bump, inHours, routinesDue, scheduledWake, sentence, skippedWake, today } from '../../shared/pm/autopilot'
 import { projectPace } from './pmPace'
@@ -16,17 +17,17 @@ import { taskRun } from '../../shared/pm/attempts'
 import { addSkip, enqueue, tickWakes, wakesFor, wakeText, type CoordStatus, type WakeFrom, type WakeSkip } from '../../shared/pm/wakes'
 import { healthRepeats, healthSummary, oneSchedule } from '../../shared/pm/health'
 import { adoptedSince } from '../../shared/pm/workspaceAdopt'
-import { allowedMachines, type Project } from '../../shared/pm/project'
+import { allowedMachines, projectCoordinatorName, type Project } from '../../shared/pm/project'
 import type { Run, Task } from '../../shared/pm/run'
 import type { Template } from '../../shared/pm/workflow'
 import type { CoreAdminDeps } from './coreCreate'
 import type { PmStore } from './pmStore'
-import { noteTurn } from './pmCoordinator'
+import { alfredView, noteTurn } from './pmCoordinator'
 import { hearsWakes, isGone, noteStopped, restCoordinators, startForWake } from './pmCoordinatorRest'
 import { pushSend } from './push'
 import { projectNotificationAllowed } from './notificationRules'
 import { HerdrError } from './herdr'
-import { projectOf, shownKey, showIds } from '../../shared/pm/projectKey'
+import { projectOf, showIds } from '../../shared/pm/projectKey'
 import { coordinatorKey, handledBy } from '../../shared/pm/workspace'
 import { typingInto } from './terminalTurns'
 import { answerWake, noticeLines } from './pmReply'
@@ -191,7 +192,6 @@ export async function wakeTick(deps: WakeDeps, now = Date.now()) {
   }
   if (fresh.size) await store.saveWakes([...fresh].map(id => queue.get(id)!))
   const sent: string[] = [], projects = await store.projects()
-  const shown = (k: string) => { const p = projectOf(projects, k); return p ? shownKey(p) : k }
   for (const key of new Set((await store.wakes()).filter(w => !w.ackedAt && w.ended !== 'unanswered' && w.ended !== 'merged').map(w => w.coordinator))) {
     const c = await store.coordinator(key)
     // A message being typed into it now (the user's, see terminalTurns.ts): not
@@ -218,7 +218,15 @@ export async function wakeTick(deps: WakeDeps, now = Date.now()) {
     }
     await store.saveWakes(r.changed)
     if (r.deliver && r.changed.some(w => w.id === r.deliver!.id && w.deliveredAt)) sent.push(key)
-    if (r.notify) await (deps.notify ?? pushNotify)(`${shown(key)}: the coordinator is not answering`, showIds(projects, `Wake ${r.notify.id} got no ack after two tries: ${r.notify.reasons[0]?.slice(0, 120) ?? ''}`), key, r.notify.id).catch(() => {})
+    if (r.notify) {
+      const project = projectOf(projects, key)
+      const subject = project ? projectCoordinatorName(project) : key === MAIN
+        ? (await alfredView({ store }).catch(() => null))?.name ?? 'Alfred'
+        : `${key} coordinator`
+      const reason = showIds(projects, r.notify.reasons[0] ?? '')
+      const copy = notificationCopy('unanswered', subject, undefined, reason)
+      await (deps.notify ?? pushNotify)(copy.title, copy.body, key, r.notify.id).catch(() => {})
+    }
   }
   await restCoordinators(deps, now)
   return sent

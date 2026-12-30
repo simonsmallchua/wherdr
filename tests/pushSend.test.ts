@@ -85,11 +85,10 @@ describe('envoi Web Push', () => {
     const got: Record<string, { title: string, body: string, titleFr?: string }> = {}
     sendNotification.mockReset()
     sendNotification.mockImplementation(async (s: { endpoint: string }, body: string) => { got[s.endpoint.split('/').pop()!] = JSON.parse(body) })
-    const { title, titleFr } = push.agentNotificationTitle('blocked', 'Claude')
-    expect(await push.pushSend({ title, titleFr, body: 'Run it?', tag: 'x', url: '/' })).toBe(3)
-    expect(got.fr!.title).toBe('Claude attend ta réponse')
-    expect(got.en!.title).toBe('Claude needs your input')
-    expect(got.old!.title).toBe('Claude needs your input')
+    expect(await push.pushSend({ title: 'Demo question', titleFr: 'Question de démo', body: 'Run it?', tag: 'x', url: '/' })).toBe(3)
+    expect(got.fr!.title).toBe('Question de démo')
+    expect(got.en!.title).toBe('Demo question')
+    expect(got.old!.title).toBe('Demo question')
     expect(got.en!.body).toBe('Run it?')
     expect(got.fr!.titleFr).toBeUndefined()
   })
@@ -111,17 +110,46 @@ describe('envoi Web Push', () => {
     const sent: string[] = []
     sendNotification.mockReset()
     sendNotification.mockImplementation(async (_s: unknown, body: string) => { sent.push(body) })
-    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ v: 1, settings: { privateNotifications: '1' } }))
+    const settings = path.join(dir, 'settings.json')
+    fs.writeFileSync(settings, JSON.stringify({ v: 1, settings: { privateNotifications: '1' } }))
     const secret = { title: 'laptop · Fix login', titleFr: 'Corriger', body: 'Open https://login.example/x?code=1', bodyFr: 'Ouvre', tag: 'pane-w1:p1', url: '/#/a/w1%3Ap1', badge: 2 }
-    expect(await push.pushSend(secret)).toBe(1)
-    expect(JSON.parse(sent[0]!)).toEqual({ title: 'wherdr', body: 'An agent needs you', tag: 'pane-w1:p1', url: '/', private: true })
-    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ v: 1, settings: {} }))
-    await push.pushSend(secret)
-    expect(JSON.parse(sent[1]!).body).toBe(secret.bodyFr)
+    const logger = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      expect(await push.pushSend(secret)).toBe(1)
+      expect(JSON.parse(sent[0]!)).toEqual({ title: 'wherdr', body: 'An agent needs you', tag: 'pane-w1:p1', url: '/', private: true })
+      fs.writeFileSync(settings, JSON.stringify({ v: 1, settings: {} }))
+      await push.pushSend(secret)
+      expect(JSON.parse(sent[1]!).body).toBe(secret.bodyFr)
+      expect(JSON.stringify(logger.mock.calls)).not.toContain(secret.title)
+      expect(JSON.stringify(logger.mock.calls)).not.toContain(secret.body)
+    } finally {
+      logger.mockRestore()
+      fs.writeFileSync(settings, JSON.stringify({ v: 1, settings: {} }))
+    }
   })
 })
 
 describe('tracked Web Push', () => {
+  it('issues separate opaque decision tags and binds each to its exact view', async () => {
+    const phone = sub('https://push.example/phone')
+    await push.writeSubs([phone])
+    sendNotification.mockReset().mockResolvedValue(undefined)
+    const first = { kind: 'decision', key: '["agent:DEMO-1:question","request-a"]' } as const
+    const second = { ...first, key: '["user:DEMO-1:merge","request-b"]' }
+    const payload = { title: 'DEMO-1: Which port?', body: 'Choose a port', tag: 'pm-decision', url: '/#/board?task=DEMO-1' }
+    await push.pushSend({ ...payload, source: first })
+    await push.pushSend({ ...payload, title: 'DEMO-1: Ready to merge', source: second })
+    const [a, b] = sendNotification.mock.calls.map(([, raw]) => JSON.parse(raw))
+    expect(a.tag).not.toBe(b.tag)
+    expect(a.tag).not.toContain('DEMO')
+    expect(a).not.toHaveProperty('source')
+    const result = await push.reconcilePushTray(phone.endpoint, [{ alert: a.alert }, { alert: b.alert }], () => () => ({ state: 'active' }), [first], a.alert.scope)
+    expect(result).toEqual({ scope: a.alert.scope, items: [
+      { state: 'active', occurrence: a.occurrence }, { state: 'active', occurrence: b.occurrence },
+    ], viewed: [a.occurrence], acceptedViews: [0] })
+    expect(b.occurrence).not.toBe(a.occurrence)
+  })
+
   it('matches a receipt from an empty local tray only to its exact device-scoped ticket', async () => {
     const phone = sub('https://push.example/phone')
     const tablet = sub('https://push.example/tablet')
@@ -144,7 +172,7 @@ describe('tracked Web Push', () => {
     alerts.resync(() => terminal)
     const resolve = vi.fn(() => createTrayResolver({
       core: () => terminal, finishedOccurrence: alerts.finishedOccurrence, prompt: async () => undefined,
-      decisions: async () => [], task: async () => null, wakes: async () => [],
+      decisions: async () => [], decisionOccurrences: async () => new Set(), task: async () => null, wakes: async () => [],
     }))
     const { scope } = await push.reconcilePushTray(phone.endpoint, [], resolve)
     const receipt = await push.reconcilePushTray(phone.endpoint, [], resolve, [seen, seen], scope)

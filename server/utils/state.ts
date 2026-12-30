@@ -4,6 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ChatItem, HerdrState, Pane } from '../../shared/types'
+import { notificationCopy } from '../../shared/notificationCopy'
 import { coordinatorTarget, type NotificationEvent } from '../../shared/notificationRules'
 import { readCoreState, staleCoreDocs, useCoreSession } from './readCoreState'
 import { CoreSession } from './coreSession'
@@ -27,13 +28,16 @@ import { createCodexDaemonHistory } from './codexDaemon'
 import { createCodexDaemonRpc } from './codexDaemonRpc'
 import { createCorePreviews } from './corePreview'
 import { createCoreMetadata } from './coreMetadata'
-import { agentNotificationTitle, pushSend } from './push'
+import { pushSend } from './push'
 import { machineOfPane } from './machines'
 import { createCodexStatus, dirWritable } from './codexStatus'
 import { runLocal, setCodexKnownWeek } from './quotas'
 import { pmStore } from './pmStore'
 import { asksNotTold, finishOf, holdFinish, userWroteTo, type Finish } from './pmFinish'
 import { projectCoordinatorName } from '../../shared/pm/project'
+import { shownTaskId } from '../../shared/pm/projectKey'
+import { isLoginPrompt, LABEL } from '../../shared/pm/run'
+import { cleanTitle } from '../../shared/paneTitle'
 import { createHeld, heldFile } from './coreHeld'
 import { coreInputDeps, coreSend } from './coreInput'
 import { onSubmittingChange } from './submitting'
@@ -392,7 +396,6 @@ export function stopPolling() {
 // ---------------------------------------------------------------- notifications
 const AGENT_LABEL: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', omp: 'OMP', agy: 'Antigravity' }
 const agentLabel = (k: string | null) => (k && AGENT_LABEL[k]) || (k ? k[0]!.toUpperCase() + k.slice(1) : 'Agent')
-const notificationTitle = (title: string | null) => (title || '').replace(/^[^\p{L}\p{N}]+/u, '').trim()
 
 const isTaskAgent = async (address: string) => {
   try { const pm = pmStore(); return (await pm.enabled()) && (await pm.runs()).some(r => r.terminal === address && r.state !== 'ended') }
@@ -454,21 +457,51 @@ const lastSaid = async (p: Pane) => (await transcripts.chat(p)).items?.findLast(
 async function notifyCorePane(address: string, kind: CoreAlertKind, since?: number, source?: TraySource, isCurrent?: () => boolean) {
   const p = state.panes.find(x => x.coreAddress === address)
   if (!p) return
+  const terminal = coreSession?.get(address)
+  let message: Promise<string> | undefined
+  const said = () => message ??= lastSaid(p).catch(() => '')
   // Before anything is left out: a turn seen on screen is told too.
-  const about: Finish | null = kind === 'finished' ? await finishOf(pmStore(), address, coreSession?.get(address)?.labels, () => lastSaid(p)) : { event: 'ask' }
+  const about: Finish | null = kind === 'finished' ? await finishOf(pmStore(), address, terminal?.labels, said) : { event: 'ask' }
   if (!about || isViewed(p.id)) return
   // A project task's agent waiting for the user goes into the grouped push of what waits for the user (pmDecisions.ts).
   if (kind === 'needs-you' && await isTaskAgent(address)) return
-  const { event, or, task, asks } = about
+  const { event, or, task, taskTitle, asks } = about
   const coordinator = await coordinatorAt(address)
   const allowed = (e: NotificationEvent) => notificationAllowed(e, state, p, { machine: p.machine ?? '', ...(coordinator ? { coordinator: coordinator.target } : {}) })
-  const ws = state.workspaces.find(w => w.id === p.workspace)
-  const where = [ws && ws.label, notificationTitle(p.title)].filter(Boolean).join(' · ')
-  const on = state.machines && state.machines.length > 1 && p.machine ? `${state.machines.find(m => m.key === p.machine)?.label ?? p.machine} · ` : ''
+  const agent = agentLabel(p.agent)
+  const subject = coordinator?.name || cleanTitle(p.label || p.title || p.name) || agent
+  const machine = p.machine && state.machines?.find(m => m.key === p.machine)?.label
+  const context = coordinator ? '' : machine ? `${agent} · ${machine}` : agent
   const send = async () => {
     // What it counts as says what it is told as: a question switched off is a plain finish.
     const as = await allowed(event) ? event : or && await allowed(or) ? or : null
     if (!as || isViewed(p.id) || isCurrent?.() === false) return
+    let copy
+    if (as === 'ask') {
+      const status = terminal?.status?.msg ?? ''
+      const report = terminal?.labels?.[LABEL.report]
+      const command = p.prompt?.detail?.command ?? /^approve(?:\s+[\w-]+)?:\s*(.+)/i.exec(status)?.[1]
+      if (kind === 'finished') {
+        copy = notificationCopy('ask', subject, asks?.[0], context)
+      } else if (p.screen?.kind === 'login' || report === 'blocked:auth' || isLoginPrompt(status)) {
+        copy = notificationCopy('login', subject, `Log in to ${agent} again`, context)
+      } else if (terminal?.status?.state === 'error') {
+        copy = notificationCopy('failed', subject, 'Check the error', context)
+      } else if (command || p.prompt?.detail || report === 'blocked:permission' || /^permission prompt\b/i.test(status)) {
+        copy = notificationCopy('permission', subject, command, context)
+      } else {
+        copy = notificationCopy('ask', subject, p.prompt?.question || status, context)
+      }
+    } else if (task) {
+      const shown = shownTaskId(await pmStore().projects(), task)
+      const reviewer = (terminal?.labels?.[LABEL.role] ?? p.role) === 'reviewer'
+      copy = notificationCopy(as === 'scheduled' ? 'automation-finished' : reviewer ? 'reviewer-finished' : 'worker-finished', shown, undefined, taskTitle)
+    } else if (coordinator) {
+      copy = notificationCopy(as === 'scheduled' ? 'scheduled' : 'replied', subject, undefined, event === 'ask' ? '' : await said())
+    } else {
+      copy = notificationCopy('finished', subject, undefined, context)
+    }
+    if (isViewed(p.id) || isCurrent?.() === false) return
     if (source?.kind === 'question') {
       if (source.stamp !== undefined) {
         if (!coreAlerts?.questionCurrent(source)) return
@@ -481,11 +514,10 @@ async function notifyCorePane(address: string, kind: CoreAlertKind, since?: numb
           !sameTrayOccurrence(current, getTrayTerminal(address)) || isViewed(p.id)) return
       }
     }
-    const { title, titleFr } = agentNotificationTitle(as === 'ask' ? 'blocked' : 'done', `${on}${coordinator?.name || agentLabel(p.agent)}`)
     const badge = state.panes.filter(x => x.status === 'blocked' || x.status === 'done').length
     // A newer screen occurrence can be observed while the fresh read is pending.
     if (isCurrent?.() === false) return
-    const sent = await pushSend({ title, titleFr, body: where || p.id, tag: `pane-${p.id}`, url: `/#/a/${encodeURIComponent(p.id)}`, badge, source })
+    const sent = await pushSend({ ...copy, tag: `pane-${p.id}`, url: `/#/a/${encodeURIComponent(p.id)}`, badge, source })
     return sent ? as : undefined
   }
   // Held: the switches and exceptions as they are when it goes.

@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { french } from '../app/utils/i18n'
 import { fmt } from '../shared/message'
-import { agentNotificationTitle } from '../server/utils/push'
 
 function files(dir: string, ext: RegExp): string[] {
   return readdirSync(dir).flatMap((f) => {
@@ -61,10 +60,5 @@ describe('server messages', () => {
     expect(french(fmt('{count} tasks', { count: 3 }))).toBe('3 tâches')
     expect(french('Invalid pane')).toBe('pane invalide')
     expect(french('Some text from Herdr')).toBeUndefined()
-  })
-
-  it('build agent notification titles in both languages', () => {
-    expect(agentNotificationTitle('blocked', 'laptop · Claude')).toEqual({ title: 'laptop · Claude needs your input', titleFr: 'laptop · Claude attend ta réponse' })
-    expect(agentNotificationTitle('done', 'Codex')).toEqual({ title: 'Codex has finished', titleFr: 'Codex a terminé' })
   })
 })

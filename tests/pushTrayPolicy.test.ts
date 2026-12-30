@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { createTrayResolver } from '../server/utils/pushTrayPolicy'
 import type { CoreTerminal } from '../shared/coreInventory'
-import type { Decision } from '../shared/pm/decisions'
+import { decisionOccurrence, type Decision } from '../shared/pm/decisions'
 import type { Task } from '../shared/pm/run'
 import type { Wake } from '../shared/pm/wakes'
 import { initialState } from '../shared/pm/steps'
@@ -18,10 +18,11 @@ const fixture = () => {
   const prompt = vi.fn(async (_terminal: CoreTerminal, _screenTrust?: boolean): Promise<string | null | undefined> => 'prompt-a')
   const finishedOccurrence = vi.fn((_terminal: CoreTerminal, _stamp: number) => false)
   const decisions = vi.fn(async (): Promise<Decision[]> => [])
+  const decisionOccurrences = vi.fn(async () => new Set<string>())
   const storedTask = vi.fn(async (_id: string): Promise<Task | null> => null)
   const wakes = vi.fn(async (): Promise<Wake[]> => [])
-  return { core, prompt, finishedOccurrence, decisions, storedTask, wakes,
-    request: () => createTrayResolver({ core, prompt, finishedOccurrence, decisions, task: storedTask, wakes }) }
+  return { core, prompt, finishedOccurrence, decisions, decisionOccurrences, storedTask, wakes,
+    request: () => createTrayResolver({ core, prompt, finishedOccurrence, decisions, decisionOccurrences, task: storedTask, wakes }) }
 }
 
 it('keeps an offline, missing, or older generation of a pane unknown', async () => {
@@ -140,6 +141,21 @@ it('reconciles tracked decision summaries and invalidates same-count previews', 
   await expect(f.request()({ kind: 'decisions' })).resolves.toMatchObject({ state: 'summary', count: 0 })
   f.decisions.mockRejectedValue(new Error('Cannot read projects'))
   await expect(f.request()({ kind: 'decisions' })).resolves.toEqual({ state: 'unknown' })
+})
+
+it('resolves an exact decision without changing other waits or trusting failed reads', async () => {
+  const f = fixture()
+  const old = { kind: 'decision', key: decisionOccurrence(decision({ request: 'old' })) } as const
+  const next = { ...old, key: decisionOccurrence(decision({ request: 'new' })) }
+  const other = { ...old, key: decisionOccurrence(decision({ id: 'user:DEMO-1:merge' })) }
+  f.decisionOccurrences.mockResolvedValue(new Set([next.key, other.key]))
+  const resolve = f.request()
+  await expect(Promise.all([resolve(old), resolve(next), resolve(other)])).resolves.toEqual([
+    { state: 'resolved' }, { state: 'active' }, { state: 'active' },
+  ])
+  expect(f.decisionOccurrences).toHaveBeenCalledTimes(1)
+  f.decisionOccurrences.mockRejectedValue(new Error('Cannot read decisions'))
+  await expect(f.request()(other)).resolves.toEqual({ state: 'unknown' })
 })
 
 it('resolves the previous stall occurrence without touching the new one', async () => {

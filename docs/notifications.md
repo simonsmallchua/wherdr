@@ -11,32 +11,34 @@ with a parent), at most one push per terminal, turn and kind, only if the state 
 a short settle, and none for an agent currently on screen. Details in
 [herdr-core › Notifications](core.md#notifications).
 
-**Do not disturb** (top of Settings → Notifications) stops every push, for this device or for all
+**Do not disturb** (top of Settings → Notifications) stops automatic alerts, for this device or for all
 devices, for 1 hour, until 8 am or until turned back on. The server applies it before sending and
 keeps it across restarts (`data/quiet.json` for all devices). While it is on, the agent list
 shows one line, “Notifications silenced until 08:00”, that opens these settings (a crossed-out bell
 under the counters when the list is collapsed).
 
-**Private notifications** (Settings → Notifications, off by default) makes every push say only
-“wherdr · An agent needs you”: no message, question, task or terminal title, link or project
-name, so nothing private shows on a lock screen. A tap opens the app. It applies to every
-device (`privateNotifications` in `settings.json`), the test notification included.
+**Private notifications** (Settings → Notifications, off by default) makes automatic alerts and
+the test notification say only “wherdr · An agent needs you”: no message, question, task or
+terminal title, link or project name. A tap opens the app home. It applies to every device
+(`privateNotifications` in `settings.json`). With this setting off, an alert may show a short
+question or command, a task or conversation title, or a reason on the lock screen.
 
 On Android, the status bar shows wherdr's mark in one colour (`/icons/badge-96.png`), and the
 notification itself keeps the app icon. Android draws only that image's transparency, so a
 replacement in `BRANDING_DIR` (`icons/badge-96.png`) must be white on transparent. A device that
 already gets notifications takes a new image with the app's next update, without enabling them again.
 
-Every push goes through the same rules: the grouped *decisions wait for you* push leaves out
-the types switched off and the projects whose coordinator is muted, and *the coordinator is not
-answering* follows that coordinator's exception, like an agent's push.
+Automatic alerts follow the notification rules: decisions of types switched off or projects
+whose coordinator is muted do not push. An alert about an unresponsive coordinator follows
+that coordinator's exception, like an agent's push. New decisions have separate alerts, not a
+shared summary. A task's alert opens its To do tab; a workflow proposal opens its review.
 
 One thing sends one push. A task that waits for you tells it itself: its agent's own push is left
 out. To know, the finish of a worker or reviewer is held 90 seconds, longer while its question is
 left to its coordinator; the switches count as they are when it is sent. It is dropped when a push
 about its task went out, before or after it, for what that same turn handed over or still asks; not when
-that push was switched off or reached no device. The server's log has a
-line for each push, with its tag, title and number of devices.
+that push was switched off or reached no device. The server logs the notification
+tag and number of devices reached, not its title or body.
 
 ## A default and exceptions
 
@@ -51,10 +53,10 @@ exceptions to that default**. Each is one of three:
 
 | Type | Sent when | Custom, at first |
 |---|---|---|
-| **An agent asks you something** | a question, a permission or a login; a coordinator's proposal; a coordinator, woken or not, whose last message has a card to answer (once while that question stays open, until you write to it) | on |
+| **Agent requests** | a question, a permission, a login, an agent error or another action only you can take; a coordinator's proposal; a coordinator, woken or not, whose last message has a card to answer (once while that question stays open, until you write to it) | on |
 | **A task is ready for you** | a step waits for your button (review, approve, merge), or for your choice after failed reviews | on |
-| **A task is stuck** | it stopped, stalled, failed an action or passed its time limit; its plan lines were not ticked; its coordinator does not answer | on |
-| **An agent you talk to finished** | your own agents; Alfred or a coordinator, once per message you send it | on |
+| **Stuck tasks and unresponsive coordinators** | a task stopped, stalled, failed an action or passed its time limit; its plan lines were not ticked; a coordinator does not answer | on |
+| **Conversation finishes and replies** | your own agents finish; Alfred or a coordinator replies, once per message you send it | on |
 | **A task's worker or reviewer finished** | each time one ends its turn | off |
 | **An automation or scheduled run finished** | an agent of a task an automation added; a coordinator's turn started by wherdr or another agent | off |
 
@@ -63,10 +65,11 @@ everything on All, and any other choice is Custom with the same types on.
 
 The screen reads top to bottom:
 
-1. **Do not disturb** turns off every notification, no exceptions: the default and
-   the exceptions are ignored while it is on.
+1. **Do not disturb** pauses automatic alerts regardless of the default or exceptions. You can
+   still send an example or test.
 2. **Default (applies to everything)**: None, All or Custom, one line that says what it does
-   now, and the switches while it is Custom.
+   now, and the switches while it is Custom. Use **Send example** under any switch, or
+   **Show notification examples** under None or All.
 3. **Exceptions**: **Add an exception** picks an agent conversation, with its own None, All or
    Custom (an agent's has one switch for its finish, whatever it works for);
    removing one goes back to the default. Right-click → **Notifications** on an agent sets its
@@ -90,11 +93,28 @@ The screen reads top to bottom:
    time, the class and the status code are stored in `data/push.json`, never the push
    service's response.
 
-An open conversation suppresses push to **every** device while the page is visible,
+An open conversation suppresses its automatic alerts on **every** device while the page is visible,
 focused and recently used (within two minutes). A WebSocket heartbeat renews a
 30-second lease every 10 seconds. Hiding, closing, losing the connection or leaving
 an idle tab stops renewing it; push resumes when the last lease expires. The global
 Do not disturb setting and notification deduplication still apply.
+
+### Send an example
+
+Each of the six types has **Send example** under the default. It uses made-up details and the
+same wording as a real alert. It goes to every subscribed device even when that type is off,
+Do not disturb is on or a conversation is open. It opens **Settings → Notifications**, never
+changes a task or conversation, and never replaces or counts as a real alert.
+
+The notification's second line starts with **Example**, including under Private notifications,
+when it says only “wherdr · Example: An agent needs you”. The result beside the button shows
+how many devices accepted the example, any failures, or that no subscribed device is available.
+In the demo, no devices are subscribed and nothing is sent.
+
+The signed-in app sends `POST /api/push/example` with `{"type":"ask"}` (or `review`, `stuck`,
+`finished`, `task-finished` or `scheduled`). It receives accepted and failed delivery counts,
+such as `{"sent":2,"failed":0}`. Both zero means no eligible subscriptions. Sending is rate
+limited (`429`), and returns an error if Web Push is unavailable.
 
 ## Keeping the notification tray current
 
@@ -105,9 +125,11 @@ agent's question counts as viewed in its conversation as well as in the task. Op
 the app or looking at a list does not count as viewing an update. Unrelated alerts and newer
 requests you have not viewed stay in the tray.
 
-An existing decision summary updates silently. Dismissing it keeps that update dismissed;
-a later request can still notify you. Older alerts that wherdr cannot safely match to your
-current device and the exact update are left alone.
+New decisions stay separate. Badge count updates do not sound another alert or bring back a
+dismissed one. A grouped notice already in the tray from an older version can still shrink
+silently or clear as its decisions are viewed or resolved; it does not absorb new alerts.
+Older alerts that wherdr cannot safely match to your current device and the exact update
+are left alone.
 
 When wherdr is closed, the tray can catch up the next time you open it or a legitimate push
 arrives. An offline phone cannot confirm what changed, and wherdr does not send a push just

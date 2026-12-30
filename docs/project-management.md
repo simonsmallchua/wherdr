@@ -1782,8 +1782,8 @@ agent that is not on screen here opens the sheet instead.
 
 <a id="tasks-to-review"></a>**Tasks to review.** To clear a morning's work in a
 few minutes, tap Home's **Tasks to review** card or the board's **To review**
-(a link: `#/review`; the former `#/decisions` and the grouped notification of
-what waits for you open it too, over the page you are on): it shows what waits for you
+(a link: `#/review`; the former `#/decisions` and older grouped notices open it
+too, over the page you are on): it shows what waits for you
 one at a time, under a **filter row**: *All* with its count, then one chip per project that has something waiting
 (its key badge, name and count; the selected chip is filled, and the row wraps on a phone). It opens on *All*, or on
 that project's chip when you came from it (a coordinator's *n need you*, the board with a project picked); *All* is one tap
@@ -2203,7 +2203,7 @@ shows the reason, and wherdr:
   (*Task stuck*, with the reason and what was tried);
 - 30 minutes after the stall began, if it is still there: puts the task under
   *Your turn* and in the **Tasks to review**, with the reason, and
-  sends a notification (its type is *A task is stuck*).
+  sends a notification (its type is *Stuck tasks and unresponsive coordinators*).
 
 The task's **History** lists each of these: the stall, the nudge, the restart, the
 hand-over to you and the notification.
@@ -2238,7 +2238,7 @@ admin's approval) says so: `hc label "$HC_TERMINAL_ID" "wherdr.report=needs-huma
 the task is not parked: its worker stays where it is.
 
 - You get a push straight away, whatever conversation is on screen, with a link
-  to the task (its type is *An agent asks you something*), and again 5 and 15
+  to the task (its type is *Agent requests*), and again 5 and 15
   minutes later if it is still open;
 - the task shows in **Needs you now**, its own card on Home above *Tasks to
   review*, and first in Tasks to review, with the kind and the link;
@@ -2266,7 +2266,8 @@ waits for this one, directly or not) is refused: this task is not parked, its
 worker is told, and the coordinator gets one wake with a decision: pull the
 shared contract (proto, API, schema) into its own task both wait for, or merge
 the two tasks into one. If it cannot decide, it tells you both options and leaves the wake unanswered:
-you also get the *coordinator is not answering* notification.
+you also get a notification that the coordinator is not answering (its type is
+*Stuck tasks and unresponsive coordinators*).
 
 A coordinator can park a started task **stopped at its worker's step** the same
 way: `wherdr pm task edit <task> --after <task> --reason "…"`. Use it to defer

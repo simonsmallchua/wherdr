@@ -1,5 +1,6 @@
 import { TRAY_BATCH_MAX, trayTag, validTrayAlert, validTrayId, validTraySummary, validTrayView, type TrayAlert, type TrayStatus, type TraySummary, type TrayView } from '../../shared/pushTray'
 import { decisionPushTitle } from '../../shared/pm/decisions'
+import { NOTIFICATION_EVENTS } from '../../shared/notificationRules'
 
 export const TRAY_CACHE = 'wherdr-notification-tray-v1'
 // Web Push can deliver for an hour after the server sent it. Keep opaque
@@ -10,6 +11,8 @@ const ICON = '/icons/icon-192.png?v=5'
 // Android's status bar uses only the image's alpha channel.
 const BADGE = '/icons/badge-96.png'
 const PRIVATE_BODY = 'An agent needs you'
+const EXAMPLE_URL = '/#/settings?section=notifications'
+const EXAMPLE_TAGS = new Set<string>(NOTIFICATION_EVENTS.map(type => `example-${type}`))
 const LEGACY_TAG = /^(pane-|pm-(stall|plan|wake)-)[a-zA-Z0-9_.:%~-]{1,256}$/
 const UNKNOWN: TrayStatus = { state: 'unknown' }
 
@@ -306,11 +309,12 @@ export function createNotificationTray(reg: TrayRegistration, origin: string, na
       // An older verified batch can extend a still-visible partial notice
       // without becoming the delivery that owns that notice.
       const batch = older?.tag === current.tag && older.status.revision === status.revision ? older.status.batchMembers : undefined
+      // Retain only this legacy group's already shown members or members of
+      // another authenticated legacy delivery. New individual alerts stay separate.
       const surviving = status.members
-        && eligibleMembers(status, current.tag, alert.scope, evidence, current.data, wasFull ? undefined : batch ?? false).members
-      // A partial notice can follow queue growth once it covers the whole queue.
+        && eligibleMembers(status, current.tag, alert.scope, evidence, current.data, batch ?? false).members
       const full = wasFull || surviving?.length === status.count
-      const count = surviving?.length ?? subset?.length ?? status.count
+      const count = surviving?.length ?? subset?.length ?? Math.min(status.count, current.data.summary?.count ?? status.count)
       if (!count) {
         current.close()
         continue
@@ -454,7 +458,17 @@ export function createNotificationTray(reg: TrayRegistration, origin: string, na
   }
   let pending: Promise<void> | undefined
   return {
-    push: (payload: Record<string, unknown>) => enqueue(() => update(payload)),
+    push(payload: Record<string, unknown>) {
+      const { tag, url, title, body } = payload
+      // A demonstration must not apply a tray lookup or touch badge/receipt state.
+      if (typeof tag === 'string' && EXAMPLE_TAGS.has(tag)) {
+        if (url !== EXAMPLE_URL || typeof title !== 'string' || !title || typeof body !== 'string' || !body.startsWith('Example: ')) {
+          return Promise.resolve()
+        }
+        return reg.showNotification(title, options(tag, body, { url: EXAMPLE_URL }))
+      }
+      return enqueue(() => update(payload))
+    },
     async binding() {
       return (await lookup([], undefined, true)).binding
     },

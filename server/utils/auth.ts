@@ -359,7 +359,7 @@ export function createAuth({ dataDir, log = () => {}, passkeyUser = 'herdr' }: {
   }
 
   return {
-    isUnlocked, status, renew,
+    isUnlocked, session, status, renew,
     // A person behind a passkey: not the open app of a lock that is off, nor a token.
     signedIn: (req: ReqLike) => enabled() && !req.headers.authorization && session(req) !== null,
     // Current generation: stored with a push subscription, which stops when it changes.

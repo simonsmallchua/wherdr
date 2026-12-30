@@ -3,8 +3,9 @@ import { REVIEW_LINK } from '../../shared/appLinks'
 import { trayTag, type TrayAlert, type TrayView } from '../../shared/pushTray'
 import { savedReply, stallReason, startPushTrayFixture } from './pushTrayFixture'
 
-// Use Chromium's notification center, not the host's system permission or tray.
-test.use({ serviceWorkers: 'allow', launchOptions: { args: ['--disable-features=NativeNotifications'] } })
+// Use full Chromium in headless mode: the minimal headless shell denies
+// Notification.permission even when its Permissions API reports a grant.
+test.use({ channel: 'chromium', serviceWorkers: 'allow', launchOptions: { args: ['--disable-features=NativeNotifications'] } })
 
 interface PushWorker {
   registration: ServiceWorkerRegistration
@@ -23,6 +24,8 @@ async function openPhone(context: BrowserContext, page: Page, { core, endpoint, 
   await core.open(page)
   await page.waitForFunction(() => !!navigator.serviceWorker.controller)
   const worker = context.serviceWorkers()[0]!
+  expect(await page.evaluate(() => Notification.permission), 'page notification permission').toBe('granted')
+  expect(await worker.evaluate(() => Notification.permission), 'worker notification permission').toBe('granted')
   // Fake only the provider endpoint and delivery; Chromium owns show/get/close.
   await worker.evaluate(({ endpoint, keys }) => {
     const reg = (self as unknown as PushWorker).registration
@@ -76,7 +79,7 @@ async function openPhone(context: BrowserContext, page: Page, { core, endpoint, 
 const titles = (rows: { title: string }[]) => rows.map(n => n.title)
 const openBoard = (page: Page) => page.getByTestId('home-board').click()
 const boardTask = (page: Page, id: number) => page.getByTestId('board').locator(`[data-task="DEMO-${id}"]`)
-const closeTask = (page: Page) => page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
+const closeTask = (page: Page) => page.getByRole('dialog').filter({ has: page.getByTestId('task-sheet') }).locator('button[data-slot="close"]').click()
 const notice = (alert: TrayAlert, title: string, url = '/') => ({ alert, title, body: 'An update is waiting', url })
 
 async function showDecision(page: Page, n: number) {
@@ -381,38 +384,41 @@ test('phone tray restores only an unread member when an older push arrives after
   }
 })
 
-test('phone tray grows silently and dismissal covers the queued revision after it shrinks', async ({ context, page }) => {
+test('phone tray keeps new exact decisions separate and clears only the viewed or advanced wait', async ({ context, page }) => {
   const fixture = await startPushTrayFixture([4, 5])
-  const { core, batch, addDecisionTask } = fixture
+  const { core, batch, decision, addDecisionTask } = fixture
   try {
     const phone = await openPhone(context, page, fixture)
-    const initial = await batch(page, [4, 5], 'DEMO-4 and DEMO-5: original preview')
+    const initial = await batch(page, [4, 5], 'Original previews')
     const tag = trayTag(initial.alert)
     await phone.push(initial)
-    expect(await phone.tray()).toEqual([
-      expect.objectContaining({ title: '2 decisions wait for you', body: initial.body, tag }),
-    ])
-
     await addDecisionTask(6)
-    const queued = await batch(page, [6], 'DEMO-6: queued preview')
-    // Reconnect before the queued push is delivered. The real registration
-    // should replace the existing notification without alerting again.
-    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await addDecisionTask(7)
+    const first = await decision(page, 6)
+    const second = await decision(page, 7)
+    await phone.push(first)
+    await phone.push(second)
     await expect.poll(phone.tray).toEqual([
-      expect.objectContaining({ title: '3 decisions wait for you', body: '', silent: true, tag }),
+      expect.objectContaining({ title: '2 decisions wait for you', body: '', silent: true, tag }),
+      expect.objectContaining({ title: first.title, tag: trayTag(first.alert) }),
+      expect.objectContaining({ title: second.title, tag: trayTag(second.alert) }),
     ])
 
-    await phone.dismiss(tag)
-    expect(await phone.tray()).toEqual([])
-    await resolveDecision(page, core.url, 4)
-    await phone.push(queued)
-    expect(await phone.tray()).toEqual([])
+    await openBoard(page)
+    await readDecision(page, 6)
+    await expect.poll(async () => titles(await phone.tray())).toEqual(['2 decisions wait for you', second.title])
+    await closeTask(page)
+    await resolveDecision(page, core.url, 7)
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await expect.poll(async () => titles(await phone.tray())).toEqual(['2 decisions wait for you'])
+    await phone.push(first)
+    expect(titles(await phone.tray())).toEqual(['2 decisions wait for you'])
   } finally {
     await core.stop()
   }
 })
 
-test('phone tray grows a merged partial summary and remembers its dismissal after it shrinks', async ({ context, page }) => {
+test('phone tray does not adopt an undelivered legacy batch into a visible group', async ({ context, page }) => {
   const fixture = await startPushTrayFixture([4, 5])
   const { core, batch, addDecisionTask } = fixture
   try {
@@ -429,14 +435,16 @@ test('phone tray grows a merged partial summary and remembers its dismissal afte
     const queued = await batch(page, [6], 'DEMO-6: queued preview')
     await page.evaluate(() => window.dispatchEvent(new Event('online')))
     await expect.poll(phone.tray).toEqual([
-      expect.objectContaining({ title: '3 decisions wait for you', body: '', silent: true, tag }),
+      expect.objectContaining({ title: '2 decisions wait for you', body: '', silent: true, tag }),
     ])
 
     await phone.dismiss(tag)
     expect(await phone.tray()).toEqual([])
     await resolveDecision(page, core.url, 4)
     await phone.push(queued)
-    expect(await phone.tray()).toEqual([])
+    expect(await phone.tray()).toEqual([
+      expect.objectContaining({ title: '1 decision waits for you', body: '', tag }),
+    ])
   } finally {
     await core.stop()
   }

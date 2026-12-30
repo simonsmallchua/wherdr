@@ -1,6 +1,6 @@
-// What waits for the user's choice, for the grouped push (one per new batch,
-// it opens Tasks to review), the recommended answer first. Pure: the server
+// What waits for the user's choice, the recommended answer first. The server
 // (server/utils/pmDecisions.ts) gathers the cards, tasks, coordinators and wakes.
+import { notificationCopy } from '../notificationCopy'
 import type { NotificationEvent } from '../notificationRules'
 import type { Card } from './board'
 import type { Task, WaitKind } from './run'
@@ -9,6 +9,7 @@ import { CHOICES, type Advice, type Choice } from './verdict'
 import { stoppedText } from './stop'
 import { turnText } from './refusal'
 import { projectCoordinatorName } from './project'
+import { waitsToMerge } from './steps'
 
 // agent: a permission, question or login an agent waits on. arbitrate: the
 // after-N rule hands a review to the user. proposal: a template change of the
@@ -52,7 +53,7 @@ type DecisionTask = Pick<Task, 'id' | 'state' | 'waiting' | 'waitKind' | 'waitAt
 export interface DecisionsInput {
   cards: Card[]
   tasks: DecisionTask[]
-  coordinators: { project: string, name: string, coordinatorName?: string, proposal?: { at: number, said?: string } }[]
+  coordinators: { project: string, name: string, coordinatorName?: string, proposal?: { at: number, summary?: string } }[]
   wakes: Wake[]
   asks?: string[] // the projects whose coordinator is woken for an agent's question (its autopilot on, running, in its hours)
   now?: number
@@ -105,15 +106,15 @@ export function taskDecisions(c: Card, t?: DecisionTask): Decision[] {
   return out
 }
 
-export function decisionsOf({ cards, tasks, coordinators, wakes, asks = [], now = Date.now() }: DecisionsInput): Decision[] {
+export function decisionsOf({ cards, tasks, coordinators, wakes, asks = [], now = Date.now() }: DecisionsInput, includeHeld = false): Decision[] {
   const byTask = new Map(tasks.map(t => [t.id, t]))
   const out = cards.flatMap((c) => {
     const task = byTask.get(c.id)
     const items = taskDecisions(c, task)
-    return task && items[0]?.group === 'agent' && heldBack(task, asks.includes(c.project), now) ? items.slice(1) : items
+    return !includeHeld && task && items[0]?.group === 'agent' && heldBack(task, asks.includes(c.project), now) ? items.slice(1) : items
   })
   for (const c of coordinators)
-    if (c.proposal) out.push({ ...proposalIdentity(c.project, c.proposal.at), group: 'proposal', project: c.project, title: projectCoordinatorName(c), text: c.proposal.said ? `After your message: “${c.proposal.said}”` : 'Template change proposed' })
+    if (c.proposal) out.push({ ...proposalIdentity(c.project, c.proposal.at), group: 'proposal', project: c.project, title: projectCoordinatorName(c), text: c.proposal.summary || 'Workflow change proposed' })
   for (const c of coordinators) {
     const last = outstandingWake(wakes, c.project)
     if (last)
@@ -123,18 +124,48 @@ export function decisionsOf({ cards, tasks, coordinators, wakes, asks = [], now 
   return out.sort((a, b) => rank(a) - rank(b) || Number(!!b.recommend) - Number(!!a.recommend) || a.at - b.at)
 }
 
+// Count copy is only for silently reconciling already-issued grouped alerts.
 export function decisionPushTitle(count: number, lang: 'en' | 'fr'): string {
   if (lang === 'fr') return count === 1 ? '1 décision t’attend' : `${count} décisions t’attendent`
   return count === 1 ? '1 decision waits for you' : `${count} decisions wait for you`
 }
 
-// One push for what is new since the last one; null when nothing is new.
-// The same tag replaces the previous push on the phone.
-export function decisionsPush(n: number, fresh: Decision[]): { title: string, titleFr: string, body: string } | null {
-  if (!fresh.length) return null
-  return {
-    title: decisionPushTitle(n, 'en'),
-    titleFr: decisionPushTitle(n, 'fr'),
-    body: [...fresh.slice(0, 3).map(d => `${d.task ?? d.project}: ${d.text.slice(0, 80)}`), ...(fresh.length > 3 ? [`+${fresh.length - 3} more`] : [])].join('\n'),
+export function decisionPush(d: Decision, card?: Card) {
+  const subject = d.task ? card?.shown || d.task : d.title
+  const step = card?.state ? card.plan[card.state.at] : undefined
+  const turn = card?.state?.yourTurn
+  const stepName = card?.step?.replace(/[-_]/g, ' ').replace(/^./, first => first.toUpperCase())
+  switch (d.group) {
+    case 'agent': {
+      if (d.kind === 'permission') {
+        // This base only has the core's textual Bash/Shell command, not the
+        // structured #1410 prompt. Never substitute an arbitrary status line.
+        const command = /^approve (?:bash|shell):\s*(.+)$/i.exec(d.text)?.[1]
+        return notificationCopy('permission', subject, command, d.title)
+      }
+      if (d.kind === 'auth') return notificationCopy('login', subject, undefined, d.title)
+      const waiting = d.text.replace(/^(?:The agent )?asks a question:\s*/i, '')
+      const full = card?.asks?.full
+      return notificationCopy('ask', subject, full && waiting.includes('?') ? `${full}\n${waiting}` : full || waiting, d.title)
+    }
+    case 'proposal': return notificationCopy('proposal', subject, undefined, d.text)
+    case 'arbitrate': return notificationCopy('arbitrate', subject, undefined, turn?.advice?.why ?? d.text)
+    case 'stopped': return notificationCopy('stopped', subject, undefined, d.text)
+    case 'overdue': {
+      const action = stepName ?? step?.badge
+      return notificationCopy('overdue', subject, action ? `${action} is taking too long` : undefined, d.title)
+    }
+    case 'coordinator': return notificationCopy('unanswered', subject, undefined, d.text)
+    case 'step': {
+      const merge = waitsToMerge(step) || step?.action?.kind === 'git.verify-merged' || /^(?:I )?merge(?:d)?(?: it)?$/i.test(d.label ?? '')
+      if (d.failed) {
+        const action = merge ? 'Merge' : stepName || (d.label === 'Try again' ? undefined : d.label)
+        return notificationCopy('failed', subject, action ? `${action} failed, try again?` : undefined, turn?.error ?? d.text)
+      }
+      if (card?.state?.lookAgain) return notificationCopy('review', subject, 'Review new screenshots', d.title)
+      const screenshots = /screenshots/i.test(d.text) ||
+        (merge && Object.values(card?.state?.shots ?? {}).some(shots => shots.some(s => s.phase === 'after')))
+      return notificationCopy('review', subject, screenshots ? 'Review screenshots' : merge ? 'Ready to merge' : d.label, d.title)
+    }
   }
 }

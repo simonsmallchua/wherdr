@@ -3,6 +3,7 @@
 // then handed to the user once (Tasks to handle, a 'stuck' notification).
 // The nudge and the restart are the engine's tries (selfFix.ts): the
 // coordinator is woken only once both failed. Each step goes to the task's log.
+import { notificationCopy } from '../../shared/notificationCopy'
 import { SCRIPT } from '../../shared/pm/actions'
 import { backToWork, failingTests, nudgeText, stallMoves, stallOccurrence, stallOf, type Stall } from '../../shared/pm/blocked'
 import type { PlannedStep } from '../../shared/pm/steps'
@@ -24,7 +25,7 @@ export type StallNotify = (task: Task, s: Stall, shown: string) => Promise<numbe
 const pushNotify: StallNotify = async (task, s, shown) => {
   if (!await notificationAllowed('stuck', { workspaces: [] }, undefined, { machine: task.machine ?? '', project: task.project, board: true })) return 0
   const occurrence = stallOccurrence(task, s)
-  return pushSend({ title: `${shown} needs you`, body: `${task.title}: stalled, ${s.reason}`, tag: `pm-stall-${task.id}`, url: `/#/board?task=${encodeURIComponent(task.id)}`,
+  return pushSend({ ...notificationCopy('stalled', shown, s.reason, task.title), tag: `pm-stall-${task.id}`, url: `/#/board?task=${encodeURIComponent(task.id)}`,
     source: occurrence ? { kind: 'stall', key: task.id, occurrence } : undefined })
 }
 

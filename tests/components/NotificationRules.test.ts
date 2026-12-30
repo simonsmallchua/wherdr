@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises } from '@vue/test-utils'
-import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { readBody, setResponseStatus } from 'h3'
 import NotificationRules from '~/components/NotificationRules.vue'
 import SettingsView from '~/components/SettingsView.vue'
 import { desk, herdrState } from '~/composables/useHerdr'
 import { notificationClock, notificationRules } from '~/composables/useNotificationRules'
 import { pushOn } from '~/composables/usePush'
-import { LEVEL_EVENTS, chooseLevel, defaultNotifications, type NotificationEvent, type NotificationException, type NotificationSettings } from '#shared/notificationRules'
+import { LEVEL_EVENTS, NOTIFICATION_EVENTS, chooseLevel, defaultNotifications, type NotificationEvent, type NotificationException, type NotificationSettings } from '#shared/notificationRules'
 import type { Pane } from '#shared/types'
 import { segPick, segValue } from '../helpers/select'
 
@@ -20,6 +21,16 @@ const exception = (id: string, opts: Partial<NotificationException> = {}): Notif
   ({ kind: 'coordinator', machine: '', id, label: 'Example', subagents: false, until: null, ...choice(LEVEL_EVENTS.custom), ...opts, ...(opts.events ? choice(opts.events) : {}) })
 const policy = (events: readonly NotificationEvent[], ...exceptions: NotificationException[]): NotificationSettings =>
   ({ version: 3, default: { ...choice(events), subagents: false }, exceptions })
+
+type ExampleCounts = { sent: number, failed: number }
+let exampleReply: ExampleCounts | Promise<ExampleCounts> | number = { sent: 2, failed: 0 }
+const examplesSent: unknown[] = []
+registerEndpoint('/api/push/example', { method: 'POST', handler: async (e) => {
+  examplesSent.push(await readBody(e))
+  if (typeof exampleReply !== 'number') return exampleReply
+  setResponseStatus(e, exampleReply)
+  return { error: 'Web Push is not configured' }
+} })
 
 async function mount(settings: NotificationSettings) {
   notificationRules.value = settings
@@ -34,6 +45,8 @@ async function mount(settings: NotificationSettings) {
 afterEach(() => {
   notificationRules.value = defaultNotifications()
   herdrState.value = { ok: false, workspaces: [], panes: [] }
+  exampleReply = { sent: 2, failed: 0 }
+  examplesSent.length = 0
 })
 
 describe('notification settings: a default and exceptions', () => {
@@ -62,6 +75,86 @@ describe('notification settings: a default and exceptions', () => {
       expect(saved().events).toHaveLength(all ? 6 : 0)
       expect(level.text().includes('Every type below is off: no push is sent.')).toBe(!all)
     }
+    w.unmount()
+  })
+
+  it('shows one example for each default type, including an off switch, with none on exceptions', async () => {
+    const settings = policy(LEVEL_EVENTS.custom, agent('w3:p1', 'Standalone agent'))
+    const w = await mount(settings)
+    const level = w.get('[data-testid="notification-default"]')
+    const card = w.get('[data-testid="notification-exception"]')
+    expect(card.findAll('button').some(button => button.text() === 'Send example')).toBe(false)
+    for (const type of NOTIFICATION_EVENTS) {
+      const row = level.get(`[data-testid="notification-type-${type}"]`)
+      const buttons = row.findAll('button').filter(button => button.text() === 'Send example')
+      expect(buttons).toHaveLength(1)
+      expect(buttons[0]!.isVisible()).toBe(true)
+      expect(buttons[0]!.element.closest('label')).toBeNull()
+    }
+    const row = level.get('[data-testid="notification-type-task-finished"]')
+    expect(row.get('[role="switch"]').attributes('aria-checked')).toBe('false')
+    await row.get('button[aria-label^="Send example:"]').trigger('click')
+    await expect.poll(() => row.get('[role="status"]').text()).toBe('Sent to 2 devices.')
+    expect(examplesSent).toEqual([{ type: 'task-finished' }])
+    expect(row.get('[role="switch"]').attributes('aria-checked')).toBe('false')
+    expect(notificationRules.value.default).toEqual(settings.default)
+    w.unmount()
+  })
+
+  it.each(['none', 'all'] as const)('opens examples under %s without enabling switches or changing policy', async (value) => {
+    const settings = policy(LEVEL_EVENTS[value])
+    exampleReply = { sent: 0, failed: 0 }
+    const w = await mount(settings)
+    const level = w.get('[data-testid="notification-default"]')
+    const disclosure = level.get('button[aria-controls][aria-expanded="false"]')
+    const panel = level.get<HTMLElement>(`[id="${disclosure.attributes('aria-controls')}"]`)
+    expect(panel.element.style.display).toBe('none')
+    await disclosure.trigger('click')
+    expect(disclosure.attributes('aria-expanded')).toBe('true')
+    expect(panel.element.style.display).not.toBe('none')
+    expect(panel.findAll('button[aria-label^="Send example:"]')).toHaveLength(6)
+    expect(level.findAll('[role="switch"]')).toHaveLength(0)
+    const row = level.get('[data-testid="notification-type-ask"]')
+    await row.get('button[aria-label^="Send example:"]').trigger('click')
+    await expect.poll(() => row.get('[role="status"]').text()).toBe('No subscribed devices available.')
+    expect(examplesSent).toEqual([{ type: 'ask' }])
+    expect(segValue(level, 'notification-level')).toBe(value)
+    expect(notificationRules.value.default).toEqual(settings.default)
+    w.unmount()
+  })
+
+  it('blocks another example until the active request finishes', async () => {
+    const { promise, resolve } = Promise.withResolvers<ExampleCounts>()
+    exampleReply = promise
+    const w = await mount(defaultNotifications())
+    const buttons = w.findAll('button[aria-label^="Send example:"]')
+    const status = w.get('[data-testid="notification-type-ask"] [role="status"]')
+    try {
+      await buttons[0]!.trigger('click')
+      expect(status.text()).toBe('Sending example…')
+      expect(buttons.every(button => button.attributes('aria-disabled') === 'true')).toBe(true)
+      await buttons[1]!.trigger('click')
+    } finally {
+      resolve({ sent: 1, failed: 0 })
+    }
+    await expect.poll(() => status.text()).toBe('Sent to 1 device.')
+    expect(examplesSent).toEqual([{ type: 'ask' }])
+    expect(buttons.every(button => button.attributes('aria-disabled') === 'false')).toBe(true)
+    w.unmount()
+  })
+
+  it.each([
+    [{ sent: 1, failed: 2 }, 'Sent to 1 device. Failed on 2 devices.'],
+    [{ sent: 0, failed: 1 }, 'Failed on 1 device.'],
+    [503, 'Could not send the example.'],
+    [429, 'Too many examples. Wait a moment and try again.'],
+  ] as const)('reports delivery and request failures beside the sent example (%j)', async (reply, message) => {
+    exampleReply = reply
+    const w = await mount(defaultNotifications())
+    const row = w.get('[data-testid="notification-type-review"]')
+    await row.get('button[aria-label^="Send example:"]').trigger('click')
+    await expect.poll(() => row.get('[role="status"]').text()).toBe(message)
+    expect(w.get('[data-testid="notification-type-ask"] [role="status"]').text()).toBe('')
     w.unmount()
   })
 
@@ -165,7 +258,7 @@ it('orders the Notifications section: Do not disturb, default, exceptions, this 
   expect(at('notification-quiet')).toBeLessThan(at('notification-default'))
   expect(at('notification-default')).toBeLessThan(at('notification-exceptions'))
   expect(at('notification-exceptions')).toBeLessThan(at('push-card'))
-  expect(w.find('[data-testid="notification-quiet"]').text()).toContain('Turns off every notification, no exceptions')
+  expect(w.find('[data-testid="notification-quiet"]').text()).toContain('Pauses automatic notifications. You can still send an example or test.')
   // No subscription on this device: its card shows first, with Enable notifications.
   await flushPromises()
   const device = () => w.find('[data-ui-target="notifications.device"]')

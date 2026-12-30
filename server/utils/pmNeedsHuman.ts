@@ -1,6 +1,7 @@
 // A worker's `needs-human: <kind> <url>` report carried out (rules in
 // shared/pm/needsHuman.ts): saved on the task, and a push straight to the user
 // with a link to the task, sent again at 5 and 15 minutes while it is not cleared.
+import { notificationCopy } from '../../shared/notificationCopy'
 import { NEEDS_HUMAN_CMD, needsHumanDue, needsHumanOpen, parseNeedsHuman, type NeedsHuman } from '../../shared/pm/needsHuman'
 import type { Run, Task } from '../../shared/pm/run'
 import { shownTaskId } from '../../shared/pm/projectKey'
@@ -31,7 +32,7 @@ type Notify = (task: Task, n: NeedsHuman, shown: string, again: boolean) => Prom
 const askAllowed = (task: Pick<Task, 'machine' | 'project'>) =>
   notificationAllowed('ask', { workspaces: [] }, undefined, { machine: task.machine ?? '', project: task.project, board: true })
 const pushNotify: Notify = (task, n, shown, again) => pushSend({
-  title: `${shown} needs you now${again ? ' (again)' : ''}`, body: `${task.title}: ${n.kind}${n.url ? ` ${n.url}` : ''}`.slice(0, 200),
+  ...notificationCopy('needs-human', shown, n.kind, again ? `Reminder · ${task.title}` : task.title),
   tag: `pm-needs-human-${task.id}`, url: `/#/board?task=${encodeURIComponent(task.id)}`,
   source: { kind: 'needs-human', key: task.id, occurrence: String(n.at) },
 })

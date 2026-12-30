@@ -1,6 +1,7 @@
 export type TraySource =
   | { kind: 'question' | 'finished'; key: string; turn?: number; stamp?: number; created?: number; prompt?: string }
   | { kind: 'decisions'; batch?: string }
+  | { kind: 'decision'; key: string } // exact decisionOccurrence, also used by the viewed receipt
   | { kind: 'stall' | 'plan' | 'wake' | 'needs-human'; key: string; occurrence: string }
 
 export type TrayView =

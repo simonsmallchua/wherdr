@@ -7,9 +7,11 @@ import path from 'node:path'
 import webpush from 'web-push'
 import { DATA_DIR, appUrl, log } from './env'
 import { auth } from './http'
+import { HerdrError } from './herdr'
 import { readJsonOrMissing, writeJsonAtomic, writeJsonAtomicSync } from './atomicWrite'
 import { pushConfig } from './pushConfig'
 import { loadSettings } from './settings'
+import type { NotificationEvent } from '../../shared/notificationRules'
 import { type Quiet, quietActive, silenced } from '../../shared/quiet'
 import { type PushDelivery, type PushDeviceView, classifyPushError, expiredLongAgo, pushProvider } from '../../shared/pushDelivery'
 import { trayTag, type TrayItem, type TrayReply, type TraySource, type TrayStatus, type TraySummary, type TrayView } from '../../shared/pushTray'
@@ -178,14 +180,6 @@ export async function writeGlobalQuiet(quiet: Quiet | null) {
   await writeJsonAtomic(QUIET_FILE, { quiet })
 }
 
-// `force`: the test notification goes through despite quiet mode (explicit gesture).
-// Title of an agent notification ("laptop · Claude needs your input"), in both languages.
-export function agentNotificationTitle(kind: 'blocked' | 'done', who: string): { title: string, titleFr: string } {
-  return kind === 'blocked'
-    ? { title: `${who} needs your input`, titleFr: `${who} attend ta réponse` }
-    : { title: `${who} has finished`, titleFr: `${who} a terminé` }
-}
-
 // A subscription saved under an earlier lock generation (Lock all devices
 // since): the device has no session any more and gets nothing.
 export const staleSub = (sub: PushSub, generation: string) => sub.gen !== undefined && sub.gen !== generation
@@ -285,28 +279,52 @@ export async function reconcilePushTray(
   return { scope, items: statuses, viewed: [...viewed], acceptedViews }
 }
 
+// `force`: an explicit test notification goes through despite quiet mode.
 export async function pushSend(payload: PushPayload, audience?: PushAudience, force = false): Promise<number> {
-  if (!pushReady()) return 0
-  const { tag, title } = payload
-  const generation = auth.generation()
+  return (await deliverPush(payload, audience, force)).sent
+}
+
+const exampleUrl = '/#/settings?section=notifications'
+
+export function pushSendExample(type: NotificationEvent, { title, body }: Pick<PushPayload, 'title' | 'body'>, generation: string) {
+  // Construct the wire content from copy alone; examples never gain tray metadata.
+  return deliverPush({ title, body: `Example: ${body}`, tag: `example-${type}`, url: exampleUrl }, undefined, true, generation)
+}
+
+async function deliverPush(payload: PushPayload, audience: PushAudience | undefined, force: boolean, exampleGeneration?: string) {
+  const example = exampleGeneration !== undefined
+  if (!pushReady()) {
+    if (example) throw new HerdrError('unreachable', 'Web Push is not configured')
+    return { sent: 0, failed: 0 }
+  }
+  const generation = exampleGeneration ?? auth.generation()
   const codec = trayCodec
   let issued: number | undefined
   if (codec && payload.source) {
     try { issued = issueTrayOrder() }
-    catch { log('push: tray order unavailable; sending without tray tracking') }
+    catch { log('push: tray order unavailable') }
   }
-  if (await privateOn() || payload.private) payload = privatePayload(payload)
+  // Without a ticket, independent decisions would share an untracked slot.
+  if (payload.source?.kind === 'decision' && issued === undefined) return { sent: 0, failed: 0 }
+  if (await privateOn() || payload.private) payload = example
+    ? { title: PRIVATE_PUSH.title, body: `Example: ${PRIVATE_PUSH.body}`, tag: payload.tag, url: exampleUrl }
+    : privatePayload(payload)
   const { titleFr, bodyFr, source, summary, private: isPrivate, badge, ...message } = payload
-  const all = await readSubs()
-  // Subscribed before a Lock all devices (saved in the meantime by a request
-  // already under way): never sent, and removed.
+  const all = await (example ? loadSubs().catch(() => {
+    throw new HerdrError('unreachable', 'Cannot read notification subscriptions')
+  }) : readSubs())
+  if (example && generation !== auth.generation()) throw new HerdrError('locked', 'Unlock first')
+  // Never send to devices from an earlier lock generation. Regular delivery
+  // also cleans these up; an example does not change which devices are registered.
   const subs = all.filter(s => !staleSub(s, generation))
-  if (subs.length < all.length) await updateSubs(list => list.filter(s => !staleSub(s, auth.generation())))
+  if (!example && subs.length < all.length) await updateSubs(list => list.filter(s => !staleSub(s, auth.generation())))
   const globalQuiet = force ? null : await readGlobalQuiet()
   const results = new Map<string, PushDelivery>()
   let trackedSource = source
   let batchMembers = source?.kind === 'decisions' && issued !== undefined ? summary?.members : undefined
-  let ok = 0
+  const options = { TTL: TRAY_PUSH_TTL, urgency: 'high' as const, ...(example && { timeout: 10_000 }) }
+  let sent = 0
+  let failed = 0
   for (const sub of subs) {
     if (auth.generation() !== generation) break
     // An expired subscription can never deliver again: it stays listed until removed.
@@ -337,10 +355,11 @@ export async function pushSend(payload: PushPayload, audience?: PushAudience, fo
       }
       // Do not use provider Topic: an older concurrent request can arrive
       // there last and would replace the newer queued item before Chrome sees it.
-      await webpush.sendNotification(sub, JSON.stringify(wire), { TTL: TRAY_PUSH_TTL, urgency: 'high' })
+      await webpush.sendNotification(sub, JSON.stringify(wire), options)
       results.set(sub.endpoint, { at: new Date().toISOString(), status: 'ok' })
-      ok++
+      sent++
     } catch (e) {
+      failed++
       const result = classifyPushError(e)
       results.set(sub.endpoint, { at: new Date().toISOString(), ...result })
       log(`push: delivery failed (${result.status}${result.code ? ` ${result.code}` : ''}) to device ${pushDeviceId(sub.endpoint)}`)
@@ -348,9 +367,17 @@ export async function pushSend(payload: PushPayload, audience?: PushAudience, fo
   }
   // Re-read before writing: sending took time, and a subscription or
   // quiet setting saved in the meantime must not be overwritten by the old list.
-  if (results.size) await updateSubs(list => auth.generation() === generation ? recordDeliveries(list, results) : null)
-  log(`push ${tag} "${title}" -> ${ok} device(s)`)
-  return ok
+  if (results.size) {
+    try { await updateSubs(list => auth.generation() === generation ? recordDeliveries(list, results) : null) }
+    catch (e) {
+      if (!example) throw e
+      // A storage error must not misreport how many devices the provider accepted.
+      log('push: could not save example delivery results')
+    }
+  }
+  // Titles can contain a question or a command; delivery logs need only the tag.
+  log(`push ${message.tag} -> ${sent} device(s)`)
+  return { sent, failed }
 }
 
 // Each device keeps its own result; long-expired ones are dropped.

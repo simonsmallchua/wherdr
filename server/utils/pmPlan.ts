@@ -4,6 +4,7 @@
 // in the root are denied) once a sub-task with refs is done. Each script
 // resolves symlinks first and refuses a file outside the real root (or inside
 // a .git folder), as repo adopt does; the write-back touches the plan file only.
+import { notificationCopy } from '../../shared/notificationCopy'
 import { endsMerged } from '../../shared/pm/actions'
 import { planCommitMessage, skippedText, tickPlan } from '../../shared/pm/planRefs'
 import { shownTaskId } from '../../shared/pm/projectKey'
@@ -184,11 +185,13 @@ export const PLAN_TRY_MS = 3_600_000
 
 // Told to the user when plan lines stay unticked: a notification, like a stalled task's, to its sheet.
 export type PlanNotify = (task: Task, shown: string, file: string, why: string) => Promise<unknown>
-const pushNotify: PlanNotify = async (task, shown, file, why) =>
-  await notificationAllowed('stuck', { workspaces: [] }, undefined, { machine: task.machine ?? '', project: task.project, board: true })
-    ? pushSend({ title: `${shown}: plan lines not ticked`, body: `${file}: ${why}`.slice(0, 200), tag: `pm-plan-${task.id}`, url: `/#/board?task=${encodeURIComponent(task.id)}`,
-      source: task.planTick ? { kind: 'plan', key: task.id, occurrence: String(task.planTick.at) } : undefined })
-    : 0
+const pushNotify: PlanNotify = async (task, shown, file) => {
+  if (!await notificationAllowed('stuck', { workspaces: [] }, undefined, { machine: task.machine ?? '', project: task.project, board: true })) return 0
+  // The task has the full reason, which may contain repository paths or raw Git output.
+  const name = file.split(/[\\/]/).pop()
+  return pushSend({ ...notificationCopy('plan', shown, undefined, `${name || task.title} · Check the task for details`), tag: `pm-plan-${task.id}`, url: `/#/board?task=${encodeURIComponent(task.id)}`,
+    source: task.planTick ? { kind: 'plan', key: task.id, occurrence: String(task.planTick.at) } : undefined })
+}
 
 let chain: Promise<unknown> = Promise.resolve()
 const inFlight = new Set<string>()

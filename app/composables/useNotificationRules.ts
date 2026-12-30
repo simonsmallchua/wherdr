@@ -18,14 +18,37 @@ export function useNotificationClock() {
 
 export const levelLabel = (l: NotificationLevel) => ({ none: t('None'), all: t('All'), custom: t('Custom') })[l]
 export const levelIcons: Record<NotificationLevel, string> = { none: 'i-lucide-bell-off', all: 'i-lucide-bell-ring', custom: 'i-lucide-sliders-horizontal' }
-export const eventText = (e: NotificationEvent) => ({
-  'ask': [t('An agent asks you something'), t('A question, a permission or a login.')],
-  'review': [t('A task is ready for you'), t('To review, approve or merge.')],
-  'stuck': [t('A task is stuck'), t('It stopped, failed or takes too long, or its coordinator does not answer.')],
-  'finished': [t('An agent you talk to finished'), t('Your own agents, and Alfred or a coordinator answering you.')],
-  'task-finished': [t('A task’s worker or reviewer finished'), t('Each time one ends its turn. The task itself tells you when it needs you.')],
-  'scheduled': [t('An automation or scheduled run finished'), t('Also a coordinator woken by wherdr or another agent.')],
-} as const)[e]
+const EVENT_TEXT = {
+  'ask': [
+    ['Agent requests', 'Demandes des agents'],
+    ['Questions, permissions, logins, agent errors, actions only you can take and workflow proposals.', 'Questions, autorisations, connexions, erreurs des agents, actions que vous seul pouvez effectuer et propositions de modification du processus.'],
+  ],
+  'review': [
+    ['A task is ready for you', 'Une tâche est prête pour vous'],
+    ['To review, approve, merge or resolve conflicting reviews.', 'Pour examiner, approuver, fusionner ou trancher entre des avis divergents.'],
+  ],
+  'stuck': [
+    ['Stuck tasks and unresponsive coordinators', 'Tâches bloquées et coordinateurs sans réponse'],
+    ['Tasks that stopped, stalled, timed out, failed an action or did not update their plan.', 'Tâches arrêtées, bloquées, hors délai, avec une action en échec ou un plan non mis à jour.'],
+  ],
+  'finished': [
+    ['Conversation finishes and replies', 'Fins de conversation et réponses'],
+    ['Your own agents finish, or Alfred or a coordinator replies.', 'Vos propres agents terminent, ou Alfred ou un coordinateur répond.'],
+  ],
+  'task-finished': [
+    ['A task’s worker or reviewer finished', 'L’agent ou le réviseur d’une tâche a terminé'],
+    ['Each time one ends its turn. The task itself tells you when it needs you.', 'Chaque fois que l’un d’eux termine son tour. La tâche vous avertit elle-même si elle a besoin de vous.'],
+  ],
+  'scheduled': [
+    ['An automation or scheduled run finished', 'Une automatisation ou une exécution planifiée a terminé'],
+    ['Also a coordinator woken by wherdr or another agent.', 'Également lorsqu’un coordinateur réveillé par wherdr ou un autre agent termine.'],
+  ],
+} as const
+
+export function eventText(event: NotificationEvent) {
+  const [[name, nameFr], [description, descriptionFr]] = EVENT_TEXT[event]
+  return [tl(name, nameFr), tl(description, descriptionFr)] as const
+}
 export const defaultLevelLabel = () => levelLabel(notificationRules.value.default.level)
 
 const baseMachine = (key: string) => {

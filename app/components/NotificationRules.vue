@@ -68,7 +68,7 @@ function removeAll() {
   <div class="notification-rules" data-testid="notification-rules">
     <div class="settings-group notification-default" data-testid="notification-default">
       <h3>{{ t('Default (applies to everything)') }}</h3>
-      <NotificationLevel :level="rules.default.level" :custom="rules.default.custom" :label="t('Default notifications')" @change="setDefault" />
+      <NotificationLevel :level="rules.default.level" :custom="rules.default.custom" :label="t('Default notifications')" examples @change="setDefault" />
       <p class="muted notification-help">{{ t('Visible conversations stay silent on every device. Push resumes after about 30 seconds away. Inactive tabs expire automatically.') }}</p>
     </div>
 
@@ -103,8 +103,6 @@ function removeAll() {
 </template>
 
 <style scoped>
-.notification-rules .settings-toggle { gap:16px; }
-.notification-rules .settings-toggle > span { flex:1; min-width:0; }
 .notification-default > :deep(.notification-level) { margin-bottom:8px; }
 .notification-help { font-size:12px; margin:8px 0 0; }
 .notification-rule { border:1px solid var(--line); margin:12px 0; padding:14px; display:flex; flex-direction:column; gap:10px; min-width:0; }

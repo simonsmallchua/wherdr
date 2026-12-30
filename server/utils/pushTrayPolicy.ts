@@ -5,7 +5,7 @@ import type { Task } from '../../shared/pm/run'
 import { outstandingWake, type Wake } from '../../shared/pm/wakes'
 import { activeStallOccurrence } from '../../shared/pm/blocked'
 import type { TraySource, TrayStatus } from '../../shared/pushTray'
-import { decisionSummary, trayDecisions } from './pmDecisions'
+import { decisionSummary, trayDecisionOccurrences, trayDecisions } from './pmDecisions'
 import { pmStore } from './pmStore'
 import { getTrayPrompt, getTrayTerminal, hasTrayFinishedOccurrence } from './state'
 
@@ -14,6 +14,7 @@ interface TrayAuthority {
   prompt: (terminal: CoreTerminal, screenTrust?: boolean) => Promise<string | null | undefined>
   finishedOccurrence: (terminal: CoreTerminal, stamp: number) => boolean
   decisions: () => Promise<Decision[]>
+  decisionOccurrences: () => Promise<Set<string>>
   task: (id: string) => Promise<Task | null>
   wakes: () => Promise<Wake[]>
 }
@@ -22,6 +23,7 @@ const authority: TrayAuthority = {
   prompt: getTrayPrompt,
   finishedOccurrence: hasTrayFinishedOccurrence,
   decisions: () => pmStore().trayRead(trayDecisions),
+  decisionOccurrences: () => pmStore().trayRead(trayDecisionOccurrences),
   task: id => pmStore().trayRead(store => store.task(id)),
   wakes: () => pmStore().trayRead(store => store.wakes()),
 }
@@ -76,6 +78,7 @@ async function paneStatus(source: Extract<TraySource, { kind: 'question' | 'fini
 // Create one resolver per request: a tray full of matching items shares reads.
 export function createTrayResolver(deps: TrayAuthority = authority) {
   let summary: Promise<TrayStatus> | undefined
+  let decisionOccurrences: Promise<Set<string>> | undefined
   let wakes: Promise<Wake[]> | undefined
   const tasks = new Map<string, Promise<Task | null>>()
   const prompts = new WeakMap<CoreTerminal, Promise<string | null | undefined>>()
@@ -91,6 +94,7 @@ export function createTrayResolver(deps: TrayAuthority = authority) {
     try {
       switch (source.kind) {
         case 'decisions': return await decisionStatus()
+        case 'decision': return (await (decisionOccurrences ??= deps.decisionOccurrences())).has(source.key) ? active : resolved
         case 'question': case 'finished': return await paneStatus(source, deps.core(source.key), prompt, deps.finishedOccurrence)
         case 'wake': {
           const all = await (wakes ??= deps.wakes())

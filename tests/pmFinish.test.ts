@@ -67,9 +67,9 @@ it('a woken coordinator that ends with a question asks it, once while it stays o
 it('tells a task\'s agent, an automation\'s and the user\'s own apart', async () => {
   const task = await store.addTask({ project: 'GH', title: 'Fix it', type: 'simple' })
   const of = (id?: string) => finishOf(store, 't9', id ? { 'wherdr.task': id } : {}, async () => '')
-  expect(await of(task.id)).toEqual({ event: 'task-finished', task: task.id })
+  expect(await of(task.id)).toEqual({ event: 'task-finished', task: task.id, taskTitle: 'Fix it' })
   await store.saveTask({ ...task, auto: 'nightly' })
-  expect(await of(task.id)).toEqual({ event: 'scheduled', task: task.id })
+  expect(await of(task.id)).toEqual({ event: 'scheduled', task: task.id, taskTitle: 'Fix it' })
   expect(await of()).toEqual({ event: 'finished' })
 })
 
@@ -131,8 +131,8 @@ it('told, then answered before the finish was due: still one push', async () => 
 })
 
 it('a question left to its coordinator holds the finish: one push, the question\'s, or the finish once it was answered', async () => {
-  const notify = vi.fn(async () => {}), send = vi.fn(async () => {}), now = Date.now()
-  let ask = true
+  const notify = vi.fn(async () => {}), send = vi.fn(async () => {})
+  let now = Date.now(), ask = true
   const tick = (at: number) => decisionsTick(store, notify, async (_, e) => e !== 'ask' || ask, now + at)
   await store.saveCoordinator({ project: 'GH', tokenHash: '', terminal: 't1', autopilot: { on: true } as never })
   const task = await store.addTask({ project: 'GH', title: 'Fix it', type: 'simple' })
@@ -149,12 +149,17 @@ it('a question left to its coordinator holds the finish: one push, the question\
   await tick(HOLD.question + 1000)
   await tick(HOLD.question + 31_000)
   expect(counts()).toEqual([1, 0])
+  // The next agent turn asks the same words after the first wait was cleared.
+  // Saving the same open wait would keep the exact request already notified.
+  await store.saveTask(task)
+  now += HOLD.question + 31_001
   await asks()
   await tick(FINISH_HOLD_MS)
   await store.saveTask(task)
   await tick(FINISH_HOLD_MS + 30_000)
   expect(counts()).toEqual([1, 1])
   // Muted for now, the question may be told once it shows: still held. Then it is.
+  now += FINISH_HOLD_MS + 30_001
   ask = false
   await asks()
   await tick(FINISH_HOLD_MS)
@@ -165,6 +170,7 @@ it('a question left to its coordinator holds the finish: one push, the question\
   expect(counts()).toEqual([2, 1])
   // Still off once it shows: the finish is told.
   await store.saveTask(task)
+  now += HOLD.question + 31_001
   await tick(0)
   ask = false
   await asks()
@@ -193,12 +199,12 @@ it('told before its agent\'s finish: that finish says nothing, the next turn\'s 
   expect(counts()).toEqual([1, 1])
   // A question told: its finish says nothing while it waits, a later one does.
   await store.saveTask({ ...task, state: 'waiting', waitKind: 'question', waiting: 'Which port?' })
-  expect(await of()).toEqual({ event: 'task-finished', task: task.id })
+  expect(await of()).toEqual({ event: 'task-finished', task: task.id, taskTitle: 'Fix it' })
   await tick(300_000)
   expect(counts()).toEqual([2, 1])
   expect(await of()).toBeNull()
   await store.saveTask(task)
-  expect(await of()).toEqual({ event: 'task-finished', task: task.id })
+  expect(await of()).toEqual({ event: 'task-finished', task: task.id, taskTitle: 'Fix it' })
 })
 
 it('a login gives way or not as its own push did, whatever the switches say later', async () => {
@@ -217,6 +223,28 @@ it('a login gives way or not as its own push did, whatever the switches say late
     for (const at of [30_000, 120_000]) await decisionsTick(store, notify, async () => !allowed, now + at)
     expect([login.mock.calls.length, send.mock.calls.length]).toEqual(allowed ? [1, 0] : [0, 1])
   }
+})
+
+it('lets the finish through only for the decision whose independent delivery failed', async () => {
+  resetDecisionsTold()
+  const now = Date.now()
+  const [delivered, failed] = [
+    await store.addTask({ project: 'GH', title: 'First choice', type: 'simple' }),
+    await store.addTask({ project: 'GH', title: 'Second choice', type: 'simple' }),
+  ]
+  const deliveredFinish = vi.fn(async () => {}), failedFinish = vi.fn(async () => {})
+  const notify = vi.fn(async ({ title }: { title: string }) => title.startsWith(`${delivered.id}:`) ? 1 : 0)
+  await decisionsTick(store, notify, async () => true, now)
+  const question = { state: 'waiting', waitKind: 'question', waiting: 'Which port?' } as const
+  await store.saveTask({ ...delivered, ...question })
+  await store.saveTask({ ...failed, ...question })
+  holdFinish(delivered.id, deliveredFinish, now)
+  holdFinish(failed.id, failedFinish, now)
+  await decisionsTick(store, notify, async () => true, now + 30_000)
+  await decisionsTick(store, notify, async () => true, now + FINISH_HOLD_MS)
+  expect(notify).toHaveBeenCalledTimes(2)
+  expect(deliveredFinish).not.toHaveBeenCalled()
+  expect(failedFinish).toHaveBeenCalledTimes(1)
 })
 
 it('a push that reached no device told nothing: the finish goes', async () => {

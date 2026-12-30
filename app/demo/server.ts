@@ -2,6 +2,7 @@
 // app's /api/* calls and feeds the live state, from scenario.ts. Nothing here
 // talks to a network or runs a command; agents "answer" with scripted turns.
 import type { ChatItem, HerdrState, Pane, QueuedMessage } from '#shared/types'
+import { NOTIFICATION_EVENTS } from '../../shared/notificationRules'
 import { applySettingsPatch, cleanSettingsPatch, type SettingsMap } from '../../shared/settings'
 import { applySent, applyToggle, sanitizeChecklist, type ChecklistItem, type ChecklistMark, type ChecklistState } from '../../shared/checklist'
 import * as S from './scenario'
@@ -402,6 +403,8 @@ export class DemoServer {
       return fail(404, DEMO_REFUSAL)
     }
     switch (path) {
+      case '/api/push/example': return method === 'POST' && NOTIFICATION_EVENTS.some(event => event === body.type)
+        ? ok({ sent: 0, failed: 0 }) : fail(400, 'Invalid notification type', 'bad_input')
       // Settings stay in this page (nothing is stored outside the browser).
       case '/api/settings': {
         const patch = cleanSettingsPatch(body.settings)

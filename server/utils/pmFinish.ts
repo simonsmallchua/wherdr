@@ -11,7 +11,7 @@ import type { PmStore } from './pmStore'
 export interface Pushed { turn?: number, relayedAt?: number, asks: string[] }
 // or: what it counts as for someone who switched `event` off. task: its task's agent.
 // asks: the questions it is the first to tell.
-export interface Finish { event: NotificationEvent, or?: NotificationEvent, task?: string, asks?: string[] }
+export interface Finish { event: NotificationEvent, or?: NotificationEvent, task?: string, taskTitle?: string, asks?: string[] }
 
 // The user's message reached this terminal (or may have): a coordinator's next finish answers it.
 // Apart from its turn (noteTurn), which is noted before the send, for what the user allows.
@@ -28,7 +28,7 @@ export async function finishOf(store: Store, address: string, labels: Record<str
     const t = await store.task(id).catch(() => null)
     // It ended its turn on a need the user was already told of, and that still waits.
     if (t && (needsHumanOpen(t)?.told || (t.state === 'waiting' && t.waitKind && asked.has(id)))) return null
-    return { event: t?.auto ? 'scheduled' : 'task-finished', task: id }
+    return { event: t?.auto ? 'scheduled' : 'task-finished', task: id, ...(t?.title ? { taskTitle: t.title } : {}) }
   }
   const c = (await store.coordinators().catch(() => [])).find(x => x.terminal === address)
   let finish: Finish | null = { event: 'finished' }

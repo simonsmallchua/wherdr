@@ -80,6 +80,38 @@ function harness() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('service worker notification tray', () => {
+  it('displays examples without reconciling or changing real alerts or their badge', async () => {
+    const h = harness()
+    const w = await h.start()
+    await w.push(message(3, { badge: 8 }))
+    const real = h.shown.get(tag)
+    expect(real?.title).toBe('Agent needs you')
+    expect(h.badge.mock.calls).toEqual([[8]])
+    h.lookup.mockClear()
+    h.subscribe.mockClear()
+    h.badge.mockClear()
+    // This resolution must wait for regular reconciliation, not an example push.
+    h.reply(resolved)
+    const url = '/#/settings?section=notifications'
+    await w.push({ title: 'DEMO-43: Which port should it use?', body: 'Example: Update the demo dashboard', tag: 'example-ask', url,
+      alert: alert(4), badge: 1 })
+    await w.push({ title: 'wherdr', body: 'Example: An agent needs you', tag: 'example-review', url })
+    await w.push({ title: 'DEMO-43: Wrong target', body: 'Example: Update the demo dashboard', tag: 'example-review', url: '/#/review' })
+    expect(h.shown.get('example-ask')).toMatchObject({
+      title: 'DEMO-43: Which port should it use?', body: 'Example: Update the demo dashboard', data: { url },
+    })
+    expect(h.shown.get('example-ask')?.data).toEqual({ url })
+    expect(h.shown.get('example-review')).toMatchObject({ title: 'wherdr', body: 'Example: An agent needs you', data: { url } })
+    expect(h.shown.get(tag)).toBe(real)
+    expect(h.lookup).not.toHaveBeenCalled()
+    expect(h.subscribe).not.toHaveBeenCalled()
+    expect(h.badge).not.toHaveBeenCalled()
+    await w.reconcile()
+    expect(h.shown.has(tag)).toBe(false)
+    expect(h.shown.has('example-ask')).toBe(true)
+    expect(h.shown.has('example-review')).toBe(true)
+  })
+
   it('queries the current subscription for relevant alerts and keeps unrelated or unknown notifications', async () => {
     const h = harness()
     const w = await h.start()
@@ -388,7 +420,7 @@ describe('service worker notification tray', () => {
     expect(h.show).toHaveBeenCalledTimes(2)
   })
 
-  it('silently follows queue growth after reversed deliveries cover the full summary', async () => {
+  it('keeps only already delivered legacy members after reversed deliveries cover the summary', async () => {
     const h = harness()
     const w = await h.start()
     const full = { ...summary(2, '4-5'), members: [occurrenceA, occurrenceB] }
@@ -406,37 +438,37 @@ describe('service worker notification tray', () => {
     const grown = { ...summary(3, '4-5-6'), members: [occurrenceA, occurrenceB, occurrenceC] }
     h.reply({ ...grown, batchMembers: second.batchMembers })
     await w.reconcile()
-    expect.soft(h.shown.get(tag)).toMatchObject({ title: '3 decisions wait for you', body: '', data: { alert: alert5 } })
+    expect.soft(h.shown.get(tag)).toMatchObject({ title: '2 decisions wait for you', body: '', data: { alert: alert5 } })
     expect.soft(h.show.mock.calls.at(-1)?.[1]).toMatchObject({ silent: true, renotify: false })
     h.shown.delete(tag)
 
     const restarted = await h.start()
     h.reply({ ...summary(2, '5-6'), members: [occurrenceB, occurrenceC], batchMembers: [occurrenceC] })
     await restarted.push(message(26, { url: review, body: 'Outdated previews', summary: summary(3, '4-5-6') }))
-    expect(h.shown.has(tag)).toBe(false)
-    expect(h.show).toHaveBeenCalledTimes(3)
+    expect(h.shown.get(tag)).toMatchObject({ title: '1 decision waits for you', body: '' })
+    expect(h.show).toHaveBeenCalledTimes(4)
   })
 
-  it('covers decisions added by a silent full-summary growth before a queued push arrives', async () => {
+  it('shrinks a legacy group silently when an individual decision arrives and never revives its dismissed replay', async () => {
     const h = harness()
     const w = await h.start()
-    const full = { ...summary(2, '4-5'), members: [occurrenceA, occurrenceB] }
+    const full = { ...summary(2, 'original'), members: [occurrenceA, occurrenceB] }
     h.reply({ ...full, batchMembers: full.members })
-    await w.push(message(24, { url: review, title: '2 decisions wait for you', summary: summary(2, '4-5') }))
-    expect(h.shown.get(tag)?.title).toBe('2 decisions wait for you')
-
-    const grown = { ...summary(3, '4-5-6'), members: [occurrenceA, occurrenceB, occurrenceC] }
-    h.reply({ ...grown, batchMembers: full.members })
-    await w.reconcile()
-    expect.soft(h.shown.get(tag)).toMatchObject({ title: '3 decisions wait for you', body: '' })
-    expect.soft(h.show.mock.calls.at(-1)?.[1]).toMatchObject({ silent: true, renotify: false })
-    h.shown.delete(tag)
-
+    await w.push(message(24, { url: review, title: '2 decisions wait for you', summary: summary(2, 'original') }))
+    const otherId = 'c'.repeat(22)
+    const otherTag = `wherdr-${scope}-${otherId}`
+    const exact = message(25, { alert: alert(25, otherId), title: 'DEMO-3: Which port?', occurrence: occurrenceC, url: '/#/board?task=DEMO-3' })
+    h.reply({ ...summary(2, 'changed'), members: [occurrenceB, occurrenceC], batchMembers: [occurrenceB] }, { ...active, occurrence: occurrenceC })
+    await w.push(exact)
+    expect(h.shown.get(tag)?.title).toBe('1 decision waits for you')
+    expect(h.show.mock.calls.at(-2)?.[1]).toMatchObject({ silent: true, renotify: false })
+    expect(h.shown.get(otherTag)?.title).toBe('DEMO-3: Which port?')
+    h.shown.delete(otherTag)
     const restarted = await h.start()
-    h.reply({ ...summary(2, '5-6'), members: [occurrenceB, occurrenceC], batchMembers: [occurrenceC] })
-    await restarted.push(message(26, { url: review, title: '3 decisions wait for you', summary: summary(3, '4-5-6') }))
-    expect(h.shown.has(tag)).toBe(false)
-    expect(h.show).toHaveBeenCalledTimes(2)
+    h.reply({ ...summary(1, 'cleared'), members: [occurrenceC], batchMembers: [] })
+    await restarted.push(exact)
+    expect(h.shown.size).toBe(0)
+    expect(h.show).toHaveBeenCalledTimes(3)
   })
 
   it('does not notify for a delayed batch when its only surviving decision was viewed without acting', async () => {
