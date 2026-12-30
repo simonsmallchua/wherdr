@@ -191,6 +191,7 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
   // Its start is not confirmed: a pause it ends stays until it is (endPause).
   if (correcting && started.state === 'working' && (started.run === current.run || started.parked)) return
   if (started.state !== 'working') return store.logTask(started, 'engine', `could not start the worker again (${why}): ${started.waiting ?? ''}`)
+  if (message && started.run) await store.updateRun(started.run, r => ({ ...r, asked: message }))
   // The handover gives the step's text: not sent again. A review still to be asked, once this work is in, stays so.
   const due = started.step && plan[started.step.at], unasked = due?.holder === 'reviewer' && tracksDelivery(plan, due)
   const step = started.step && { ...started.step, ...(unasked ? {} : { told: started.step.since }) }

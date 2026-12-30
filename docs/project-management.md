@@ -2575,6 +2575,13 @@ with the selected model*, omp's *Model "…" not found*) puts the task in *Your
 turn* with *The agent refused model sonnet (codex)*, and its coordinator is
 woken once with that reason (its autopilot on). wherdr does not start it again
 with the same model: give the task another one.
+An omp agent that has no usable model at all (its model role missing from omp's
+settings, or no login) shows *No model selected* or *No API key found* and
+never reads its first message. Three minutes after its start, wherdr ends it and starts it again once,
+with what it had been told. When that one has no model either, or cannot start,
+the task goes to *Your turn* with *Agent started but no model answered*, and its
+coordinator is woken once (its autopilot on). A model that is only slow to
+answer, a task still queued and a permission request are not concerned.
 
 When wherdr hands the worker work of its own (a catch-up with the base branch,
 a CI fix), the task leaves *Your turn* and its card says *the agent is

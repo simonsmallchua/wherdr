@@ -205,6 +205,8 @@ export interface Run {
   idleLimit?: ReleaseIdle // the limit it was released at (release.ts); absent: the default 10 minutes
   peakMb?: number // the most its worktree's processes took, sampled each tick (peaks.ts)
   session?: string // its conversation, which a resume takes up again: Claude's id, pinned at launch, then as Claude says it (/clear, /resume); omp's session file on its machine, once known (pmSession.ts); Codex's id, once found
+  asked?: string // what this start was to do first (reviveWorker's message): said again if no model read it (watchdog.ts)
+  noModel?: true // it started, but had no model to answer it: ended by the watchdog
   gone?: true // it never started, or was seen ended: no terminal of it is looked for any more
   recoveredIncident?: string // the last interruption resolved without replacing this run
   spare?: true // ended while another of its role was the task's: that one is taken up again, never this one (attempts.ts)

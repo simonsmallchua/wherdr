@@ -1,7 +1,8 @@
 // A task under way whose current step's holder has no running agent (released,
 // ended on its own, lost in a restart): once that lasts AGENTLESS_MS, the
 // engine starts it again (server/utils/pmWatchdog.ts). A try that fails is
-// said on the status line; at the second, the coordinator is woken once. Pure.
+// said on the status line; at the second, the coordinator is woken once. An agent
+// that runs but had no model to answer its first message counts as a failed start. Pure.
 import type { Task } from './run'
 import { durationMs, type PlannedStep } from './steps'
 import { waitsForUser, waitsInQueue } from './release'
@@ -15,6 +16,15 @@ export const AGENTLESS_WHY = 'its agent was no longer running while the task was
 // The first message instead, when its conversation is taken up again (an omp worker's).
 export const agentlessText = (instructions: string) =>
   `Your agent was no longer running while your task was under way, so the engine started it again. Check git status and continue where you left off; your instructions are in ${instructions}.`
+
+// An agent this long after its start is looked at once: did a model take its first message?
+export const NO_MODEL_MS = 3 * 60_000
+export const NO_MODEL = 'Agent started but no model answered'
+// Why a worker started again for it was stopped (its handover note).
+export const NO_MODEL_WHY = 'it started without a usable model, so nothing it was told was read'
+// omp without a usable model (no such role, or no login for it): its error, just above
+// its status line, and its first message still unsent in the composer, the last one on the screen.
+export const noModelScreen = (screen: string) => /^\s*Error: No (?:model selected|API key found for \S+)\.[^\n]*\n(?:[^\n]*\n){1,14}?\s*╰─ \S(?![^]*╰─)/m.test(screen)
 
 // The role whose agent the task needs now: working, its step under way and held
 // by an agent, nothing asked of the user, no engine action or handed work
