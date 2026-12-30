@@ -31,6 +31,7 @@ import { hasHeaderActions, registerHeaderActionsSlot } from '~/utils/headerActio
 import type { UiOpenEvent } from '#shared/uiOpen'
 import type { UiShowEvent } from '#shared/uiShow'
 import type { TrayView } from '#shared/pushTray'
+import { askedReplyOf } from '~/utils/taskQuestionView'
 
 const props = defineProps<{ paneId: string, cell?: boolean, active?: boolean, embedded?: boolean, selectedMode?: PaneViewMode }>()
 const emit = defineEmits<{ activate: [], 'update:selectedMode': [mode: PaneViewMode] }>()
@@ -340,6 +341,13 @@ const questionView = computed<Extract<TrayView, { kind: 'question' }> | undefine
       !p.coreStamp || !shown?.identity || shown.unavailable || !shown.options.length) return
   return { kind: 'question', key: p.coreAddress, created: p.coreCreated, turn: p.coreTurn, stamp: p.coreStamp, prompt: shown.identity }
 })
+// A task agent that finished its turn: its task's card says which decision its question is.
+const stoppedTask = computed(() => {
+  const p = pane.value
+  return trayActive.value && pageVisible.value && p?.task && p.coreFinished && p.status !== 'working' && p.status !== 'blocked' ? p.task : undefined
+})
+const stoppedCard = useBoardCard(stoppedTask)
+const askedReply = computed(() => askedReplyOf(stoppedCard.value, pane.value))
 // herdr-core on a computer: the composer stays under the terminal of an agent.
 const coreDeskComposer = computed(() => core && desk.value && live.value && !props.cell && Boolean(pane.value?.agent))
 const composerShown = computed(() => (coreDeskComposer.value || showComposer({ desk: desk.value, live: live.value, mode: mode.value, cell: Boolean(props.cell) })) && !(mode.value === 'chat' && interactionOpen.value))
@@ -724,7 +732,7 @@ const viewStyle = computed(() => (kbOpen.value ? { height: `${vvHeight.value}px`
       v-if="pane && mode === 'chat'" class="swipe-area" :class="enter ? (enter > 0 ? 'enter-next' : 'enter-prev') : undefined" :style="swipeStyle"
     >
       <ChatView
-        ref="chatRef" v-model:search="searchOpen" :pane="pane" :local-queued="localQueued" :tray-active="trayActive && !interactionShown"
+        ref="chatRef" v-model:search="searchOpen" :pane="pane" :local-queued="localQueued" :tray-active="trayActive && !interactionShown" :asked-reply="askedReply"
         @displayed-turn="readDisplayedTurn"
         @goto-term="setMode('term')" @restored="composer?.focus()" @quote="composer?.focusEnd()" @answered="composer?.focusAnswer($event)" @choose="composer?.sendText($event)" @unanswered="unanswered = $event" @opens="turnOpens = $event" @sent="onSent"
       />

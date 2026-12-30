@@ -100,7 +100,8 @@ Do not disturb setting and notification deduplication still apply.
 
 On Android Chrome, opening or returning to wherdr checks for stale alerts. If you open a task
 update or read a conversation in wherdr, its matching alert can clear on this device even if
-you did not tap the notification, answer the request, or change the task's status. Opening
+you did not tap the notification, answer the request, or change the task's status. A task
+agent's question counts as viewed in its conversation as well as in the task. Opening
 the app or looking at a list does not count as viewing an update. Unrelated alerts and newer
 requests you have not viewed stay in the tray.
 

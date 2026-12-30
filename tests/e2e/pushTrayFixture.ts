@@ -11,7 +11,7 @@ import type { CoreTerminal } from '../../shared/coreInventory'
 import type { TrayReply, TraySource } from '../../shared/pushTray'
 import { REVIEW_LINK } from '../../shared/appLinks'
 import type { Board } from '../../shared/pm/board'
-import { decisionOccurrence, decisionPushTitle, taskDecisions } from '../../shared/pm/decisions'
+import { decisionPushTitle } from '../../shared/pm/decisions'
 import { common } from '../../shared/pm/examples'
 
 export const savedReply = 'Saved reply for the first turn'
@@ -25,7 +25,8 @@ const decisionTask = (n: number) => ({
   ...task(n), step: { at: 1, started: true, proofs: {}, rounds: {}, since: n, yourTurn: { reason: 'user', badge: 'Create these tasks' } },
 })
 
-export async function startPushTrayFixture(decisionTasks = [4, 5, 6, 7, 8, 9]) {
+// asking: the saved-reply agent works on this task, and its reply asks the user.
+export async function startPushTrayFixture(decisionTasks = [4, 5, 6, 7, 8, 9], asking?: number) {
   const vapid = webpush.generateVAPIDKeys()
   const keys = { p256dh: vapid.publicKey, auth: Buffer.alloc(16, 1).toString('base64url') }
   const device = { endpoint: 'https://127.0.0.1:1/isolated-tray', keys, lang: 'en', addedAt: new Date().toISOString() }
@@ -36,6 +37,7 @@ export async function startPushTrayFixture(decisionTasks = [4, 5, 6, 7, 8, 9]) {
   const chat: CoreTerminal = {
     ...initial, name: 'saved-reply-agent', title: 'saved-reply-agent', template: 'devin', argv: ['devin', '-r', 'synthetic'],
     turn: 1, status_ms: stamp - 200, status: { state: 'idle', app: 'devin' },
+    ...(asking ? { labels: { 'wherdr.task': `DEMO-${asking}`, 'wherdr.role': 'worker', 'wherdr.report': 'blocked:question' } } : {}),
   }
   const waiting: CoreTerminal = {
     ...initial, address: 'host-a/t9', name: 'folder-question-agent', title: 'folder-question-agent',
@@ -91,6 +93,7 @@ export async function startPushTrayFixture(decisionTasks = [4, 5, 6, 7, 8, 9]) {
     const json = (file: string, value: unknown) => writeFile(join(data, file), JSON.stringify(value))
     await mkdir(join(data, 'projects', 'tasks'), { recursive: true })
     await mkdir(join(data, 'projects', 'workflows'))
+    await mkdir(join(data, 'projects', 'runs'))
     await Promise.all([
       json('vapid.json', vapid), json('push.json', { subs: [device] }),
       // Synthetic pushes go to the service worker, never to a push provider.
@@ -104,6 +107,17 @@ export async function startPushTrayFixture(decisionTasks = [4, 5, 6, 7, 8, 9]) {
         stalls: { 'red:abc123': { since, nudged: since, restarted: since, handled: stamp } },
       })),
       ...decisionTasks.map(n => json(`projects/tasks/DEMO-${n}.json`, decisionTask(n))),
+      ...(asking ? [
+        json(`projects/tasks/DEMO-${asking}.json`, {
+          ...task(asking), state: 'waiting', waiting: `The agent asks a question: ${savedReply}`, waitKind: 'question', waitOn: { terminal: chat.address, turn: 2 },
+          question: savedReply, decisionRequests: { agent: 'synthetic-question' }, run: 'demo-run',
+          step: { at: 0, started: true, proofs: {}, rounds: {}, since: 1 },
+        }),
+        json('projects/runs/demo-run.json', {
+          id: 'demo-run', task: `DEMO-${asking}`, role: 'worker', program: 'codex', model: 'synthetic', machine: '', worktree: '/workspace/demo',
+          branch: 'demo', instructions: '', terminal: chat.address, attempt: 1, state: 'running', startedAt: 1,
+        }),
+      ] : []),
     ])
   }, { APP_URL: 'https://wherdr.example/' })
   let issued = Date.now()
@@ -144,9 +158,9 @@ export async function startPushTrayFixture(decisionTasks = [4, 5, 6, 7, 8, 9]) {
     const { cards } = await (await page.request.get(`${core.url}/api/pm/board`)).json() as Board
     const keys = fresh.map(n => {
       const card = cards.find(card => card.id === `DEMO-${n}`)!
-      const decision = taskDecisions(card)[0]
-      if (!decision) throw new Error(`Expected a decision for ${card.id}`)
-      return decisionOccurrence(decision)
+      const key = card.decisionViews?.agent ?? card.decisionViews?.step
+      if (!key) throw new Error(`Expected a decision for ${card.id}`)
+      return key
     })
     return {
       alert: alert({ kind: 'decisions', batch: await batches.remember(keys) }),

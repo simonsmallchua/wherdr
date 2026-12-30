@@ -80,6 +80,22 @@ it('credits only a displayed reply within the completed turn window while the pa
       { type: 'push-tray-binding' },
       { type: 'push-tray-viewed', binding, views: [{ kind: 'finished', key: 't7', created: completed.created, turn: 2 }] },
     ])
+
+    // The task's question is a later message of this turn, not loaded yet.
+    postMessage.mockClear()
+    const decisionView = { kind: 'decision' as const, key: 'question-1' }
+    await w.setProps({ askedReply: { view: decisionView, text: 'Which port?' } })
+    const later = Promise.withResolvers<number>()
+    requestAnimationFrame(later.resolve)
+    await later.promise
+    expect(postMessage).not.toHaveBeenCalled()
+
+    // The task's decision can reach the page after the reply is on screen.
+    await w.setProps({ askedReply: { view: decisionView, text: items.at(-1)!.text } })
+    await expect.poll(() => postMessage.mock.calls.map(([message]) => message)).toEqual([
+      { type: 'push-tray-binding' },
+      { type: 'push-tray-viewed', binding, views: [decisionView] },
+    ])
   } finally {
     w.unmount()
     focus.mockRestore()

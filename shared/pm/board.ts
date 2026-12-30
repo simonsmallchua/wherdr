@@ -4,7 +4,7 @@
 // puts it in Your turn, whatever its step, with a badge saying what to do.
 import { actionField, type Holder } from './workflow'
 import { caughtUpSettled, stepLabels, waitsToMerge, type PlannedStep, type StepState } from './steps'
-import { followsPr, type Run, type SpecNote, type Task, type WaitKind } from './run'
+import { followsPr, type Run, type SpecNote, type Task, type WaitKind, type WaitOn } from './run'
 import { taskRun, taskWorker } from './attempts'
 import { notStarted, type Stopped } from './stop'
 import { movingNow, movingText, type CardMove } from './move'
@@ -76,8 +76,9 @@ export interface Card {
   move?: CardMove // "Move to…": started, its project allows several machines (move.ts)
   queue?: number // its place in its project's merge queue (mergeQueue.ts)
   queueOut?: string // why it stepped out of the queue's line
-  // its agent waits on a question, a permission or a login; a question's whole message and its summary (summary.ts)
-  asks?: { kind: WaitKind, text: string, full?: string, tldr?: string }
+  // its agent waits on a question, a permission or a login; a question's whole message and its summary (summary.ts);
+  // on: where it was asked, for the agent's conversation (taskQuestionView.ts)
+  asks?: { kind: WaitKind, text: string, on?: WaitOn, full?: string, tldr?: string }
   report?: Report // a problem the user reported, open (report.ts)
   workReports?: WorkReport[] // the worker's reports as they arrived (Comments, history.ts)
   tldr?: string // what the user needs to decide, in a few lines (summary.ts)
@@ -209,7 +210,7 @@ export function cardOf(task: Task, plan: PlannedStep[], runs: Run[], now = Date.
 }
 
 // A question's whole message, and its summary while it is the one summarized.
-const askedOf = (t: Task) => (t.waitKind !== 'question' || !t.question ? {} : { full: t.question, ...(t.questionTldr?.key === questionKey(t.question) ? { tldr: t.questionTldr.text } : {}) })
+const askedOf = (t: Task) => (t.waitKind !== 'question' || !t.question ? {} : { full: t.question, ...(t.waitOn ? { on: t.waitOn } : {}), ...(t.questionTldr?.key === questionKey(t.question) ? { tldr: t.questionTldr.text } : {}) })
 
 // The short action of a card in Your turn, for the sidebar's Tasks to handle.
 export function handleLabel(c: Pick<Card, 'stopped' | 'asks' | 'state' | 'stall' | 'userLabel'>): string {

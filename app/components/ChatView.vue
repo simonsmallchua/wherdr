@@ -46,9 +46,10 @@ import { QUESTIONS_HOST, type QuestionsHost } from '~/utils/questionsCard'
 import { answerTo, givenAnswer, tappedChoice } from '~/utils/choiceTap'
 import type { TrayView } from '#shared/pushTray'
 import { useTrayView } from '~/utils/notificationTray'
+import type { AskedReply } from '~/utils/taskQuestionView'
 
 type FinishedView = Extract<TrayView, { kind: 'finished' }>
-const props = defineProps<{ pane: Pane, localQueued: OutboxItem[], trayActive?: boolean }>()
+const props = defineProps<{ pane: Pane, localQueued: OutboxItem[], trayActive?: boolean, askedReply?: AskedReply }>()
 // A version of a reply replaced while the agent writes takes its question marks with it.
 onMdDropped(forgetReply)
 const route = useRoute()
@@ -1145,6 +1146,12 @@ useTrayView<FinishedView>(finishedElement, () => {
   const { coreAddress, coreFinished } = props.pane
   if (coreAddress && coreFinished) return { kind: 'finished', key: coreAddress, created: coreFinished.created, turn: coreFinished.turn }
 }, view => emit('displayedTurn', view))
+// The same reply can be a task's question to the user: only the very message
+// that was noted, not an earlier one of a turn still loading.
+useTrayView(finishedElement, () => {
+  const reply = finishedReply.value, asked = props.askedReply
+  if (asked && reply?.k === 'assistant' && reply.text.trim() === asked.text) return asked.view
+})
 // Opens the folds around a block (a reply to show, a search result).
 async function openFolds(key: string) {
   const b = blocks.value.find(x => x.key === key)

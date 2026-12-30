@@ -303,13 +303,14 @@ describe('what a task waits for', () => {
       expect((await store.task(t.id))!.state).toBe('working')
       // The user replied to the agent: its question closes the reply's mark (its coordinator hears the answer).
       await store.saveTask({ ...(await store.task(t.id))!, replied: { at: 1, role: 'worker', said: 'use B' } })
-      term = { address: 'host/t3', labels: { 'wherdr.report': 'blocked:question' }, status: { state: 'idle' } }
+      // Reported before its turn ends: core counts that turn next.
+      term = { address: 'host/t3', turn: 4, labels: { 'wherdr.report': 'blocked:question' }, status: { state: 'working' } }
       await syncWaits(deps)
-      expect(await store.task(t.id)).toMatchObject({ state: 'waiting', waitKind: 'question', waiting: 'The agent asks a question: Two options. Postgres or SQLite?', question: 'Two options.\nPostgres or SQLite?', replied: { at: 1, role: 'worker', said: 'use B', answered: 'question' } })
+      expect(await store.task(t.id)).toMatchObject({ state: 'waiting', waitKind: 'question', waitOn: { terminal: 'host/t3', turn: 5 }, waiting: 'The agent asks a question: Two options. Postgres or SQLite?', question: 'Two options.\nPostgres or SQLite?', replied: { at: 1, role: 'worker', said: 'use B', answered: 'question' } })
       // A question waiting from before the whole message was kept: read once more, and answers a reply made since.
       await store.saveTask({ ...(await store.task(t.id))!, question: undefined, replied: { at: 2, role: 'worker', said: 'again' } })
       await syncWaits(deps)
-      expect(await store.task(t.id)).toMatchObject({ question: 'Two options.\nPostgres or SQLite?', replied: { at: 2, role: 'worker', said: 'again', answered: 'question' } })
+      expect(await store.task(t.id)).toMatchObject({ question: 'Two options.\nPostgres or SQLite?', waitOn: { terminal: 'host/t3', turn: 5 }, replied: { at: 2, role: 'worker', said: 'again', answered: 'question' } })
       // A permission says what is asked, as herdr-core reads it.
       await store.saveTask({ ...(await store.task(t.id))!, state: 'working', waitKind: undefined, waiting: undefined })
       term = { address: 'host/t3', status: { state: 'blocked', msg: 'approve Bash: npm test' } }

@@ -222,6 +222,49 @@ test('phone tray clears exact task and chat reads without answering or consuming
   }
 })
 
+test('phone tray clears only the decision whose question is read in its conversation', async ({ context, page }) => {
+  const fixture = await startPushTrayFixture([4], 10)
+  const { core, batch, chat, waiting, chatStatus, stamp } = fixture
+  const panes = async () => (await (await page.request.get(`${core.url}/api/state`)).json()).panes as { id: string, coreAddress: string }[]
+  const open = async (address: string) => {
+    const { id } = (await panes()).find(p => p.coreAddress === address)!
+    await page.evaluate(id => { location.hash = `#/a/${encodeURIComponent(id)}` }, id)
+    const toChat = page.getByRole('button', { name: 'Conversation', exact: true })
+    if (await toChat.count() && await toChat.getAttribute('aria-pressed') === 'false') await toChat.click()
+  }
+  const card = async () => (await (await page.request.get(`${core.url}/api/pm/board`)).json()).cards.find((c: { id: string }) => c.id === 'DEMO-10')
+  try {
+    const phone = await openPhone(context, page, fixture)
+    chatStatus('working', stamp - 100)
+    await expect.poll(panes).toContainEqual(expect.objectContaining({ coreAddress: chat.address, status: 'working' }))
+    chatStatus('done', stamp, 2)
+    await expect.poll(panes).toContainEqual(expect.objectContaining({ coreAddress: chat.address, coreFinished: expect.objectContaining({ turn: 2 }) }))
+    await phone.push(await batch(page, [4, 10], 'DEMO-4 and DEMO-10'))
+    expect(titles(await phone.tray())).toEqual(['2 decisions wait for you'])
+
+    // Another agent's question is not this decision.
+    await open(waiting.address)
+    await expect(page.locator('.choices-list').getByRole('button', { name: /Trust and continue/ })).toBeInViewport()
+    expect(titles(await phone.tray())).toEqual(['2 decisions wait for you'])
+
+    const before = await card()
+    await open(chat.address)
+    await expect(page.locator('article').getByText(savedReply, { exact: true })).toBeInViewport()
+    await expect.poll(async () => titles(await phone.tray())).toEqual(['1 decision waits for you'])
+    // Read, not answered: the task still asks the same question.
+    expect(await card()).toMatchObject({ asks: before.asks, decisionViews: before.decisionViews })
+    expect(core.calls.filter(call => ['terminal.send', 'terminal.keys'].includes(call.method))).toEqual([])
+    // Opening a conversation marks its turn seen, nothing else: the agent's report stays.
+    for (const { params } of core.calls.filter(call => call.method === 'terminal.label')) expect(Object.keys((params as { labels: object }).labels)).toEqual(['herdr.seen'])
+    await page.evaluate(() => { location.hash = '#/' })
+    await openBoard(page)
+    await showDecision(page, 4)
+    await expect.poll(async () => titles(await phone.tray())).toEqual([])
+  } finally {
+    await core.stop()
+  }
+})
+
 test('phone tray merges delayed decisions and keeps dismissed members hidden across revisions', async ({ context, page }) => {
   const fixture = await startPushTrayFixture()
   const { core, batch } = fixture

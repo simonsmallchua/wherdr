@@ -65,10 +65,11 @@ const WAITS = { question: 'The agent asks a question', permission: 'The agent as
 // a permission prompt): its task waits with that kind, and works again once it is gone.
 const trusted = new Set<string>() // runs whose trust dialog the engine answered
 const TRUST_WAIT = 'The agent asks whether to trust a folder: answer it in its conversation'
+
 export async function syncWaits(deps: PmLaunchDeps) {
   const { store } = deps
   const install = await store.install()
-  const { terminals } = await deps.call<{ terminals: (LabelledTerminal & { status?: { state?: string, msg?: string } })[] }>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000)
+  const { terminals } = await deps.call<{ terminals: (LabelledTerminal & { turn?: number, status?: { state?: string, msg?: string } })[] }>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000)
   const runs = await store.runs()
   const tasks = await store.tasks()
   // Runs at another trust box (a folder added with --add-dir, WHR-648): the user's to answer, their task waits.
@@ -108,11 +109,13 @@ export async function syncWaits(deps: PmLaunchDeps) {
     // A question carries its text, for the board and the coordinator's wake; it closes the mark of a direct reply (Task.replied).
     // A question waiting from before its whole message was kept: read once more.
     const asked = kind === 'question' && (task.state === 'working' || (task.waitKind === 'question' && !task.question)) ? await askedQuestion(deps, run!.terminal!) : undefined
+    // Core counts a turn when it ends: a report made while the agent works belongs to the turn about to end.
+    const waitOn = asked && term.turn !== undefined ? { terminal: run!.terminal!, turn: term.turn + (term.status?.state === 'working' ? 1 : 0) } : undefined
     // Each change is made on the task as it is now, and only if a stop, an
     // answer or an archive did not change it during the reads above.
     const set = (change: Partial<Task>) => store.updateTask(task.id, x => (sameWait(x, task) ? { ...x, ...change } : null))
-    if (task.state === 'waiting' && task.waitKind === 'question' && kind === 'question' && asked && !task.question) { await set({ question: asked.full, replied: repliedAnswered(task, 'question') }); continue }
-    if (task.state === 'working' && kind) await set({ state: 'waiting', waiting: (kind === 'permission' && msg) || (asked ? `${WAITS.question}: ${asked.line}` : WAITS[kind]), waitKind: kind, question: asked?.full, waitAt: Date.now(), ...(asked ? { replied: repliedAnswered(task, 'question') } : {}) })
+    if (task.state === 'waiting' && task.waitKind === 'question' && kind === 'question' && asked && !task.question) { await set({ question: asked.full, waitOn, replied: repliedAnswered(task, 'question') }); continue }
+    if (task.state === 'working' && kind) await set({ state: 'waiting', waiting: (kind === 'permission' && msg) || (asked ? `${WAITS.question}: ${asked.line}` : WAITS[kind]), waitKind: kind, question: asked?.full, waitAt: Date.now(), waitOn, ...(asked ? { replied: repliedAnswered(task, 'question') } : {}) })
     else if (!kind) await clearWait(store, task)
   }
 }
@@ -120,7 +123,7 @@ export async function syncWaits(deps: PmLaunchDeps) {
 // The agent's question or permission gone from its terminal: its task works
 // again; the answered question gone, the next one wakes the coordinator again.
 const goneWait = (task: Task): Partial<Task> | undefined =>
-  task.state === 'waiting' && (task.waitKind === 'question' || task.waitKind === 'permission') ? { state: 'working', waiting: undefined, waitKind: undefined, waitAt: undefined, answered: undefined, question: undefined }
+  task.state === 'waiting' && (task.waitKind === 'question' || task.waitKind === 'permission') ? { state: 'working', waiting: undefined, waitKind: undefined, waitAt: undefined, waitOn: undefined, answered: undefined, question: undefined }
     : task.answered && task.state === 'working' ? { answered: undefined } : undefined
 const clearWait = async (store: PmStore, task: Task) => {
   const change = goneWait(task)
