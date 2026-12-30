@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { expect, it } from 'vitest'
 import { github } from '../shared/pm/examples'
 import { planSteps, type StepState } from '../shared/pm/steps'
@@ -6,12 +9,16 @@ import { cardOf, toHandle } from '../shared/pm/board'
 import { needsHumanDue, parseNeedsHuman } from '../shared/pm/needsHuman'
 import type { Task } from '../shared/pm/run'
 import { needsHumanTick } from '../server/utils/pmNeedsHuman'
+import { createPmStore } from '../server/utils/pmStore'
 
 const plan = planSteps(github, { type: 'simple' })
 const at = (i: number): StepState => ({ at: i, started: true, since: 1000, proofs: {}, rounds: {} })
 const task = (more: Partial<Task> = {}): Task =>
   ({ id: 'CO-1', project: 'CO', title: 'T', description: '', type: 'simple', state: 'working', step: at(1), createdAt: 1, ...more })
 const MIN = 60_000
+// The store's updateTask over a test's own rows.
+const updater = (get: (id: string) => Task, save: (t: Task, text?: string) => void) =>
+  async (id: string, change: (t: Task) => Task | null, log?: { text: string }) => { const next = change(get(id)); if (next) save(next, log?.text); return next }
 
 it('reads the kind and url a worker says, and clear', () => {
   expect(parseNeedsHuman('needs-human: passkey https://example.com/login')).toEqual({ kind: 'passkey', url: 'https://example.com/login' })
@@ -42,7 +49,7 @@ it('pushes the user each time it is due, once per slot, and drops a finished tas
   const all = [task({ needsHuman: { kind: 'login', at: 0, pushed: 0, step: 1 } }), task({ id: 'CO-2', needsHuman: { kind: 'pay', at: 0, pushed: 0, step: 5 }, step: { ...at(5), done: true } })]
   const store = {
     projects: async () => [], tasks: async () => all.map(t => saved.get(t.id) ?? t),
-    saveTask: async (t: Task) => { saved.set(t.id, t); return t }, logTask: async (t: Task) => { saved.set(t.id, t); return t },
+    updateTask: updater(id => saved.get(id) ?? all.find(t => t.id === id)!, (t) => { saved.set(t.id, t) }),
   }
   const sent: string[] = []
   const notify = async (t: Task, n: { pushed: number }, _s: string, again: boolean) => { sent.push(`${t.id}:${n.pushed}:${again}`); return 1 }
@@ -65,7 +72,7 @@ it('ends with its step: the card and the tick drop an ask said in an earlier ste
   expect(card.needsHuman).toBeUndefined()
   expect(card.yourTurn).toBeUndefined()
   const saved = new Map<string, Task>()
-  const store = { projects: async () => [], tasks: async () => [t], saveTask: async (x: Task) => x, logTask: async (x: Task) => { saved.set(x.id, x); return x } }
+  const store = { projects: async () => [], tasks: async () => [t], updateTask: updater(() => t, (x) => { saved.set(x.id, x) }) }
   await needsHumanTick(store as never, 99 * MIN, (async () => 1) as never)
   expect(saved.get('CO-1')!.needsHuman).toBeUndefined()
 })
@@ -77,7 +84,7 @@ it('ends the ask of an already parked task on the next tick; a task that is not 
   const logged: string[] = []
   const store = {
     projects: async () => [], tasks: async () => all.map(t => saved.get(t.id) ?? t),
-    saveTask: async (t: Task) => { saved.set(t.id, t); return t }, logTask: async (t: Task, _by: string, text: string) => { saved.set(t.id, t); logged.push(`${t.id}: ${text}`); return t },
+    updateTask: updater(id => saved.get(id) ?? all.find(t => t.id === id)!, (t, text) => { saved.set(t.id, t); if (text) logged.push(`${t.id}: ${text}`) }),
   }
   const sent: string[] = []
   await needsHumanTick(store as never, MIN, (async (t: Task) => { sent.push(t.id); return 1 }) as never)
@@ -85,4 +92,29 @@ it('ends the ask of an already parked task on the next tick; a task that is not 
   expect(logged).toEqual(['CO-1: needs a person: over (1password-cli-unlock)'])
   expect(saved.get('CO-2')?.needsHuman ?? all[1]!.needsHuman).toEqual(ask)
   expect(sent).toEqual([])
+})
+
+// The engine runs on its own timer: what it records during this pass stays.
+it('keeps a report recorded during the pass, and pushes no ask cleared meanwhile', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-needs-'))
+  try {
+    const store = createPmStore(dir)
+    await store.setEnabled(true)
+    const ask = { kind: 'login', at: 0, pushed: 0, step: 1 }
+    const sent: string[] = []
+    const run = (change: (t: Task) => Task) => needsHumanTick(store, 0, async (t) => { sent.push(t.id); return 1 },
+      async (t) => { await store.updateTask(t.id, change, { by: 'worker claude opus', text: 'work: reported' }); return true })
+    await store.saveTask(task({ needsHuman: ask }))
+    await run(t => ({ ...t, step: { ...t.step!, proofs: { work: { report: 'Done' } } } }))
+    const kept = (await store.task('CO-1'))!
+    expect(kept.step!.proofs.work).toEqual({ report: 'Done' })
+    expect(kept.log!.at(-1)!.text).toBe('work: reported')
+    expect(kept.needsHuman).toMatchObject({ pushed: 1, told: true })
+    expect(sent).toEqual(['CO-1'])
+
+    await store.saveTask(task({ needsHuman: ask }))
+    await run(t => ({ ...t, needsHuman: undefined }))
+    expect((await store.task('CO-1'))!.needsHuman).toBeUndefined()
+    expect(sent).toEqual(['CO-1'])
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
 })

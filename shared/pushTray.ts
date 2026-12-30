@@ -14,10 +14,11 @@ export interface TrayAlert { scope: string; id: string; issued: number; token: s
 export interface TraySummary { count: number; revision: string; members?: string[] }
 export interface LegacyTrayItem { tag: string; url: string }
 export type TrayItem = { alert: TrayAlert } | LegacyTrayItem
+// batchMembers: those of the ticket's batch still open. batchSize: how many it was sent with.
 export type TrayStatus =
   | { state: 'unknown' | 'foreign' }
   | { state: 'active' | 'resolved'; occurrence?: string }
-  | ({ state: 'summary'; private?: true; batchMembers?: string[] } & TraySummary)
+  | ({ state: 'summary'; private?: true; batchMembers?: string[]; batchSize?: number } & TraySummary)
 export interface TrayReply { scope?: string; items: TrayStatus[]; viewed?: string[]; acceptedViews?: number[] }
 export interface TrayRequest { endpoint: string; items: TrayItem[]; views?: TrayView[]; expectedScope?: string }
 

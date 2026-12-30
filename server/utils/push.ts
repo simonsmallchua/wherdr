@@ -248,7 +248,7 @@ export async function reconcilePushTray(
           if (batchMembers && original?.has(key)) batchMembers.push(id)
           return id
         })
-        return { ...summary, members, ...(batchMembers && { batchMembers }) }
+        return { ...summary, members, ...(original && { batchMembers, batchSize: original.size }) }
       }
       if (status.state !== 'active' && status.state !== 'resolved') return status
       const occurrence = codec.occurrence(scope, source)

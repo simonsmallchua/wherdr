@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createPmStore } from '../server/utils/pmStore'
 import { summaryTick } from '../server/utils/pmSummary'
 import { QUESTION_PROMPT, questionKey, TLDR_PROMPT } from '../shared/pm/summary'
 import { company } from '../shared/pm/examples'
@@ -43,8 +47,65 @@ function fakeStore(tasks: Task[]) {
     tasks: async () => [...byId.values()],
     task: async (id: string) => byId.get(id) ?? null,
     saveTask: async (t: Task) => { byId.set(t.id, t); return t },
+    updateTask: async (id: string, change: (t: Task) => Task | null) => {
+      const next = byId.has(id) ? change(byId.get(id)!) : null
+      if (next) byId.set(id, next)
+      return next
+    },
   } as unknown as PmStore
 }
+
+// The engine runs on its own timer: a report it records during a summary pass stays.
+describe('summaryTick beside the engine, on the real store', () => {
+  let dir = ''
+  beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-summary-')) })
+  afterEach(() => fs.rm(dir, { recursive: true, force: true }))
+
+  const question = 'Which port?'
+  async function setup(more: Partial<Task> = {}) {
+    const real = createPmStore(dir)
+    await real.setEnabled(true)
+    await real.saveTask({ ...task('CO-1'), ...more })
+    const store = { ...real, projects: fakeStore([]).projects, workflow: fakeStore([]).workflow } as PmStore
+    const report = () => real.updateTask('CO-1', t => ({ ...t, step: { ...t.step!, at: 1 } }), { by: 'worker claude opus', text: 'work: reported' })
+    const kept = async () => {
+      const t = (await real.task('CO-1'))!
+      expect(t.step!.at).toBe(1)
+      expect(t.log!.at(-1)!.text).toBe('work: reported')
+      return t
+    }
+    return { real, store, report, kept }
+  }
+
+  it('keeps a report recorded while the pace is read, the task still marked held', async () => {
+    const { store, report, kept } = await setup()
+    await summaryTick({ store, summarize: async () => 'x', pace: async () => { await report(); return held() } }, 5000)
+    expect((await kept()).tldrHeld).toBe(true)
+  })
+
+  it('keeps a report being recorded as the TL;DR is saved', async () => {
+    const { store, report, kept } = await setup()
+    let recorded: Promise<unknown> | undefined
+    await summaryTick({ store, summarize: async () => { recorded = report(); return 'Adds an export.' }, pace: go }, 5000)
+    await recorded
+    expect((await kept()).tldr?.text).toBe('Adds an export.')
+  })
+
+  it('keeps a report being recorded as a question\'s TL;DR is saved', async () => {
+    const { store, report, kept } = await setup({ state: 'waiting', waitKind: 'question', question })
+    let recorded: Promise<unknown> | undefined
+    await summaryTick({ store, summarize: async () => { recorded = report(); return 'It asks for a port.' }, pace: go }, 5000)
+    await recorded
+    expect((await kept()).questionTldr).toEqual({ key: questionKey(question), text: 'It asks for a port.', at: 5000 })
+  })
+
+  it('writes no TL;DR for a question answered meanwhile', async () => {
+    const { real, store } = await setup({ state: 'waiting', waitKind: 'question', question })
+    await summaryTick({ store, summarize: async () => { await real.updateTask('CO-1', t => ({ ...t, state: 'working', waitKind: undefined, question: undefined })); return 'late' }, pace: go }, 5000)
+    expect(await real.task('CO-1')).toMatchObject({ state: 'working' })
+    expect((await real.task('CO-1'))!.questionTldr).toBeUndefined()
+  })
+})
 
 describe('summaryTick (the TL;DR)', () => {
   it('sends the title, description, reports and files, masked, no file contents nor the Merge', async () => {

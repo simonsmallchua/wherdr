@@ -34,9 +34,9 @@ export async function summaryTick(deps: SummaryDeps, now = Date.now()) {
     // Held by the pace: the whole question shows alone meanwhile.
     if (!(await paced())) break
     const text = await (deps.summarize ?? haiku)(questionPrompt(task.title, task.question!)).then(cleanTldr, () => '')
-    const fresh = await deps.store.task(task.id)
     if (!text) failed.set(task.id, key)
-    else if (fresh?.question && questionKey(fresh.question) === key) await deps.store.saveTask({ ...fresh, questionTldr: { key, text, at: now } })
+    // Every save here is on the task as it is now: the engine may have recorded a report meanwhile.
+    else await deps.store.updateTask(task.id, x => (x.question && questionKey(x.question) === key ? { ...x, questionTldr: { key, text, at: now } } : null))
     return
   }
   for (const task of tasks) {
@@ -47,11 +47,10 @@ export async function summaryTick(deps: SummaryDeps, now = Date.now()) {
     if (!src || task.tldr?.key === src.key || failed.get(task.id) === src.key) continue
     const oldPrompt = !!task.tldr && !task.tldr.key.startsWith(`${TLDR_VERSION}|`) && !task.step?.done
     if (now - src.last > STALE && !oldPrompt) continue
-    if (!(await paced())) { if (!task.tldrHeld) await deps.store.saveTask({ ...task, tldrHeld: true }); continue }
+    if (!(await paced())) { if (!task.tldrHeld) await deps.store.updateTask(task.id, x => ({ ...x, tldrHeld: true })); continue }
     const text = await (deps.summarize ?? haiku)(tldrPrompt(src.input)).then(cleanTldr, () => '')
-    const fresh = await deps.store.task(task.id)
     if (!text) failed.set(task.id, src.key)
-    if (fresh) await deps.store.saveTask({ ...fresh, ...(text ? { tldr: { key: src.key, text, at: now } } : {}), tldrHeld: undefined })
+    await deps.store.updateTask(task.id, x => ({ ...x, ...(text ? { tldr: { key: src.key, text, at: now } } : {}), tldrHeld: undefined }))
     return // one per pass: the next waits for the next minute
   }
 }

@@ -48,11 +48,14 @@ export async function needsHumanTick(store: PmStore, now = Date.now(), notify: N
   for (const task of await store.tasks()) {
     const n = task.needsHuman
     if (!n) continue
-    if (!pendingNeedsHuman(task)) { await store.logTask({ ...task, needsHuman: undefined }, 'engine', `needs a person: over (${n.kind})`); continue }
+    // Written on the task as it is now, while its ask is still this one: the engine may have recorded a report meanwhile.
+    const note = (change: Partial<Task>, text?: string) =>
+      store.updateTask(task.id, t => (t.needsHuman?.at === n.at ? { ...t, ...change } : null), text ? { by: 'engine', text } : undefined)
+    if (!pendingNeedsHuman(task)) { await note({ needsHuman: undefined }, `needs a person: over (${n.kind})`); continue }
     if (!needsHumanDue(n, now)) continue
     const allowed = await allow(task).catch(() => false)
-    await store.saveTask({ ...task, needsHuman: { ...n, pushed: n.pushed + 1, ...(allowed ? { told: true as const } : {}) } })
-    if (!allowed) continue
+    const noted = await note({ needsHuman: { ...n, pushed: n.pushed + 1, ...(allowed ? { told: true as const } : {}) } })
+    if (!noted || !allowed) continue
     if (await notify(task, n, shownTaskId(projects, task.id), n.pushed > 0).catch(() => 0)) dropFinishes(task.id)
     // No device reached: told only if an earlier one did.
     else if (!n.told) await store.updateTask(task.id, t => t.needsHuman?.at === n.at ? { ...t, needsHuman: { ...t.needsHuman, told: undefined } } : null)

@@ -9,6 +9,7 @@ import { advanceTick } from '../server/utils/pmAdvance'
 import { userDecide } from '../server/utils/pmBoard'
 import { MACHINE_OFFLINE, MACHINE_PAUSED, RELEASE_IDLE_MS } from '../shared/pm/release'
 import { restartReview, watchAgents } from '../server/utils/pmWatchdog'
+import { mechanicTick } from '../server/utils/pmMechanic'
 import { AGENTLESS_MS, reviewRestarted } from '../shared/pm/watchdog'
 import { loginRestartText } from '../shared/pm/recovery'
 import { LABEL, STARTING_MS, type Task } from '../shared/pm/run'
@@ -60,6 +61,35 @@ describe('released agents start again', () => {
     await startTask(deps, 'WH-1')
     return { store, deps, env, starts: () => env.calls.filter(c => c[0] === 'terminal.run').length, log: async () => (await store.task('WH-1'))!.log!.map(e => e.text) }
   }
+
+  it('clearing its own hold keeps what was written on the task since the pass read it', async () => {
+    const { store, deps } = await setup()
+    await store.updateTask('WH-1', t => ({ ...t, held: 'Machine offline' }))
+    const readWorkflowSnapshot = (async (read: never) => {
+      const seen = await store.readWorkflowSnapshot(read)
+      await store.updateTask('WH-1', t => ({ ...t, tags: ['new'] }))
+      return seen
+    }) as typeof store.readWorkflowSnapshot
+    await watchAgents({ ...deps, store: { ...store, readWorkflowSnapshot } }, async () => [])
+    const t = (await store.task('WH-1'))!
+    expect(t.held).toBeUndefined()
+    expect(t.tags).toEqual(['new'])
+  })
+
+  it('noting an idle agent keeps what was written on the task while its terminal was read', async () => {
+    const { store, deps } = await setup()
+    let reads = 0
+    const call = async (method: string, p: Record<string, unknown>) => {
+      if (method !== 'terminal.get') return (deps.call as (m: string, p: unknown) => Promise<unknown>)(method, p)
+      const n = `read ${++reads}`
+      await store.updateTask('WH-1', t => ({ ...t, tags: [...(t.tags ?? []), n] }))
+      return { state: 'running', status: { state: 'idle' } }
+    }
+    await mechanicTick({ ...deps, call } as unknown as PmLaunchDeps)
+    const t = (await store.task('WH-1'))!
+    expect(t.idle).toBeGreaterThan(0)
+    expect(t.tags).toEqual(Array.from({ length: reads }, (_, i) => `read ${i + 1}`))
+  })
 
   it('a decision `pass` on a task whose agents were released starts the next step\'s worker', async () => {
     const { store, deps, starts, log } = await setup()

@@ -227,8 +227,8 @@ describe('tracked Web Push', () => {
     expect(reply.viewed).toHaveLength(2)
     const corrected = { state: 'summary', count: 2, revision: expect.any(String), members: reply.viewed }
     expect(reply.items).toEqual([
-      { ...corrected, batchMembers: [reply.viewed?.[0]] },
-      { ...corrected, batchMembers: [reply.viewed?.[1]] },
+      { ...corrected, batchMembers: [reply.viewed?.[0]], batchSize: 300 },
+      { ...corrected, batchMembers: [reply.viewed?.[1]], batchSize: 1 },
     ])
     expect(JSON.parse(privateRaw)).not.toHaveProperty('summary')
     fs.rmSync(path.join(dir, 'push-tray-batches'), { recursive: true })

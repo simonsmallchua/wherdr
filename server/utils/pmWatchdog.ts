@@ -91,7 +91,8 @@ export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: st
       // A hold the mechanic set (it cannot follow the task) is the mechanic's to clear; a correction's wait
       // for room, whose worker of the round before still runs, the launcher's (startCorrection).
       const correcting = !!plan && task.handoffWait !== undefined && task.handoffWait === correctionRound(plan, task.step)?.since && task.step!.told !== task.step!.since
-      if (task.held && task.state === 'working' && !task.reviewWait && !correcting && !isReadHold(task.held)) await store.saveTask({ ...task, held: undefined })
+      if (task.held && task.state === 'working' && !task.reviewWait && !correcting && !isReadHold(task.held))
+        await store.updateTask(task.id, x => (x.state === 'working' && x.held === task.held && !x.reviewWait ? { ...x, held: undefined } : null))
       continue
     }
     watches.set(task.id, watch)

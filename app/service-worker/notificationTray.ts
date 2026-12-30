@@ -96,6 +96,7 @@ function readStatus(value: unknown, scoped: boolean): TrayStatus {
     ...('private' in value && value.private === true ? { private: true } : {}),
     members: 'members' in value ? ids(value.members) : undefined,
     batchMembers: 'batchMembers' in value ? ids(value.batchMembers) : undefined,
+    batchSize: 'batchSize' in value && typeof value.batchSize === 'number' ? value.batchSize : undefined,
   } : UNKNOWN
 }
 
@@ -306,28 +307,49 @@ export function createNotificationTray(reg: TrayRegistration, origin: string, na
       const subset = current.data.summarySubset
       const wasFull = current.data.summaryFull || !subset
       if (subset && !status.members && !status.private) continue
+      // A private notification stays redacted, even if the setting has since
+      // been turned off. A newly enabled setting also redacts existing summaries.
+      const isPrivate = current.data.private === true || redacted(current.title, current.body, current.data.url)
       // Delivered while its decisions could not be read, and they changed since:
-      // only its own batch tells which ones it counts.
-      const unlisted = !subset && !!status.members && (current.data.summary?.revision ?? current.data.summaryRevision) !== status.revision
-      if (unlisted && !status.batchMembers) continue
+      // only its own batch can tell which ones it counts, and only a batch as
+      // large as its count (it can hold just the ones new at that time).
+      let known = current.data
+      if (!subset && status.members && (known.summary?.revision ?? known.summaryRevision) !== status.revision) {
+        if (!status.batchMembers || !known.summary || status.batchSize !== known.summary.count) {
+          // Keep what it was sent for: that revision may be recognized later.
+          if (status.private && !isPrivate) {
+            const data: NoticeData = { ...known, url: '/', private: true, delivery: crypto.randomUUID() }
+            try { await reg.showNotification('wherdr', options(current.tag, PRIVATE_BODY, data, true)) } catch { /* retried at the next check */ }
+          }
+          continue
+        }
+        known = { ...known, summarySubset: status.batchMembers }
+      }
       // An older verified batch can extend a still-visible partial notice
       // without becoming the delivery that owns that notice.
       const batch = older?.tag === current.tag && older.status.revision === status.revision ? older.status.batchMembers : undefined
       // Retain only this legacy group's already shown members or members of
       // another authenticated legacy delivery. New individual alerts stay separate.
       const surviving = status.members
-        && eligibleMembers(status, current.tag, alert.scope, evidence, unlisted ? { ...current.data, summarySubset: status.batchMembers } : current.data, batch ?? false).members
+        && eligibleMembers(status, current.tag, alert.scope, evidence, known, batch ?? false).members
       const full = wasFull || surviving?.length === status.count
       const count = surviving?.length ?? subset?.length ?? Math.min(status.count, current.data.summary?.count ?? status.count)
       if (!count) {
         current.close()
         continue
       }
-      // A private notification stays redacted, even if the setting has since
-      // been turned off. A newly enabled setting also redacts existing summaries.
-      if (current.data.private === true || redacted(current.title, current.body, current.data.url)) continue
-      if (!status.private && full === wasFull && current.data.summary?.count === count && current.data.summary?.revision === status.revision
-        && (!subset || !surviving || (subset.length === count && surviving.every(member => subset.includes(member))))) continue
+      // Its decisions are known for the first time: record them on the notice, as
+      // the revision or batch that tells them may be gone at the next check.
+      const learned = !subset && surviving
+      if (isPrivate) {
+        if (learned) {
+          const data: NoticeData = { ...current.data, summaryFull: true, summarySubset: surviving, delivery: crypto.randomUUID() }
+          try { await reg.showNotification(current.title, options(current.tag, current.body, data, true)) } catch { /* retried at the next check */ }
+        }
+        continue
+      }
+      const unchanged = !status.private && full === wasFull && current.data.summary?.count === count && current.data.summary?.revision === status.revision
+      if (unchanged && !learned && (!subset || !surviving || (subset.length === count && surviving.every(member => subset.includes(member))))) continue
       const exactMembers = surviving ?? subset
       const data: NoticeData = {
         url: status.private ? '/' : current.data.url, alert, delivery: crypto.randomUUID(),
@@ -338,7 +360,7 @@ export function createNotificationTray(reg: TrayRegistration, origin: string, na
       const title = status.private ? 'wherdr' : decisionTitle(count, current.title)
       try {
         const sameRevision = current.data.summary?.revision === status.revision
-        const body = status.private ? PRIVATE_BODY : !full && batch?.length && sameRevision ? current.body : ''
+        const body = status.private ? PRIVATE_BODY : (unchanged && learned) || (!full && batch?.length && sameRevision) ? current.body : ''
         await reg.showNotification(title, options(current.tag, body, data, true))
         if (!subset || surviving) await recordDisplay(current.tag, status.revision, data.summarySubset, evidence)
       } catch { /* don't replace the notice watermark for a failed correction */ }

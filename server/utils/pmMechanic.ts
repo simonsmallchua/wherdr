@@ -487,6 +487,8 @@ export async function noteIdle(deps: PmLaunchDeps, task: Task, plan: PlannedStep
   const step = awaitsHolder(open, plan) ? plan[task.step!.at] : undefined
   const holder = (step?.holder === 'worker' || step?.holder === 'reviewer') && taskRun(runs.filter(r => r.state !== 'ended' && r.terminal), task, step.holder)
   let idle: number | undefined
+  // On the task as it is now: what was written while its terminal was read stays.
+  const save = async () => (await deps.store.updateTask(task.id, x => ({ ...x, idle }))) ?? task
   if (holder) {
     const st = await deps.call<{ status?: string | { state?: string } }>('terminal.get', { terminal: holder.terminal }, 3000).catch(() => null)
     if (!st) return task
@@ -495,11 +497,10 @@ export async function noteIdle(deps: PmLaunchDeps, task: Task, plan: PlannedStep
     // A timeout in Your turn goes too when its agent is seen working, even if it was never seen idle
     // (the user wrote to it, the coordinator moved the task on, or the idle reading was lost meanwhile).
     if (s === 'working' && (task.idle !== undefined || task.step?.yourTurn?.reason === 'timeout')) {
-      const saved = await deps.store.saveTask({ ...task, idle })
-      return noteBack(deps.store, saved, plan, 'engine', `the ${step!.holder} is working again`, now)
+      return noteBack(deps.store, await save(), plan, 'engine', `the ${step!.holder} is working again`, now)
     }
   }
-  return idle === task.idle ? task : deps.store.saveTask({ ...task, idle })
+  return idle === task.idle ? task : save()
 }
 
 // doing: told each stage, for the log of a pass that outlasts its interval (server/plugins/pm.ts).

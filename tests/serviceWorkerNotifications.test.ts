@@ -522,7 +522,7 @@ describe('service worker notification tray', () => {
     h.reply({ ...summary(3, 'now'), members })
     await w.reconcile()
     expect(h.shown.get(tag)?.title).toBe('2 decisions wait for you')
-    h.reply({ ...summary(3, 'now'), members, batchMembers: [occurrenceA, occurrenceB] })
+    h.reply({ ...summary(3, 'now'), members, batchMembers: [occurrenceA, occurrenceB], batchSize: 2 })
     await w.reconcile()
     expect(h.shown.get(tag)?.title).toBe('2 decisions wait for you')
     h.reply({ ...summary(2, 'later'), members: [occurrenceB, occurrenceC], batchMembers: [occurrenceB] })
@@ -530,6 +530,72 @@ describe('service worker notification tray', () => {
     expect(h.shown.get(tag)?.title).toBe('1 decision waits for you')
     h.reply({ ...summary(1, 'last'), members: [occurrenceC], batchMembers: [] })
     await w.reconcile()
+    expect(h.shown.has(tag)).toBe(false)
+  })
+
+  it('keeps the count of a summary whose batch held only its new decisions, until none is open', async () => {
+    const h = harness()
+    const w = await h.start()
+    h.reply(unknown)
+    await w.push(message(20, { url: review, title: '3 decisions wait for you', body: 'Which port?', summary: summary(3, 'sent') }))
+    const sent = h.shown.get(tag)
+    const open = [occurrenceA, occurrenceB, occurrenceC, 'D'.repeat(22)]
+    h.reply({ ...summary(4, 'now'), members: open, batchMembers: [occurrenceC], batchSize: 1 })
+    await w.reconcile()
+    // Its new decision is settled: which others it counts is still not known.
+    h.reply({ ...summary(3, 'later'), members: open.filter(id => id !== occurrenceC), batchMembers: [], batchSize: 1 })
+    await w.reconcile()
+    expect(h.shown.get(tag)).toBe(sent)
+    h.reply(summary(0, 'none'))
+    await w.reconcile()
+    expect(h.shown.has(tag)).toBe(false)
+  })
+
+  it('redacts a summary whose decisions are not known, without losing what it was sent for', async () => {
+    const h = harness()
+    const w = await h.start()
+    h.reply(unknown)
+    await w.push(message(20, { url: review, title: '2 decisions wait for you', body: 'Which port?', summary: summary(2, 'sent') }))
+    const members = [occurrenceA, occurrenceB, occurrenceC]
+    h.reply({ ...summary(3, 'now'), members, private: true })
+    await w.reconcile()
+    expect(h.shown.get(tag)).toMatchObject({ title: 'wherdr', body: 'An agent needs you', data: { url: '/', private: true } })
+    expect(h.show.mock.calls.at(-1)?.[1]).toMatchObject({ silent: true, renotify: false })
+    h.reply({ ...summary(3, 'now'), members, private: true })
+    await w.reconcile()
+    expect(h.show).toHaveBeenCalledTimes(2)
+    // The revision it was sent for is back: its two decisions are known from now on.
+    h.reply({ ...summary(2, 'sent'), members: [occurrenceA, occurrenceB], private: true })
+    await w.reconcile()
+    h.reply({ ...summary(2, 'later'), members: [occurrenceB, occurrenceC], private: true })
+    await w.reconcile()
+    expect(h.shown.get(tag)).toMatchObject({ title: 'wherdr', body: 'An agent needs you' })
+    h.reply({ ...summary(1, 'last'), members: [occurrenceC], private: true })
+    await w.reconcile()
+    expect(h.shown.has(tag)).toBe(false)
+  })
+
+  it.each([
+    ['the revision it was sent for', { ...summary(2, 'sent'), members: [occurrenceA, occurrenceB] }],
+    ['its whole batch', { ...summary(3, 'now'), members: [occurrenceA, occurrenceB, occurrenceC], batchMembers: [occurrenceA, occurrenceB], batchSize: 2 }],
+  ])('remembers the decisions of a summary once %s tells them, after the batch expired', async (_name, known) => {
+    const h = harness()
+    const w = await h.start()
+    h.reply(unknown)
+    await w.push(message(20, { url: review, title: '2 decisions wait for you', body: 'Which port?', summary: summary(2, 'sent') }))
+    h.reply(known)
+    await w.reconcile()
+    expect(h.shown.get(tag)).toMatchObject({ title: '2 decisions wait for you', body: known.revision === 'sent' ? 'Which port?' : '' })
+    expect(h.show.mock.calls.at(-1)?.[1]).toMatchObject({ silent: true, renotify: false })
+    h.reply(known)
+    await w.reconcile()
+    expect(h.show).toHaveBeenCalledTimes(2)
+    const restarted = await h.start()
+    h.reply({ ...summary(2, 'later'), members: [occurrenceB, occurrenceC] })
+    await restarted.reconcile()
+    expect(h.shown.get(tag)?.title).toBe('1 decision waits for you')
+    h.reply({ ...summary(1, 'last'), members: [occurrenceC] })
+    await restarted.reconcile()
     expect(h.shown.has(tag)).toBe(false)
   })
 
