@@ -44,6 +44,7 @@ export interface Project {
   from?: { template: string, version: number }
   visibility?: RepoVisibility // public repository: guardrails for its coordinator and tasks
   archiveAfter?: number // days a done task stays in Done before it is archived, 0 never; missing: 7 (archive.ts)
+  rebuildableCleanup?: { days: number, since: number } // only tasks finished since this date; a repository's own setting, missing: off
   deleteBranch?: false // keep each task's remote branch after its merge; missing: deleted when safe (pmActions.ts)
   releaseIdleMinutes?: ReleaseIdle // minutes its tasks' idle agents are kept while the task waits for the user or in the merge queue before they are released, or 'never'; missing: 10 (release.ts). Its own, never a workspace's shared value
   throttlePercent?: number // no task of it starts on a machine whose memory use or load per core is at or above this % (throttle.ts); missing: off. Its own, never a workspace's shared value
@@ -64,7 +65,7 @@ export interface Project {
 }
 
 // template: a library template id or example:<id>, copied into the project's workflow.
-export type ProjectInput = Omit<Project, 'addedAt' | 'from' | 'label' | 'aliases' | 'kind' | 'group' | 'shared' | 'workspace' | 'overrides' | 'preferredMachine' | 'offlineFallback' | 'stopWoken'> & { template?: string }
+export type ProjectInput = Omit<Project, 'addedAt' | 'from' | 'label' | 'aliases' | 'kind' | 'group' | 'shared' | 'workspace' | 'overrides' | 'preferredMachine' | 'offlineFallback' | 'stopWoken' | 'rebuildableCleanup'> & { template?: string }
 export interface TemplateInfo { id: string, version?: number }
 // GET /api/pm/overview: the switch, projects and templates, never the tasks (the board reads those).
 export interface PmOverview {
@@ -85,7 +86,7 @@ export const isGitBranch = (b: string) => b !== '' && b !== '@' && !/[\x00-\x20\
 export const isTemplateId = (id: unknown): id is string => typeof id === 'string' && ID_RE.test(id)
 
 const KEY_HINT = '2 to 10 letters or digits, starting with a letter'
-export interface ProjectUpdate { name?: string, coordinatorName?: string, base?: string, key?: string, color?: ProjectColor, machines?: string[], clones?: Record<string, string>, paused?: string[], preferredMachine?: string, offlineFallback?: boolean, placement?: Strategy, branchName?: string, commitMessage?: string, onStateChange?: OnStateChange | '', archiveAfter?: number, deleteBranch?: boolean, releaseIdleMinutes?: ReleaseIdle, throttlePercent?: number | null, reach?: Reach[], instructionsFiles?: string[] | null, rootSkills?: boolean, stopWoken?: boolean | null }
+export interface ProjectUpdate { name?: string, coordinatorName?: string, base?: string, key?: string, color?: ProjectColor, machines?: string[], clones?: Record<string, string>, paused?: string[], preferredMachine?: string, offlineFallback?: boolean, placement?: Strategy, branchName?: string, commitMessage?: string, onStateChange?: OnStateChange | '', archiveAfter?: number, rebuildableCleanupAfter?: number, deleteBranch?: boolean, releaseIdleMinutes?: ReleaseIdle, throttlePercent?: number | null, reach?: Reach[], instructionsFiles?: string[] | null, rootSkills?: boolean, stopWoken?: boolean | null }
 
 // A project's coordinator is named after the project unless the user named it.
 export const projectCoordinatorName = (p: { name: string, coordinatorName?: string }) => p.coordinatorName || p.name
@@ -220,6 +221,10 @@ export function cleanProjectUpdate(raw: unknown): { update?: ProjectUpdate, erro
   if (o.archiveAfter !== undefined) {
     if (!(ARCHIVE_DAYS as readonly unknown[]).includes(o.archiveAfter)) errors.push({ path: 'archiveAfter', message: `one of ${ARCHIVE_DAYS.join(', ')} (0: never)` })
     else update.archiveAfter = o.archiveAfter as number
+  }
+  if (o.rebuildableCleanupAfter !== undefined) {
+    if (!(ARCHIVE_DAYS as readonly unknown[]).includes(o.rebuildableCleanupAfter)) errors.push({ path: 'rebuildableCleanupAfter', message: `one of ${ARCHIVE_DAYS.join(', ')} (0: off)` })
+    else update.rebuildableCleanupAfter = o.rebuildableCleanupAfter as number
   }
   if (o.releaseIdleMinutes !== undefined) {
     if (!isReleaseIdle(o.releaseIdleMinutes)) errors.push({ path: 'releaseIdleMinutes', message: `a whole number of minutes from 1 to ${MAX_RELEASE_IDLE_MIN}, or never` })

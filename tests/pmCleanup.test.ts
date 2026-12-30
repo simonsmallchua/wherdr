@@ -2,15 +2,18 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { cleanupOf, cleanupRefusal, factsRefusal, mergedByStep, mergedCommit, parseFacts, underRoot } from '../shared/pm/cleanup'
+import { describe, expect, it, vi } from 'vitest'
+import { cleanupOf, cleanupRefusal, factsRefusal, mergedByStep, mergedCommit, parseFacts, rebuildableDue, underRoot } from '../shared/pm/cleanup'
+import type { CoreInventory } from '../shared/coreInventory'
 import type { PlannedStep } from '../shared/pm/steps'
-import { TMP_DIR, agentEnv, taskPaths, tmpRefusal, type Run, type Task } from '../shared/pm/run'
+import { LABEL, TMP_DIR, agentEnv, taskPaths, tmpRefusal, type Run, type Task } from '../shared/pm/run'
 import { github } from '../shared/pm/examples'
 import { createPmStore } from '../server/utils/pmStore'
-import { TMP_MAX, shortTmp } from '../server/utils/pmHome'
-import { TMP_SCRIPT } from '../server/utils/pmLaunch'
-import { REMOVING, WORKTREE_PROBE_SCRIPT, WORKTREE_REMOVE_SCRIPT, cleanTask } from '../server/utils/pmCleanup'
+import { TMP_MAX, pmDir, shortTmp } from '../server/utils/pmHome'
+import { TMP_SCRIPT, holdStart } from '../server/utils/pmLaunch'
+import { prepareWorktree } from '../server/utils/pmDeps'
+import { REMOVING, WORKTREE_PROBE_SCRIPT, WORKTREE_REMOVE_SCRIPT, cleanTask, sweepWorktrees } from '../server/utils/pmCleanup'
+import { REBUILDABLE_REMOVE_SCRIPT } from '../server/utils/pmRebuildable'
 
 const root = '/home/user/.wherdr/pm/worktrees'
 const task = (step: Partial<NonNullable<Task['step']>> = {}): Task => ({
@@ -237,6 +240,209 @@ describe('a worktree an earlier removal left halfway, in a temporary folder', ()
       expect(fs.existsSync(path.join(wt3, 'b.txt'))).toBe(true)
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
    }, 30_000)
+})
+
+describe('delayed rebuildable folder cleanup', () => {
+  const day = 86_400_000
+
+  it('uses the actual finish, cutoff and age, never a later archive or log, or a task awaiting the user', () => {
+    const t = { ...task({ done: true }), log: [{ at: 3 * day, by: 'engine', text: 'worktree kept' }], archived: 3 * day }
+    const policy = { days: 1, since: day }
+    expect(rebuildableDue(t, policy, 4 * day)).toBeUndefined()
+    const done: Task = { ...t, marks: [{ done: true, at: day, step: t.step!.at }] }
+    expect(rebuildableDue(done, { days: 0, since: day }, 4 * day)).toBeUndefined()
+    expect(rebuildableDue(done, { ...policy, since: day + 1 }, 4 * day)).toBeUndefined()
+    expect(rebuildableDue(done, policy, 2 * day - 1)).toBeUndefined()
+    expect(rebuildableDue(done, policy, 2 * day)).toBe(day)
+    expect(rebuildableDue({ ...done, step: { ...done.step!, since: undefined } }, policy, 2 * day)).toBeUndefined()
+    expect(rebuildableDue({ ...done, state: 'waiting' }, policy, 2 * day)).toBeUndefined()
+  })
+
+  it('keeps open or reopening worktrees, then only removes shared folders and the normal setup restores them', async () => {
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pm-rebuildable-sweep-')))
+    const machine = 'host-a'
+    let now = 2 * day, duringInventory: (() => Promise<void>) | undefined
+    let terminals: CoreInventory['terminals'] | undefined = []
+    let historicalState: string | undefined = 'finished', checkStarts: (() => void) | undefined
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd, encoding: 'utf8' }).trim()
+    const call = async <T>(method: string, p: object): Promise<T> => {
+      if (method === 'terminal.list') {
+        if (duringInventory) await duringInventory()
+        if (!terminals) throw new Error('no terminal inventory')
+        return { terminals, machines: [{ name: machine, state: 'connected' }] } as T
+      }
+      if (method === 'terminal.get' && 'terminal' in p && p.terminal === `${machine}/t1`) return { state: historicalState } as T
+      if (method !== 'machine.exec' || !('argv' in p) || !Array.isArray(p.argv)) throw new Error(`Unexpected ${method}`)
+      const [bin, ...args] = p.argv as string[]
+      if (args[1] === REBUILDABLE_REMOVE_SCRIPT) checkStarts?.()
+      const r = spawnSync(bin!, args, { env: { ...process.env, HOME: home } })
+      return { code: r.status, stdout: r.stdout.toString('base64') } as T
+    }
+    try {
+      const repo = path.join(home, 'repo'), store = createPmStore(path.join(home, 'data'))
+      const deps: Parameters<typeof cleanTask>[0] = {
+        store, call, machines: () => [{ key: machine, label: machine, local: false, status: 'online', error: null }],
+      }
+      git(home, 'init', '-q', '-b', 'main', 'repo')
+      fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\nvendor/deps/\n')
+      git(repo, 'add', '.gitignore')
+      git(repo, 'commit', '-qm', 'init')
+      await store.setEnabled(true)
+      await store.addProject({ key: 'CO', machine, path: repo, base: 'main' }, async (_m, p) => p)
+      await store.updateProject('CO', { rebuildableCleanupAfter: 1 })
+      await store.saveWorkflow('CO', {
+        ...github, worktree: { share: ['vendor/deps'], command: "mkdir -p vendor/deps && printf '%s' installed > vendor/deps/dependency" },
+      })
+      const t = await store.addTask({ project: 'CO', title: 'Fix', type: 'simple' })
+      const at = taskPaths(home, t.id, undefined, pmDir()), flow = (await store.workflow('CO'))!
+      git(repo, 'worktree', 'add', '-qb', at.branch, at.worktree)
+      const setup = () => prepareWorktree(deps, undefined, repo, at.worktree, flow)
+      const dep = path.join(at.worktree, 'vendor/deps/dependency')
+      const stays = async (why: string) => {
+        await sweepWorktrees(deps)
+        expect(fs.readFileSync(dep, 'utf8'), why).toBe('installed')
+      }
+      checkStarts = () => {
+        for (const role of ['worker', 'reviewer'] as const) {
+          const release = holdStart(t.id, role, 'fixture launch')
+          release?.()
+          expect(release, `${role} start during removal`).toBeUndefined()
+        }
+      }
+      const notes = path.join(at.worktree, 'notes.txt'), local = path.join(at.worktree, 'node_modules', 'keep')
+      expect((await setup()).failed).toBeUndefined()
+      expect(fs.readFileSync(dep, 'utf8')).toBe('installed')
+      fs.writeFileSync(notes, 'uncommitted work')
+      fs.mkdirSync(path.dirname(local))
+      fs.writeFileSync(local, 'not shared')
+      const worker: Run = { id: 'run-finished', task: t.id, role: 'worker', program: 'claude', model: 'opus', machine, ...at, terminal: `${machine}/t1`, attempt: 1, state: 'ended', startedAt: now }
+      await store.saveRun(worker)
+      const step = { at: 5, started: true, since: now, done: true, proofs: {}, rounds: {} } as NonNullable<Task['step']>
+      await store.saveTask({ ...t, run: worker.id, state: 'working', step })
+
+      await stays('before the delay')
+      now += day
+      let other!: Task
+      duringInventory = async () => {
+        duringInventory = undefined
+        other = await store.addTask({ project: 'CO', title: 'Continue', type: 'simple', fromBranch: at.branch })
+      }
+      await stays('an open branch continuation appeared during inventory')
+      await store.updateTask(other.id, fresh => ({ ...fresh, fromBranch: undefined }))
+      await store.saveRun({ ...worker, id: 'run-continuation', task: other.id, branch: 'different-branch', terminal: undefined })
+      await stays('an open continuation uses the worktree, not the branch')
+      expect((await store.task(t.id))!.log?.filter(e => e.text.includes('another task uses'))).toHaveLength(1)
+      await store.removeTask(other, 'user', 'removed')
+
+      const release = holdStart(t.id, 'worker', 'fixture launch')!
+      try { await stays('another start holds the task') } finally { release() }
+
+      const shell = { address: `${machine}/t2`, cwd: home, state: 'running' }
+      for (const [why, list] of [
+        ['inventory unavailable', undefined],
+        ['terminal cwd', [{ ...shell, cwd: at.worktree }]],
+        ['foreground cwd', [{ ...shell, foreground: { argv: [], cwd: path.join(at.worktree, 'vendor') } }]],
+        ['labelled shell that cd-ed away', [{ ...shell, labels: { [LABEL.task]: t.id } }]],
+      ] satisfies [string, CoreInventory['terminals'] | undefined][]) {
+        terminals = list
+        await stays(why)
+      }
+      terminals = []
+      for (historicalState of ['running', undefined]) await stays(`unlisted terminal says ${historicalState ?? 'nothing'}`)
+      historicalState = 'finished'
+
+      duringInventory = async () => { await store.updateProject('CO', { rebuildableCleanupAfter: 3 }) }
+      await stays('latest project delay')
+      now += 2 * day
+      duringInventory = async () => { await store.saveWorkflow('CO', { ...flow, worktree: { ...flow.worktree, share: [] } }) }
+      await stays('latest share list')
+      duringInventory = undefined
+      await store.saveWorkflow('CO', flow)
+
+      await sweepWorktrees(deps)
+      await sweepWorktrees(deps)
+      expect(fs.existsSync(dep)).toBe(false)
+      expect(fs.readFileSync(notes, 'utf8')).toBe('uncommitted work')
+      expect(fs.readFileSync(local, 'utf8')).toBe('not shared')
+      expect(git(at.worktree, 'branch', '--show-current')).toBe(at.branch)
+      expect((await store.task(t.id))!.log?.filter(e => e.text.includes('Removed rebuildable folder: vendor/deps'))).toHaveLength(1)
+      expect((await setup()).failed).toBeUndefined()
+      expect(fs.readFileSync(dep, 'utf8')).toBe('installed')
+
+      duringInventory = async () => {
+        duringInventory = undefined
+        await store.updateTask(t.id, fresh => ({ ...fresh, state: 'waiting', waiting: 'reopened', step: { ...step, done: undefined } }))
+      }
+      await stays('the task reopened during inventory')
+      expect(await store.task(t.id)).toMatchObject({ state: 'waiting', waiting: 'reopened' })
+
+      // The store's original done mark is frozen even if another run finished since.
+      const newer = { ...worker, id: 'run-newer', startedAt: now }
+      await store.saveRun(newer)
+      await store.updateTask(t.id, fresh => ({ ...fresh, run: newer.id, state: 'working', waiting: undefined, step }))
+      await stays('a newer run followed the original done mark')
+    } finally {
+      clock.mockRestore()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('after a move, only clears due shared folders on later retained machines', async () => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pm-rebuildable-moved-')))
+    const hosts = ['moved-a', 'moved-b', 'moved-c']
+    const machines = hosts.map(key => ({ key, label: key, local: false, status: 'online' as const, error: null }))
+    const store = createPmStore(path.join(base, 'data'))
+    let now = 2 * day
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd, encoding: 'utf8' })
+    const deps: Parameters<typeof cleanTask>[0] = {
+      store, machines: () => machines, call: async <T>(method: string, p: object): Promise<T> => {
+        if (method === 'terminal.list') return { terminals: [], machines: hosts.map(name => ({ name, state: 'connected' })) } as T
+        if (method !== 'machine.exec' || !('argv' in p) || !Array.isArray(p.argv) || !('on' in p) || typeof p.on !== 'string') throw new Error(`Unexpected ${method}`)
+        const [bin, ...args] = p.argv as string[]
+        const r = spawnSync(bin!, args, { env: { ...process.env, HOME: path.join(base, p.on) } })
+        return { code: r.status, stdout: r.stdout.toString('base64') } as T
+      },
+    }
+    try {
+      const repos = hosts.map(h => path.join(base, h, 'repo'))
+      await store.setEnabled(true)
+      await store.addProject({ key: 'CO', machine: hosts[0]!, path: repos[0]!, base: 'main' }, async (_m, p) => p)
+      await store.updateProject('CO', { rebuildableCleanupAfter: 1, machines: hosts.slice(1), clones: { [hosts[1]!]: repos[1]!, [hosts[2]!]: repos[2]! } })
+      await store.saveWorkflow('CO', { ...github, worktree: { share: ['deps'] } })
+      const t = await store.addTask({ project: 'CO', title: 'Moved', type: 'simple' })
+      const paths = []
+      for (const [i, machine] of hosts.entries()) {
+        const home = path.join(base, machine), repo = repos[i]!
+        fs.mkdirSync(home)
+        git(home, 'init', '-q', '-b', 'main', 'repo')
+        fs.writeFileSync(path.join(repo, '.gitignore'), 'deps/\n')
+        git(repo, 'add', '.gitignore')
+        git(repo, 'commit', '-qm', 'init')
+        const at = taskPaths(home, t.id, undefined, pmDir())
+        git(repo, 'worktree', 'add', '-qb', at.branch, at.worktree)
+        fs.mkdirSync(path.join(at.worktree, 'deps'))
+        if (i !== 1) fs.writeFileSync(path.join(at.worktree, 'notes.txt'), machine)
+        await store.saveRun({ id: `run-${i}`, task: t.id, role: 'worker', program: 'claude', model: 'opus', machine, ...at, attempt: 1, state: 'ended', startedAt: now - 3 + i })
+        paths.push(at.worktree)
+      }
+      await store.saveTask({ ...t, run: 'run-2', state: 'working', step: { at: 5, started: true, since: now, done: true, proofs: {}, rounds: {} } })
+
+      const depsExist = () => paths.map(wt => fs.existsSync(path.join(wt, 'deps')))
+      await cleanTask(deps, t.id)
+      expect(depsExist()).toEqual([true, true, true])
+      now += day
+      await cleanTask(deps, t.id)
+      expect(depsExist()).toEqual([false, true, false])
+      expect(paths.map(wt => fs.existsSync(path.join(wt, '.git')))).toEqual([true, true, true])
+      expect(fs.readFileSync(path.join(paths[2]!, 'notes.txt'), 'utf8')).toBe('moved-c')
+      expect((await store.task(t.id))?.cleanup).toEqual({ skipped: 'moved-a: 1 uncommitted change' })
+    } finally {
+      clock.mockRestore()
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  }, 15_000)
 })
 
 describe('the agents\' temp folder', () => {

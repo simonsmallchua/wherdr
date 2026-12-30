@@ -55,6 +55,9 @@ export class DemoPm {
       case '/api/alfred': return ok({ name: 'Alfred', program: 'claude', ran: 'claude', terminal: P.ALFRED_AT })
       case '/api/pm/coordinators': return ok(this.coordinators())
       case '/api/pm/overview': return ok({ enabled: true, projects: this.projects, templates: [{ id: 'standard', version: 1 }] })
+      case '/api/pm/project': return this.projects.some(p => p.key === q.get('key'))
+        ? ok({ workflow: P.TEMPLATE, log: [] })
+        : { status: 404, body: { error: 'Project not found' } }
       case '/api/pm/board': return ok(q.get('view') === 'summary' ? summaryOf(this.board(), this.clock.now(), true, q.get('cards')) : this.board())
       case '/api/pm/archived': return ok({ card: this.board().cards.find(c => c.id === q.get('id')) ?? null })
       case '/api/pm/handle': return ok(toHandle(this.board().cards))

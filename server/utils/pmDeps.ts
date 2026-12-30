@@ -186,7 +186,7 @@ printf '\\ndone\\n'`
 const TAIL_SCRIPT = 'tail -n 20 "$(git -C "$1" rev-parse --absolute-git-dir)/wherdr-setup.log"'
 
 // No share list: node_modules, said nothing of in a project without the lockfile.
-const shareOf = (w: WorktreeSetup) => w.share ?? ['node_modules']
+export const shareOf = (w: WorktreeSetup) => w.share ?? ['node_modules']
 const lockOf = (w: WorktreeSetup) => w.lockfile || 'package-lock.json'
 const toSay = (r: SetupResult, w: WorktreeSetup) => (w.share ? r.notShared : r.notShared.filter(x => !x.why.startsWith('no ')))
 

@@ -355,12 +355,20 @@ export function runOn(deps: Pick<CoreAdminDeps, 'machines'>, run: Pick<Run, 'mac
 // same one, from anywhere (user, coordinator, the engine's chain, a held start,
 // a revive), is refused while the first runs, never run beside it; a start
 // hung past 10 minutes no longer holds it (pmHold.ts).
-const starting = new Holds('start of', 10 * 60_000)
+export const START_HOLD_MS = 10 * 60_000
+const starting = new Holds('start of', START_HOLD_MS)
 export async function oneStart<T>(task: string, role: Run['role'], fn: () => Promise<T>): Promise<T> {
-  const release = starting.take(`${task} ${role}`, `the ${role}'s start`)
+  const release = holdStart(task, role, `the ${role}'s start`)
   if (!release) throw new HerdrError('busy', `The ${role} of ${task} is already starting`)
   try { return await fn() } finally { release() }
 }
+
+// Cleanup can hold a task's agent starts, or skip it while one starts.
+export const holdStart = (task: string, role: Run['role'], what: string) => starting.take(`${task} ${role}`, what)
+
+// The branch when not taking over a remote branch; taskPaths supplies the old default.
+export const worktreeBranch = (p: Project | undefined, task: Task) =>
+  task.branch || (p && !task.run ? branchFor(p.branchName, { ...task, id: shownTaskId([p], task.id) }) : undefined)
 
 // A worker run of the task whose terminal still runs: a new one would share its worktree.
 async function liveWorker(deps: PmLaunchDeps, id: string) {
@@ -442,10 +450,10 @@ async function machineHold(deps: PmLaunchDeps, task: Task, machine: string, now 
 type StartOpts = { handover?: string, revive?: true, moving?: true, on?: string, startOn?: string, by?: string, anyway?: true, resume?: { session: string, text?: string, program?: string, agent?: string, model?: string, only?: true }, correction?: CorrectionRound, handoff?: string | true }
 export const AGENT_CHANGED = 'the task\'s agent or model was changed'
 export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts = {}): Promise<Task> {
-  return oneStart(String(id), 'worker', async () => {
-    const { store } = deps
-    const task = await store.task(id)
-    if (!task) throw new HerdrError('not_found', 'Unknown task')
+  const { store } = deps
+  const task = await store.task(id)
+  if (!task) throw new HerdrError('not_found', 'Unknown task')
+  return oneStart(task.id, 'worker', async () => {
     return store.withWorkflowPlan(task.project, async () => {
       const before = await store.task(task.id)
       if (!before) throw new HerdrError('not_found', 'Unknown task')
@@ -550,7 +558,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   if (at && at.code !== 0) return wait(store, task, startMissing(start!, at.code === 2 ? '' : at.out.split('\n').slice(-2).join(' ') || 'timeout'))
   const startRef = at ? at.out.trim().split('\n').pop() || start : start
   // Named at the first start (a task started before has task/<id>): a later title, tag or template change leaves it alone.
-  const paths = taskPaths(home, task.id, task.branch || (cont ? task.fromBranch : task.run ? undefined : branchFor(p.branchName, { ...task, id: shownTaskId([p], task.id) })), pmDir())
+  const paths = taskPaths(home, task.id, cont ? task.fromBranch : worktreeBranch(p, task), pmDir())
   // Recorded at the first start: changing the project's branch later leaves this task alone.
   const started = startBase(t, task, p)
   if (started.fromWorkflow) await noteWorkflowBase(store, p.key, started.base!)

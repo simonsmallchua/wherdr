@@ -1166,6 +1166,14 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
         let saved: Project = { ...kept, ...memberOverrides(p, update), ...renamed(p, next), ...(update.name ? { name: update.name } : {}), ...ownName, ...(base ? { base } : {}), ...(branchName ? { branchName } : {}), ...ownMessage, ...(update.color ? { color: update.color } : {}), ...(placement && placement !== 'strongest' ? { placement } : {}), ...(update.archiveAfter !== undefined ? { archiveAfter: update.archiveAfter } : {}), ...(update.offlineFallback !== undefined ? { offlineFallback: update.offlineFallback } : {}), ...(preferred !== undefined ? { preferredMachine: preferred } : {}), ...(keepBranch ? { deleteBranch: false as const } : {}), ...(releaseIdle !== undefined && releaseIdle !== DEFAULT_RELEASE_IDLE_MIN ? { releaseIdleMinutes: releaseIdle } : {}), ...(reach.length ? { reach } : {}), ...instr, ...sharedMessage }
         if (update.throttlePercent === null) delete saved.throttlePercent
         else if (update.throttlePercent !== undefined) saved.throttlePercent = update.throttlePercent
+        // Enabling or shortening the delay applies only to tasks that finish from now on.
+        const days = update.rebuildableCleanupAfter
+        if (days === 0) delete saved.rebuildableCleanup
+        else if (days !== undefined) {
+          const old = p.rebuildableCleanup
+          const since = old && old.days > 0 && days >= old.days && Number.isFinite(old.since) ? old.since : Date.now()
+          saved.rebuildableCleanup = { days, since }
+        }
         if (update.stopWoken === null) delete saved.stopWoken
         else if (update.stopWoken !== undefined) saved.stopWoken = update.stopWoken
         // A workspace's root skills: only None is kept (rootSkills: false).

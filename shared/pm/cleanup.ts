@@ -3,6 +3,9 @@
 // worktree may go and why not; server/utils/pmCleanup.ts runs git.
 import type { Run, Task } from './run'
 import type { PlannedStep } from './steps'
+import type { Project } from './project'
+import { ARCHIVE_DAYS } from './archive'
+import { movingNow } from './move'
 
 export type Cleanup = 'worktree+branch' | 'worktree'
 
@@ -10,6 +13,19 @@ export type Cleanup = 'worktree+branch' | 'worktree'
 // nothing landed it (archived, or marked done where it stood).
 export const cleanupOf = (task: Task): Cleanup | undefined =>
   !task.step?.done ? undefined : task.step.abandoned || task.step.markedDone ? 'worktree' : 'worktree+branch'
+
+export const closedForRebuildableCleanup = (task: Task) =>
+  !!task.step?.done && task.state !== 'waiting' && !task.stopped && !task.parked && !movingNow(task)
+
+// The done mark is the finish, not a later archive or a line added by cleanup itself.
+export function rebuildableDue(task: Task, policy: Project['rebuildableCleanup'], now: number): number | undefined {
+  if (!policy?.days || !Number.isFinite(policy.since) || !ARCHIVE_DAYS.some(d => d === policy.days)
+    || !closedForRebuildableCleanup(task) || task.cleanup?.done) return
+  const since = task.step?.since
+  if (since === undefined || !Number.isFinite(since)) return
+  const mark = task.marks?.at(-1)
+  if (mark?.done && Number.isFinite(mark.at) && mark.at >= since && mark.at >= policy.since && now - mark.at >= policy.days * 86_400_000) return mark.at
+}
 
 // The steps that merge a task's PR, and whether one of them proved it merged.
 export const MERGE_KINDS = ['github.merge', 'bitbucket.merge', 'git.verify-merged']

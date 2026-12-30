@@ -62,6 +62,62 @@ if [ -n "$pids" ]; then
   echo "killed $(echo $pids | wc -w | tr -d ' ')"
 fi`
 
+// Finds a process whose working folder, open files or mappings are under $1, or
+// under a bind-mounted alias of it, without killing it. As in KILL_UNDER, one
+// the system will not show is skipped; when none can be read, nothing is known.
+export const PATH_USERS = String.raw`path_users() {
+  perl -e '
+    my ($os, $dir) = @ARGV;
+    my ($seen, %paths) = (0, $dir => 1);
+    sub unknown { print "could not inspect processes\n"; exit 2 }
+    sub under { $_[0] eq $_[1] || index($_[0], $_[1] eq "/" ? "/" : "$_[1]/") == 0 }
+    sub used {
+      my ($pid, $path) = @_;
+      return unless defined $path && $path =~ m{^/};
+      $seen = 1;
+      $path =~ s/ \(deleted\)$//;
+      return unless grep { under($path, $_) } keys %paths;
+      print "a process is using the worktree (PID $pid)\n"; exit 1;
+    }
+    if ($os eq "Darwin") {
+      open my $list, "-|", "lsof -nP -Fpn 2>/dev/null" or unknown();
+      my $pid;
+      while (<$list>) { if (/^p(\d+)/) { $pid = $1 } elsif (/^n(.*)/) { used($pid, $1) } }
+      $seen or unknown();
+      exit 0;
+    }
+    # Compare mount roots on each filesystem to find bind-mounted aliases.
+    sub rebase {
+      my ($path, $from, $to) = @_;
+      my $rest = substr($path, length $from) =~ s{^/}{}r;
+      return length $rest ? ($to eq "/" ? "" : $to) . "/$rest" : $to;
+    }
+    open my $info, "<", "/proc/self/mountinfo" or unknown();
+    my ($base, @mounts);
+    while (<$info>) {
+      my ($dev, $root, $point) = /^\d+ \d+ (\d+:\d+) (\S+) (\/\S*) / or unknown();
+      s/\\(040|011|012|134)/chr(oct($1))/eg for $root, $point;
+      push @mounts, [$dev, $root, $point];
+      $base = $mounts[-1] if under($dir, $point) && (!$base || length $point > length $base->[2]);
+    }
+    $base or unknown();
+    for my $region ([$base->[0], rebase($dir, $base->[2], $base->[1])], grep { under($_->[2], $dir) } @mounts) {
+      my ($dev, $root) = @$region;
+      for my $m (grep { $_->[0] eq $dev } @mounts) {
+        $paths{rebase($root, $m->[1], $m->[2])} = 1 if under($root, $m->[1]);
+        $paths{$m->[2]} = 1 if under($m->[1], $root);
+      }
+    }
+    for my $p (glob "/proc/[0-9]*") {
+      my $pid = substr $p, 6;
+      used($pid, readlink $_) for "$p/cwd", glob "$p/fd/*";
+      open my $maps, "<", "$p/maps" or next;
+      while (<$maps>) { used($pid, $1) if /^(?:\S+ +){5}(.+)$/ }
+    }
+    $seen or unknown();
+  ' -- "$platform" "$1"
+}`
+
 // ps's elapsed time, [[dd-]hh:]mm:ss → seconds.
 export function seconds(etime: string) {
   const [d, rest] = etime.includes('-') ? etime.split('-') : ['0', etime]

@@ -3,7 +3,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPmStore } from '../server/utils/pmStore'
 import { ALFRED_TOKEN_FILE, issueAlfredToken, issueToken } from '../server/utils/pmCoordinator'
 import { guardsAuthor, projectView, resetMemberWorkflow, saveProjectGuards, saveProjectWorkflow, updateProject } from '../server/utils/pmProject'
@@ -23,7 +23,10 @@ beforeEach(async () => {
   await fs.writeFile(store.files.projects, JSON.stringify({ v: 1, projects: [{ key: 'CO', name: 'Company', machine: '', path: '/src/co', addedAt: 1 }] }))
   await store.setTemplate('CO', 'example:company')
 })
-afterEach(() => fs.rm(dir, { recursive: true, force: true }))
+afterEach(() => {
+  vi.useRealTimers()
+  return fs.rm(dir, { recursive: true, force: true })
+})
 
 describe('machineNamed', () => {
   it('finds an allowed machine by its name in any case, or its key; another is refused with the allowed ones', () => {
@@ -96,6 +99,37 @@ describe('project settings', () => {
     expect((await store.workflow('CO'))!.worktree).toBeUndefined()
     expect((await updateProject(store, 'CO', { base: '' })).project).not.toHaveProperty('base')
     await expect(updateProject(store, 'CO', { base: 'a..b' })).rejects.toThrow('base: invalid branch name')
+  })
+
+  it('applies rebuildable cleanup from enable or shortening, preserves its start on an increase or repeat, and removes it when off', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1000 })
+    const set = (days: number) => updateProject(store, 'CO', { rebuildableCleanupAfter: days })
+    expect(await store.project('CO')).not.toHaveProperty('rebuildableCleanup')
+    expect((await set(7)).project.rebuildableCleanup).toEqual({ days: 7, since: 1000 })
+    vi.setSystemTime(2000)
+    expect((await set(14)).project.rebuildableCleanup).toEqual({ days: 14, since: 1000 })
+    expect((await set(14)).project.rebuildableCleanup).toEqual({ days: 14, since: 1000 })
+    await set(3)
+    expect((await createPmStore(dir).project('CO'))?.rebuildableCleanup).toEqual({ days: 3, since: 2000 })
+    await set(0)
+    expect(await createPmStore(dir).project('CO')).not.toHaveProperty('rebuildableCleanup')
+    vi.setSystemTime(3000)
+    expect((await set(7)).project.rebuildableCleanup).toEqual({ days: 7, since: 3000 })
+  })
+
+  it('starts the cleanup delay at the first save when the stored policy has no start', async () => {
+    const project = await store.project('CO')
+    await fs.writeFile(store.files.projects, JSON.stringify({ v: 1, projects: [{ ...project, rebuildableCleanup: { days: 7 } }] }))
+    vi.useFakeTimers({ toFake: ['Date'], now: 2000 })
+    const { project: saved } = await updateProject(store, 'CO', { rebuildableCleanupAfter: 7 })
+    expect(saved.rebuildableCleanup).toEqual({ days: 7, since: 2000 })
+  })
+
+  it('refuses non-preset cleanup delays and coordinator changes', async () => {
+    await expect(updateProject(store, 'CO', { rebuildableCleanupAfter: 2 })).rejects.toThrow('rebuildableCleanupAfter: one of')
+    const coordinator = await issueToken(store, 'CO')
+    await expect(updateProject(store, 'CO', { rebuildableCleanupAfter: 7 }, `Bearer ${coordinator}`)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(await store.project('CO')).not.toHaveProperty('rebuildableCleanup')
   })
 
   it('names its coordinator after the project unless the user named it; a rename follows only then', async () => {
@@ -172,5 +206,16 @@ describe('a member project\'s sheet', () => {
     await updateProject(store, 'PAY', { prefs: {} })
     expect(await store.project('PAY')).toMatchObject({ overrides: ['base'] })
     expect((await store.workflow('PAY'))?.prefs).toEqual({ agent: 'claude', model: 'opus' })
+  })
+
+  it('lets a member set its own rebuildable cleanup without a workspace-wide policy', async () => {
+    const ok = async (_m: string, f: string) => ({ path: f, git: !f.endsWith('work') })
+    await store.addProject({ key: 'WS', name: 'Work', machine: '', path: '~/work', kind: 'workspace' }, ok)
+    await store.addProject({ key: 'PAY', machine: '', path: '~/work/payroll-api', workspace: 'WS' }, ok)
+    await expect(updateProject(store, 'WS', { rebuildableCleanupAfter: 7 })).rejects.toThrow('Only a repository project')
+    await updateProject(store, 'PAY', { rebuildableCleanupAfter: 3 })
+    expect(await store.project('PAY')).toMatchObject({ rebuildableCleanup: { days: 3 } })
+    expect(await store.project('WS')).not.toHaveProperty('rebuildableCleanup')
+    expect(await store.project('PAY')).not.toHaveProperty('overrides')
   })
 })
