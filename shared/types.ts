@@ -4,6 +4,7 @@ import type { CodexStatus } from './codexStatus'
 import type { MaxSessionDays } from './sessionLimit'
 import type { UsageLimit } from './usageLimit'
 import type { ScreenInteraction } from './interactiveScreen'
+import type { AgentWaiting } from './agentWaiting'
 
 export type AgentStatus = 'working' | 'blocked' | 'done' | 'idle' | 'unknown'
 
@@ -154,6 +155,8 @@ export interface Pane {
   role?: string
   // A task agent's wait (its wherdr.report label or a permission prompt): its task's wait clears as soon as it goes (pmMechanic.ts clearGoneWaits).
   wait?: 'question' | 'permission' | 'auth'
+  // Explicit external wait for this live turn, from the terminal's wherdr.wait label.
+  externalWait?: AgentWaiting
   // The harness's own current agent role, not the task's worker/reviewer role.
   agentRole?: string
   // Agent name shown by Herdr (`display_agent`), if it says more than the agent kind.

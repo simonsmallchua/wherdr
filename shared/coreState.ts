@@ -7,6 +7,7 @@ import { cleanTitle, maskCreds } from './paneTitle'
 import { LABEL, waitOf } from './pm/run'
 import { CODEX_UPDATED_LABEL, codexInstalling } from './codexLaunch'
 import { canonicalCmdAgent, cmdProgramFromArgv } from './cmdAliases'
+import { explicitAgentWait, paneCanWait } from './agentWaiting'
 
 export interface CoreMachine { name: string; state: string; why?: string; temporary?: boolean }
 // Lossless encoding keeps IDs stable across inventory order and core restarts.
@@ -48,6 +49,7 @@ export function coreState(terminals: CoreTerminal[], machines: CoreMachine[], do
     }
   }
   const order = new Map<string, number>() // tab id -> position in its document
+  const now = Date.now()
   for (const terminal of terminals) {
     const machineName = terminal.address.includes('/') ? terminal.address.split('/')[0]! : ''
     const machine = machineName ? key(machineName) : ''
@@ -95,6 +97,10 @@ export function coreState(terminals: CoreTerminal[], machines: CoreMachine[], do
       ...(lostToRestart(terminal) ? { lostToRestart: true as const } : {}),
       ...(updated ? { stopped: { reason: 'update' as const } } : agent === 'codex' && codexInstalling(terminal.title, terminal.status?.msg) ? { installing: true } : {}),
       ...(typeof terminal.status_ms === 'number' ? { stateSeq: terminal.status_ms, since: terminal.status_ms } : terminal.turn ? { stateSeq: terminal.turn } : {}) }
+    if (paneCanWait(pane)) {
+      const wait = explicitAgentWait(terminal, now)
+      if (wait) pane.externalWait = wait
+    }
     result.panes.push(pane)
   }
   // Tabs follow their document's order inside a space, then renumber from 1.

@@ -78,6 +78,7 @@ describe('tab counts', () => {
     { base: '', group: 'working' as const },
     { base: 'laptop', group: 'blocked' as const },
     { base: 'devbox', group: 'ready' as const },
+    { base: 'devbox', group: 'waiting' as const },
   ]
   const coordinators = [
     { base: '', group: 'ready' as const }, // Alfred
@@ -95,15 +96,15 @@ describe('tab counts', () => {
   })
 
   it('counts the rows and coordinators the tab shows, a waiting coordinator in Your turn', () => {
-    expect(tab(BAR_ALL)).toEqual({ blocked: 2, working: 2, ready: 2 })
-    expect(tab('*group:personal')).toEqual({ blocked: 2, working: 1, ready: 1 })
-    expect(tab('*group:work')).toEqual({ blocked: 0, working: 1, ready: 1 })
-    expect(tab('laptop')).toEqual({ blocked: 1, working: 0, ready: 0 })
+    expect(tab(BAR_ALL)).toEqual({ blocked: 2, working: 2, waiting: 1, ready: 2 })
+    expect(tab('*group:personal')).toEqual({ blocked: 2, working: 1, waiting: 0, ready: 1 })
+    expect(tab('*group:work')).toEqual({ blocked: 0, working: 1, waiting: 1, ready: 1 })
+    expect(tab('laptop')).toEqual({ blocked: 1, working: 0, waiting: 0, ready: 0 })
   })
 
   it('a tab badge is its counters total', () => {
-    expect(countsTotal(tab(BAR_ALL))).toBe(6)
-    expect(countsTotal(tab('*group:work'))).toBe(2)
+    expect(countsTotal(tab(BAR_ALL))).toBe(7)
+    expect(countsTotal(tab('*group:work'))).toBe(3)
   })
 })
 

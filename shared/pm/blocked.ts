@@ -10,6 +10,7 @@
 import { durationMs, type PlannedStep } from './steps'
 import type { Task } from './run'
 import { recovering } from './incident'
+import { currentPrWait } from './agentWaiting'
 
 // Red CI sent to the agent, still red on that same commit, no other engine move.
 export const RED_CI_WAIT_MS = 10 * 60_000
@@ -61,7 +62,7 @@ export function stallOf(task: Task, plan: PlannedStep[], now: number): Stall | u
   }
   if (sent !== undefined && sent === last && sent >= since && now - sent >= RED_CI_WAIT_MS)
     return of(`red:${task.ci!.head}`, 'CI red, no new push for 10 min', sent + RED_CI_WAIT_MS)
-  if (task.idle !== undefined && awaitsHolder(task, plan)) {
+  if (task.idle !== undefined && awaitsHolder(task, plan) && !currentPrWait(task, plan, now)) {
     const from = Math.max(task.idle, since) + IDLE_WAIT_MS
     if (now >= from) return of(`idle:${c.s.at}:${since}`, `The ${c.step.holder} stopped before saying it is done`, from)
   }

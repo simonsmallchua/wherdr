@@ -6,6 +6,7 @@ import { createPmStore } from '../server/utils/pmStore'
 import { startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
 import { mechanicTick } from '../server/utils/pmMechanic'
 import { sentinelTick } from '../server/utils/pmSentinel'
+import { boardAgents } from '../server/utils/pmBoard'
 import { READ_HOLD, SENTINEL_MS } from '../shared/pm/sentinel'
 import type { Task } from '../shared/pm/run'
 import type { Template } from '../shared/pm/workflow'
@@ -66,6 +67,46 @@ describe('engine liveness', () => {
     expect((await log('WH-1')).filter(l => l.includes('the engine hit an error on this task: herdr-core went away'))).toHaveLength(1)
     expect((await store.task('WH-2'))!.held).toBe(`${READ_HOLD}could not read the PR: gh: HTTP 502`)
     expect((await log('WH-2')).filter(l => l.startsWith(READ_HOLD))).toHaveLength(1)
+  })
+
+  it('persists existing PR reads across projection refreshes, then changes reason or clears it', async () => {
+    const url = 'https://github.com/acme/example/pull/7'
+    let pr = { url, baseRefName: 'v3', headRefOid: 'abc', mergeStateStatus: 'BLOCKED', reviewDecision: '', statusCheckRollup: [{ name: 'ci', status: 'IN_PROGRESS', conclusion: '' }] }
+    const { store, deps, at } = await setup(() => ({ code: 0, text: `abc\n${JSON.stringify([pr])}` }))
+    const run = (await store.runs()).find(r => r.task === 'WH-1')!
+    const t0 = Date.now()
+    await mechanicTick(deps, t0)
+    const rows = (now: number) => boardAgents(createPmStore(dir), now).then(agents => agents[run.terminal!])
+    expect((await rows(t0))?.externalWait).toMatchObject({ kind: 'ci', since: t0 })
+    await mechanicTick(deps, t0 + 1_000)
+    expect((await rows(t0 + 1_000))?.externalWait).toMatchObject({ kind: 'ci', since: t0 })
+    pr = { ...pr, reviewDecision: 'REVIEW_REQUIRED', statusCheckRollup: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }] }
+    await mechanicTick(deps, t0 + 2_000)
+    expect((await rows(t0 + 2_000))?.externalWait).toMatchObject({ kind: 'review', since: t0 + 2_000 })
+    await at('WH-1', { state: 'waiting', waitKind: 'question', waiting: 'Which target?' })
+    const asking = await rows(t0 + 2_001)
+    expect(asking?.needsYou).toBe(true)
+    expect(asking?.externalWait).toBeUndefined()
+    await at('WH-1', { state: 'working', waitKind: undefined, waiting: undefined })
+    expect((await rows(t0 + 20 * 60_000))?.externalWait).toBeUndefined()
+  })
+
+  it('does not wake a coordinator for a handed worker declared waiting, then resumes recovery at expiry', async () => {
+    const { store, deps, at } = await setup()
+    await at('WH-2', { state: 'waiting', waiting: 'asked' })
+    const t = (await store.task('WH-1'))!
+    await at('WH-1', { step: { ...t.step!, agent: { kind: 'ci-to-agent', at: 1 } } })
+    const now = Date.now() + SENTINEL_MS + 60_000
+    const expiresAt = now + 60_000
+    const wait = { state: 'live', status: { state: 'idle' }, turn: 4, labels: { 'wherdr.wait': JSON.stringify({ kind: 'event', since: now, expiresAt, turn: 4 }) } }
+    const call = async (method: string, params: Record<string, unknown>) => method === 'terminal.get' ? wait : deps.call(method, params)
+    const woken: string[] = []
+    const opts = { wake: async (_t: Task, why: string) => { woken.push(why); return [] } }
+    const listening = { ...deps, call } as PmLaunchDeps
+    expect(await sentinelTick(listening, now, opts)).toEqual([])
+    expect(woken).toEqual([])
+    expect(await sentinelTick(listening, expiresAt, opts)).toEqual(['WH-1'])
+    expect(woken[0]).toContain('WH-1')
   })
 
   it('gives back a spent merge move once, backs off, and wakes the coordinator once', async () => {

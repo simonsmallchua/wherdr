@@ -23,6 +23,7 @@ import type { StateEvent } from './onState'
 import type { RepliedMark } from './elsewhere'
 import type { ReleaseIdle } from './releaseIdle'
 import type { SetupFallbackReason } from './setupFallback'
+import type { LiveReviewEvidence, PrWaitEvidence } from './agentWaiting'
 
 // Who made a task: the user (the board, their turn), the coordinator in a
 // wake, an automation, a mission.
@@ -49,6 +50,8 @@ export interface Task {
   mech?: Record<string, number> // the engine's mechanical moves made (key → when): never twice
   stateRan?: Partial<Record<StateEvent, number>> // the state changes seen (onState.ts), each once: when
   ci?: { head: string, red: boolean, running?: true } // its PR's CI at the task's commit, as the engine last read it
+  prWait?: PrWaitEvidence // bounded observation from the existing PR read
+  liveReview?: LiveReviewEvidence // the current reviewer last seen working
   prBase?: { base: string, commits?: number } // its PR's base and commit count, as the engine last read them: kept once done
   queue?: number // its place in its project's merge queue (mergeQueue.ts), 1: merging now
   queueOut?: string // why it stepped out of the queue's line (a conflict, its checks, its agent's work)
@@ -541,7 +544,14 @@ export function instructionsText(p: Project, t: Template, task: Task, run: Pick<
   ].join('\n')
 }
 
-export interface LabelledTerminal { address: string, labels?: Record<string, string>, state?: string }
+export interface LabelledTerminal {
+  address: string
+  labels?: Record<string, string>
+  state?: string
+  reason?: string | null
+  status?: string | { state?: string, msg?: string } | null
+  turn?: number
+}
 export type Found = { run: Run, terminal: string, state: 'running' } | { run: Run, state: 'exit' | 'lost' }
 
 // After a restart: each unfinished run finds its terminal by its labels. A run

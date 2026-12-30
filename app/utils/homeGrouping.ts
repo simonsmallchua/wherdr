@@ -1,3 +1,33 @@
+import { currentAgentWait, paneCanWait, type AgentWaiting } from '../../shared/agentWaiting'
+import type { TaskAgent } from '../../shared/pm/taskAgents'
+import { urgency } from '../../shared/spaces'
+import type { Pane } from '../../shared/types'
+import type { CountGroup } from './projectTabs'
+
+export type HomePaneState = Exclude<CountGroup, 'waiting'> | AgentWaiting
+
+// Home's display state is separate from the terminal's status: a parked agent
+// can still be idle or unread in Herdr. Only current, structured evidence counts.
+export function homePaneState(pane: Pane, agent: Pick<TaskAgent, 'externalWait' | 'needsYou'> | undefined, now: number, offline: boolean): HomePaneState {
+  if (pane.status === 'blocked' || (!offline && (agent?.needsYou || pane.prompt || pane.pendingPrompt || pane.wait || pane.error
+    || pane.screen?.kind === 'trust' || pane.screen?.kind === 'login' || pane.restart?.phase === 'failed'))) return 'blocked'
+  if (pane.status === 'working') return 'working'
+  if (!offline && paneCanWait(pane)) {
+    return currentAgentWait(pane.externalWait, now) ?? currentAgentWait(agent?.externalWait, now) ?? 'ready'
+  }
+  return 'ready'
+}
+
+export const homeGroup = (state: HomePaneState): CountGroup => (typeof state === 'string' ? state : 'waiting')
+const URGENCY: Record<CountGroup, number> = { blocked: 0, working: 1, waiting: 2, ready: 3 }
+
+// Reachable members lead disconnected ones. Within each group, prefer
+// active roles over reviewers in reserve, then keep Ready's unread-first order.
+export function homeUrgency(pane: Pane, group: CountGroup, offline: boolean, reserve?: boolean): number {
+  const groupRank = URGENCY[group] + (offline ? 4 : 0)
+  return 2 * groupRank + (reserve ? 1 : 0) + (group === 'ready' ? urgency(pane) / 10 : 0)
+}
+
 interface MachineLike { key: string, baseKey?: string, status: 'online' | 'connecting' | 'offline' }
 
 // Machines of State mode, filtered by the machine bar (its keys are base keys,

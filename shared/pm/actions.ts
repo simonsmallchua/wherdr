@@ -172,7 +172,7 @@ printf '%s\\n' "\${cur#* }"`,
   // $3 = base: track only the linked PR in the branch results, including
   // the usual branch fallback when none is open. No off-branch recovery.
   prInfo: `${IN} h=$(git rev-parse HEAD) || exit 1
-fields=url,baseRefName,headRefOid,mergeStateStatus,statusCheckRollup,files,additions,deletions,commits
+fields=url,baseRefName,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision,files,additions,deletions,commits
 if [ -z "$2" ]; then
   o=$(gh pr list --head "$1" --state open -L 1 --json "$fields" -q 'map(.commits |= map({oid}))' 2>"$_e") || { cat "$_e"; exit 1; }
   j=$(printf '%s\\n' "$o" | grep '^\\[' | tail -1)
@@ -353,7 +353,7 @@ export interface Check { name?: string, context?: string, status?: string, concl
 // merged: no PR open, this one of the branch is merged already and holds the
 // task's commit; stray: merged, but at a head without the task's commit.
 // commits: the open PR's, for their count.
-export interface PrInfo { url: string, baseRefName: string, headRefOid: string, mergeStateStatus?: string, statusCheckRollup?: Check[], merged?: boolean, stray?: boolean, files?: { path: string }[], additions?: number, deletions?: number, commits?: unknown[] }
+export interface PrInfo { url: string, baseRefName: string, headRefOid: string, mergeStateStatus?: string, statusCheckRollup?: Check[], reviewDecision?: string | null, merged?: boolean, stray?: boolean, files?: { path: string }[], additions?: number, deletions?: number, commits?: unknown[] }
 
 // SCRIPT.prInfo's output: the commit on the first line, the PRs on the last
 // JSON line (a stderr line may come after it). Unreadable: undefined.
@@ -374,7 +374,7 @@ export const GREEN =['SUCCESS', 'NEUTRAL', 'SKIPPED']
 // May the open PR be merged now? Its head must be the task's commit, every
 // check green and each required one there; a check still running, or a
 // required one not reported yet, means later.
-export function prReady(pr: PrInfo | undefined, head: string, required: string[] = []): { ok: true } | { ok: false, later?: boolean, why: string } {
+export function prReady(pr: PrInfo | undefined, head: string, required: string[] = []): { ok: true } | { ok: false, later?: boolean, review?: true, why: string } {
   if (!pr) return { ok: false, why: 'no open PR for this task' }
   if (pr.headRefOid !== head) return { ok: false, why: 'the PR head is not the task\'s commit' }
   const checks = pr.statusCheckRollup ?? []
@@ -384,6 +384,7 @@ export function prReady(pr: PrInfo | undefined, head: string, required: string[]
   if (checks.some(c => (c.status && c.status !== 'COMPLETED') || ['PENDING', 'EXPECTED'].includes(c.state ?? ''))) return { ok: false, later: true, why: 'checks still running' }
   const red = checks.filter(c => !GREEN.includes(state(c)))
   if (red.length) return { ok: false, why: `${red.length} check(s) failed` }
+  if (pr.reviewDecision === 'REVIEW_REQUIRED') return { ok: false, later: true, review: true, why: 'waiting for GitHub review' }
   return { ok: true }
 }
 

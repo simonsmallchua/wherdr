@@ -3,7 +3,8 @@
 // says why on its card; and at the end of each mechanic tick, the sentinel
 // re-enters every working task that has been quiet with no stated reason.
 import { READ_HOLD, SENTINEL_LOG, SENTINEL_MS, isReadHold, seenBy, sentinelDue, sentinelFired, strandedAction } from '../../shared/pm/sentinel'
-import { taskPlan, type Task } from '../../shared/pm/run'
+import { taskPlan, type LabelledTerminal, type Task } from '../../shared/pm/run'
+import { explicitAgentWait } from '../../shared/agentWaiting'
 import { taskWorker } from '../../shared/pm/attempts'
 import { showIds } from '../../shared/pm/projectKey'
 import { thrownReason } from '../../shared/pm/refusal'
@@ -38,14 +39,14 @@ export async function noteCannotFollow(store: PmStore, task: Task, why?: string)
   return log ? store.logTask({ ...task, held }, 'engine', held) : store.saveTask({ ...task, held })
 }
 
-// Handed work whose worker is working right now: someone is on it.
-async function agentWorking(deps: PmLaunchDeps, task: Task) {
+// Handed work whose worker is working or has declared a bounded wait.
+async function agentOccupied(deps: PmLaunchDeps, task: Task, now: number) {
   if (!task.step?.agent) return false
   const run = taskWorker(await deps.store.runs(), task)
   if (!run?.terminal || run.state === 'ended') return false
-  const st = await deps.call<{ status?: string | { state?: string } }>('terminal.get', { terminal: run.terminal }, 3000).catch(() => null)
+  const st = await deps.call<LabelledTerminal>('terminal.get', { terminal: run.terminal }, 3000).catch(() => null)
   const s = typeof st?.status === 'string' ? st.status : st?.status?.state
-  return s === 'working' || s === 'blocked'
+  return s === 'working' || s === 'blocked' || !!explicitAgentWait(st, now)
 }
 
 export interface SentinelOpts {
@@ -73,7 +74,7 @@ export async function sentinelTick(deps: PmLaunchDeps, now = Date.now(), opts: S
       if (!task || !p || !t) continue
       const plan = taskPlan(t, task, p)
       const key = sentinelDue(task, plan, now, ms)
-      if (!key || actionRunning(task.id) || await agentWorking(deps, task)) continue
+      if (!key || actionRunning(task.id) || await agentOccupied(deps, task, now)) continue
       fired.push(task.id)
       const state = sentinelFired(task.sentinel, key, now, ms), s = task.step!
       const sees = seenBy(task, plan)

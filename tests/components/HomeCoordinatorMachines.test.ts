@@ -70,15 +70,16 @@ it('shows and counts Home coordinators on the tabs where their panes run, not wh
     expect(names()).toEqual(['Running project', 'Stale project', 'Stopped project'])
     // With the count on: Alfred, the running project and the ordinary agent count on All.
     expect(badge('*')).toBe('3')
-    expect(stats()).toEqual(['1', '1', '1'])
+    // Working, needs you, waiting, ready.
+    expect(stats()).toEqual(['1', '1', '0', '1'])
 
     const shownOn = async (id: string) => {
       await tab(id).trigger('click')
       expect(tab(id).attributes('aria-pressed')).toBe('true')
       return { badge: badge(id), stats: stats(), coordinators: names(), alfred: hasAlfred() }
     }
-    expect.soft(await shownOn('')).toEqual({ badge: '2', stats: ['1', '0', '1'], coordinators: [], alfred: true })
-    const laptop = { badge: '1', stats: ['0', '1', '0'], coordinators: ['Running project'], alfred: false }
+    expect.soft(await shownOn('')).toEqual({ badge: '2', stats: ['1', '0', '0', '1'], coordinators: [], alfred: true })
+    const laptop = { badge: '1', stats: ['0', '1', '0', '0'], coordinators: ['Running project'], alfred: false }
     expect.soft(await shownOn('laptop')).toEqual(laptop)
     expect.soft(await shownOn(studio)).toEqual(laptop)
 

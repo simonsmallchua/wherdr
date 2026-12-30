@@ -7,6 +7,8 @@
 // once per task and step. Pure.
 import type { Task } from './run'
 import type { PlannedStep, StepState } from './steps'
+import { currentPrWait, inReviewerQueue } from './agentWaiting'
+import { QUEUE_CI_WAIT, QUEUE_REVIEW_WAIT } from './mergeQueue'
 
 export const SENTINEL_MS = 20 * 60_000
 // Its own log lines start so; they are no progress.
@@ -21,14 +23,16 @@ export interface Sentinel { step: string, n: number, next: number, woke?: true }
 // Why nobody need move it now; undefined: no reason is stated. An agent
 // holding the step is the stall's and the watchdog's; handed work whose
 // worker works is checked by the caller, which knows the terminals.
-export function statedReason(task: Task, plan: PlannedStep[]): string | undefined {
+export function statedReason(task: Task, plan: PlannedStep[], now = Date.now()): string | undefined {
   const s = task.step
   if (task.state !== 'working') return task.waiting || task.state
   if (task.stopped) return 'stopped'
-  const why = (task.parked && `waits for ${task.parked.on}`) || task.held || task.queueOut || task.reviewWait || task.machineWait || s?.mergeWait || s?.yourTurn?.badge || s?.agent?.waits
+  const resting = task.queueOut === QUEUE_CI_WAIT || task.queueOut === QUEUE_REVIEW_WAIT
+  const why = (task.parked && `waits for ${task.parked.on}`) || task.held || (!resting && task.queueOut) || (inReviewerQueue(task, plan) && task.reviewWait) || task.machineWait || s?.mergeWait || s?.yourTurn?.badge || s?.agent?.waits
   if (why) return why
-  if ((task.queue ?? 1) > 1) return 'waits for its turn in the merge queue'
-  if (task.ci?.running) return 'its checks run'
+  if ((task.queue ?? 1) > 1 && !resting) return 'waits for its turn in the merge queue'
+  const wait = currentPrWait(task, plan, now)
+  if (wait) return wait.kind === 'ci' ? 'its checks run' : 'it waits for GitHub review'
   if (s?.watch) return 'its action checks again shortly'
   if (s?.paused) return 'its clock is paused'
   const holder = s && plan[s.at]?.holder
@@ -46,7 +50,7 @@ const stepKey = (task: Task, plan: PlannedStep[]) => `${task.step!.at}:${plan[ta
 // The step the sentinel looks at now; undefined: not due.
 export function sentinelDue(task: Task, plan: PlannedStep[], now: number, ms = SENTINEL_MS): string | undefined {
   const s = task.step
-  if (!s?.started || s.done || statedReason(task, plan)) return
+  if (!s?.started || s.done || statedReason(task, plan, now)) return
   const key = stepKey(task, plan)
   const prev = task.sentinel?.step === key ? task.sentinel : undefined
   if (now - lastProgress(task) < ms || (prev && now < prev.next)) return

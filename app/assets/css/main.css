@@ -418,7 +418,7 @@ body.short-bottom { --safe-bottom: 0px; }
 /* Counters: thin-line cells, big Archivo digits. */
 .stats {
   display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
-  border: 1px solid var(--line); margin: 0 0 26px;
+  border: 1px solid var(--line); margin: 0 0 26px; container-type: inline-size;
 }
 .stat { padding: 12px 12px 11px; min-width: 0; }
 .stat + .stat { border-left: 1px solid var(--line); }
@@ -433,9 +433,15 @@ body.short-bottom { --safe-bottom: 0px; }
 .stat span i { display: inline-block; width: 6px; height: 6px; margin-right: 6px; vertical-align: 1px; background: currentColor; }
 .stat.blocked span i { background: var(--blocked); }
 .stat.working span i { background: var(--working); }
+.stat.waiting span i { background: var(--muted); }
 .stat.done span i { background: var(--done); }
 .stat.zero b { color: var(--dim); }
 .stat.blocked:not(.zero) b { color: var(--rose); }
+@container (max-width: 380px) {
+  .stat { padding-inline: 5px; }
+  .stat span { font-size: 9px; letter-spacing: .04em; }
+  .stat span i { margin-right: 4px; }
+}
 
 /* Remaining quotas (Claude, Codex): same grid as the counters, below them. */
 .quotas { margin: 0 0 26px; }
@@ -514,6 +520,7 @@ body.short-bottom { --safe-bottom: 0px; }
 .status-group + .status-group { margin-top: 14px; }
 .state-group.blocked > .subgroup-title, .status-group.blocked > .group-title { color: var(--blocked); }
 .state-group.working > .subgroup-title, .status-group.working > .group-title { color: var(--working); }
+.state-group.waiting > .subgroup-title, .status-group.waiting > .group-title { color: var(--muted); }
 .state-group.ready > .subgroup-title, .status-group.ready > .group-title { color: var(--done); }
 /* A state's square starts its heading at the left edge, like the badge above and the rows below. */
 .status-group > .group-title::before { content: none; }
@@ -3035,6 +3042,7 @@ body.kb .interactive-terminal { top: var(--vv-top, 0px); bottom: auto; height: v
   .rail-stat i { width: 6px; height: 6px; background: currentColor; }
   .rail-stat.blocked i { background: var(--blocked); }
   .rail-stat.working i { background: var(--working); }
+  .rail-stat.waiting i { background: var(--muted); }
   .rail-stat.done i { background: var(--done); }
   .rail-stat.zero b { color: var(--dim); }
   .rail-stat.blocked:not(.zero) b { color: var(--rose); }
@@ -3580,6 +3588,7 @@ button.msg-ref:is(:hover, :focus-visible) { border-color: color-mix(in srgb, var
 .card-state.working i { animation: pulse 1.3s ease-in-out infinite; }
 .card-state.blocked { color: var(--blocked); }
 .card-state.blocked i { width: 8px; height: 8px; animation: pulse .9s ease-in-out infinite; }
+.card-state.waiting { color: var(--muted); }
 .card-state.done { color: var(--done); }
 .card-state.idle { color: var(--idle); }
 .card-state.idle i { background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }

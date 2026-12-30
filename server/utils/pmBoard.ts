@@ -222,10 +222,10 @@ export async function archiveDone(store: Pick<PmStore, 'projects' | 'tasks' | 'l
 }
 
 // The running agents of tasks, by herdr-core address: their task and role (sidebar rows).
-export async function boardAgents(store: PmStore): Promise<Record<string, TaskAgent>> {
+export async function boardAgents(store: PmStore, now = Date.now()): Promise<Record<string, TaskAgent>> {
   if (!await store.enabled()) return {}
   const { projects, templates, tasks, runs } = await boardRecords(store)
-  return taskAgents(tasks, runs, t => planOf(templates.get(t.project) ?? null, t, projects.find(p => p.key === t.project)), id => shownTaskId(projects, id))
+  return taskAgents(tasks, runs, t => planOf(templates.get(t.project) ?? null, t, projects.find(p => p.key === t.project)), id => shownTaskId(projects, id), now)
 }
 
 // The step's userLabel button: the same 'user' event as "it is merged" said

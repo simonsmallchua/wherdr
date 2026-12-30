@@ -31,6 +31,9 @@ export function inMergeQueue(task: Task, plan: PlannedStep[], guards: ResolvedGu
 // reports no conflict, no required update and no other block, its head is the
 // task's commit, its checks are green, no merge was refused at that commit and
 // the tasks it merges after (mergeAfter) are done; tasks: every task, for those.
+export const QUEUE_CI_WAIT = 'waiting for its checks'
+export const QUEUE_REVIEW_WAIT = 'waiting for GitHub review'
+
 export function queueOut(f: Pick<MechFacts, 'task' | 'plan' | 'pr' | 'head' | 'agentBusy'>, tasks: Task[] = []): string | undefined {
   const { task, plan, pr, head } = f
   const s = task.step!
@@ -46,7 +49,7 @@ export function queueOut(f: Pick<MechFacts, 'task' | 'plan' | 'pr' | 'head' | 'a
   if (s.yourTurn?.reason === 'action' && Object.keys(task.mech ?? {}).some(k => k === `merge:${head}` || k.startsWith(`merge:${head}:`)))
     return `${MERGE_REFUSED}${s.yourTurn.error ?? s.yourTurn.badge}`
   const ready = prReady(pr, head, plan[s.at]?.action?.checks)
-  if (!ready.ok) return ready.later ? 'waiting for its checks' : 'checks failed'
+  if (!ready.ok) return ready.review ? QUEUE_REVIEW_WAIT : ready.later ? QUEUE_CI_WAIT : 'checks failed'
   // Ready, but its upstream tasks are not done: out of line, the others merge meanwhile.
   if (waits.length) return waitText(waits)
   // Green, yet GitHub refuses it (a required review, a required check the step does not list).

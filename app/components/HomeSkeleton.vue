@@ -3,7 +3,7 @@
 // card, then each section's heading with rows at the size of the real ones,
 // instead of drawing the sections that happen to be ready. Headings are shapes
 // too: which sections there will be is not known yet.
-const groups = [{ rows: 2, coord: true }, { rows: 3 }, { rows: 2 }]
+const groups = [{ rows: 2, coord: true }, { rows: 2 }, { rows: 1 }, { rows: 2 }]
 </script>
 
 <template>

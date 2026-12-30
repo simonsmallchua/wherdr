@@ -36,10 +36,13 @@ const agentOf = (task: Task, plan: PlannedStep[], runs: Run[], s: Stall) => {
 }
 
 export async function noteStall(deps: PmLaunchDeps, task: Task, plan: PlannedStep[], runs: Run[], worktree: string,
-  sh: ReturnType<typeof actionShell>, now: number, notify: StallNotify = pushNotify): Promise<Task> {
+  sh: ReturnType<typeof actionShell>, now: number, notify: StallNotify = pushNotify, ciObserved = true): Promise<Task> {
   const { store } = deps
   const s = stallOf(task, plan, now)
-  if (!s) {
+  const red = s?.cause.startsWith('red:')
+  if (red && !ciObserved) return task
+  const agent = s && agentOf(task, plan, runs, s)
+  if (!s || (!red && (!agent || agent.startedAt > now))) {
     if (!task.stall) return task
     return store.logTask({ ...task, stall: undefined }, 'engine', `stall over: ${task.stall.reason}`)
   }
@@ -53,14 +56,13 @@ export async function noteStall(deps: PmLaunchDeps, task: Task, plan: PlannedSte
   if (task.stall?.cause === s.cause && !moves.nudge && !moves.restart && !moves.handle) return task.stall.since === s.since ? task : store.saveTask(next)
   let out = task.stall?.cause === s.cause ? await store.saveTask(next) : await store.logTask(next, 'engine', `stalled: ${s.reason}`)
   if (moves.nudge) {
-    const agent = agentOf(task, plan, runs, s)
     const failing = await tests(s)
     const sent = agent && await deps.call('terminal.send', { terminal: agent.terminal, text: showIds(await store.projects(), nudgeText(s, failing)) }, 30000).then(() => true, () => false)
     out = await store.logTask(out, 'engine', sent
       ? `nudged the ${agent.role}${failing.length ? ` with the failing tests: ${failing.join('; ')}` : ''}`
       : 'could not nudge the agent: its terminal is gone')
   }
-  if (moves.restart) out = await restart(deps, out, plan, agentOf(task, plan, runs, s), s, () => tests(s))
+  if (moves.restart) out = await restart(deps, out, plan, agent, s, () => tests(s))
   if (moves.handle) {
     out = await store.logTask(out, 'engine', `still stalled after 30 min: in Tasks to handle (${s.reason})`)
     const n = await notify(out, s, shownTaskId(await store.projects(), out.id)).catch(() => 0)

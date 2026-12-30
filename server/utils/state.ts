@@ -4,6 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ChatItem, HerdrState, Pane } from '../../shared/types'
+import { currentAgentWait, explicitAgentWait, paneCanWait, terminalCanWait } from '../../shared/agentWaiting'
 import { notificationCopy } from '../../shared/notificationCopy'
 import { coordinatorTarget, type NotificationEvent } from '../../shared/notificationRules'
 import { readCoreState, staleCoreDocs, useCoreSession } from './readCoreState'
@@ -33,6 +34,7 @@ import { machineOfPane } from './machines'
 import { createCodexStatus, dirWritable } from './codexStatus'
 import { runLocal, setCodexKnownWeek } from './quotas'
 import { pmStore } from './pmStore'
+import { boardAgents } from './pmBoard'
 import { asksNotTold, finishOf, holdFinish, userWroteTo, type Finish } from './pmFinish'
 import { projectCoordinatorName } from '../../shared/pm/project'
 import { shownTaskId } from '../../shared/pm/projectKey'
@@ -232,7 +234,12 @@ export async function poll() {
   const coreStatus = new Map(current.panes.map(p => [p.id, p.status]))
   await coreScreens().enrich(current.panes).catch(() => {})
   if (state !== current) return
-  notifyScreenQuestions(coreStatus)
+  // The screen can add a prompt core did not report, and the lease can end meanwhile.
+  const now = Date.now()
+  for (const p of current.panes) {
+    if (p.externalWait && (!paneCanWait(p) || !currentAgentWait(p.externalWait, now))) delete p.externalWait
+  }
+  notifyScreenQuestions(coreStatus, now)
   if (coreAlerts && current.ok) for (const p of current.panes) {
     if (!p.coreAddress) continue
     const t = getTrayTerminal(p.coreAddress)
@@ -454,6 +461,15 @@ async function notifyScreenTrust(address: string, asked: string, isCurrent: () =
 // The agent's last message, whole.
 const lastSaid = async (p: Pane) => (await transcripts.chat(p)).items?.findLast(i => i.role === 'assistant' && i.text.trim())?.text ?? ''
 
+// A turn that ended on a confirmed external wait is a pause, not a finished job. Only
+// its own label, or the evidence the PM engine already stored, says so.
+async function pausedOnWait(id: string, address: string) {
+  const taskAgent = (await isTaskAgent(address)) ? (await boardAgents(pmStore()).catch(() => undefined))?.[address] : undefined
+  const terminal = coreSession?.get(address), pane = findPane(id), now = Date.now()
+  return !!pane && paneCanWait(pane) && !taskAgent?.needsYou
+    && (!!explicitAgentWait(terminal, now) || (!!currentAgentWait(taskAgent?.externalWait, now) && terminalCanWait(terminal)))
+}
+
 async function notifyCorePane(address: string, kind: CoreAlertKind, since?: number, source?: TraySource, isCurrent?: () => boolean) {
   const p = state.panes.find(x => x.coreAddress === address)
   if (!p) return
@@ -476,6 +492,8 @@ async function notifyCorePane(address: string, kind: CoreAlertKind, since?: numb
     // What it counts as says what it is told as: a question switched off is a plain finish.
     const as = await allowed(event) ? event : or && await allowed(or) ? or : null
     if (!as || isViewed(p.id) || isCurrent?.() === false) return
+    // Never a question or a coordinator's reply: those always reach the user.
+    if (kind === 'finished' && event !== 'ask' && !coordinator && await pausedOnWait(p.id, address)) return
     let copy
     if (as === 'ask') {
       const status = terminal?.status?.msg ?? ''

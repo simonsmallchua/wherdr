@@ -307,7 +307,8 @@ describe('the machine bar on the home list', () => {
     expect(w.findAll('.machine-bar-item')[2]!.attributes('aria-pressed')).toBe('true')
     expect(localStorage.getItem('machineBarPick')).toBe('"laptop"')
     // The counters follow the machine shown.
-    expect(w.findAll('.stats .stat b').map(b => b.text())).toEqual(['0', '1', '0'])
+    const count = (state: string) => w.get(`[data-testid="home-count-${state}"] b`).text()
+    expect([count('blocked'), count('working'), count('waiting'), count('done')]).toEqual(['0', '1', '0', '0'])
     // The local machine's key is empty, and still a machine of its own.
     await w.findAll('.machine-bar-item')[1]!.trigger('click')
     expect(shown().sort()).toEqual(['w1:p1', 'w2:p1'])

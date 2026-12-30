@@ -6,6 +6,7 @@ import type { Task } from './run'
 import { durationMs, type PlannedStep } from './steps'
 import { waitsForUser, waitsInQueue } from './release'
 import { backToWork } from './blocked'
+import { inReviewerQueue } from './agentWaiting'
 
 export const AGENTLESS_MS = 3 * 60_000
 
@@ -22,7 +23,7 @@ export function agentNeeded(task: Task, plan: PlannedStep[]): 'worker' | 'review
   const s = task.step
   if (task.state !== 'working' || task.stopped || task.parked || !s?.started || s.done || s.acting || s.agent || s.yourTurn) return
   // A review waiting in its account's queue: no agent is missing.
-  if (waitsForUser(task) || waitsInQueue(task) || task.reviewWait) return
+  if (waitsForUser(task) || waitsInQueue(task) || inReviewerQueue(task, plan)) return
   const holder = plan[s.at]?.holder
   return holder === 'worker' || holder === 'reviewer' ? holder : undefined
 }

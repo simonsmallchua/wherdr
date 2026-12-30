@@ -265,15 +265,33 @@ describe('release and restart on the server', () => {
     const { store, deps } = await setupWaiting()
     const [plan, runs] = [planSteps(wherdr, { type: 'simple' }), await store.runs()]
     const work = plan.findIndex(x => x.id === 'work')
-    const late = { ...(await store.task('WH-1'))!, state: 'working' as const, step: { ...task().step!, at: work, since: 5, told: 5, deadline: 6, yourTurn: { reason: 'timeout' as const, badge: 'Check work: over 3h' } } }
+    const since = runs[0]!.startedAt, now = since + 3 * 60 * 60_000 + 1
+    const late = { ...(await store.task('WH-1'))!, state: 'working' as const, step: { ...task().step!, at: work, since, told: since, deadline: now - 1, yourTurn: { reason: 'timeout' as const, badge: 'Check work: over 3h' } } }
     await store.saveTask(late)
     const at = (status: string) => ({ ...deps, call: async (m: string, p: Record<string, unknown>) => (m === 'terminal.get' ? { status: { state: status } } : deps.call(m, p)) }) as PmLaunchDeps
-    const idle = (await noteIdle(at('idle'), late, plan, runs, 100))!
+    const idle = (await noteIdle(at('idle'), late, plan, runs, now))!
     expect(idle.step!.yourTurn).toMatchObject({ reason: 'timeout' }) // still idle: still to check
-    const back = (await noteIdle(at('working'), late, plan, runs, 100))!
+    const back = (await noteIdle(at('working'), late, plan, runs, now))!
     expect(back.step).toMatchObject({ yourTurn: undefined })
-    expect(back.step!.deadline).toBeGreaterThan(100)
+    expect(back.step!.deadline).toBeGreaterThan(now)
     expect(back.log!.at(-1)).toMatchObject({ by: 'engine', text: 'back to work: the worker is working again' })
+  })
+
+  it('starts an idle stall clock only after the current holder’s declared wait expires', async () => {
+    const { store, deps } = await setup()
+    const [plan, runs] = [planSteps(wherdr, { type: 'simple' }), await store.runs()]
+    const work = plan.findIndex(x => x.id === 'work')
+    const now = Date.now(), expiresAt = now + 60_000
+    const active = (await store.task('WH-1'))!
+    const since = active.step?.since ?? now
+    const task = { ...active, idle: now - 600_000, step: { ...active.step!, at: work, since, told: since, yourTurn: undefined } }
+    await store.saveTask(task)
+    const wait = { state: 'live', status: { state: 'idle' }, turn: 5, labels: { 'wherdr.wait': JSON.stringify({ kind: 'event', turn: 5, since: now, expiresAt }) } }
+    const call = async (m: string, p: Record<string, unknown>) => m === 'terminal.get' ? wait : deps.call(m, p)
+    const listening = { ...deps, call } as PmLaunchDeps
+    const waiting = (await noteIdle(listening, task, plan, runs, now))!
+    expect(waiting.idle).toBeUndefined()
+    expect((await noteIdle(listening, waiting, plan, runs, expiresAt))!.idle).toBe(expiresAt)
   })
 
   async function setupApproval(project: string, step: string, userLabel: string, pressure: boolean) {

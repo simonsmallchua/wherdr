@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest'
 import { bindFunction } from './stateFunction'
 import { notificationCopy } from '../shared/notificationCopy'
 import type { NotificationEvent } from '../shared/notificationRules'
+import { currentAgentWait, explicitAgentWait, paneCanWait, terminalCanWait } from '../shared/agentWaiting'
 import { cleanTitle } from '../shared/paneTitle'
 import { shownTaskId } from '../shared/pm/projectKey'
 import { isLoginPrompt, LABEL } from '../shared/pm/run'
@@ -14,7 +15,7 @@ const source = readFileSync('server/utils/state.ts', 'utf8')
 function coreDelivery(opts: {
   viewed?: boolean, allowed?: boolean, taskAgent?: boolean, coordinator?: { target: string, name: string },
   finish?: Finish | null, types?: NotificationEvent[], pane?: Partial<Pane>, terminal?: Partial<CoreTerminal>,
-  lastSaid?: () => Promise<string>, questionCurrent?: boolean,
+  lastSaid?: () => Promise<string>, questionCurrent?: boolean, paused?: boolean,
 } = {}) {
   const pane = { id: 'w1:p1', coreAddress: 'm/t1', machine: 'k', workspace: 'w1', agent: 'claude', status: 'blocked', title: 'Example', ...opts.pane }
   const pushSend = vi.fn(async () => 1), holdFinish = vi.fn<(task: string, send: () => Promise<void>, at?: number, since?: number) => void>(), asksNotTold = vi.fn(async () => {})
@@ -25,10 +26,40 @@ function coreDelivery(opts: {
     agentLabel: () => pane.agent === 'omp' ? 'OMP' : 'Claude', notificationCopy, cleanTitle, shownTaskId, isLoginPrompt, LABEL, pushSend,
     finishOf: async () => opts.finish === undefined ? { event: 'finished' } : opts.finish, holdFinish, asksNotTold, pmStore: () => ({ projects: async () => [] }),
     coreSession: { get: () => opts.terminal }, lastSaid: () => opts.lastSaid?.() ?? Promise.resolve(''),
-    coreAlerts: { questionCurrent: () => opts.questionCurrent ?? true },
+    coreAlerts: { questionCurrent: () => opts.questionCurrent ?? true }, pausedOnWait: async () => opts.paused ?? false,
   })
   return { notify, pushSend, holdFinish, asksNotTold }
 }
+it('a turn that pauses on a confirmed wait is no finish; a question, a request or a coordinator\'s reply is still pushed', async () => {
+  const pushes = async (opts: Parameters<typeof coreDelivery>[0], kind = 'finished') => {
+    const d = coreDelivery({ paused: true, ...opts })
+    await d.notify('m/t1', kind)
+    await d.holdFinish.mock.calls[0]?.[1]()
+    return d.pushSend.mock.calls.length
+  }
+  const pilot = { target: 'coordinator:CO', name: 'Pilot' }
+  expect(await pushes({})).toBe(0)
+  expect(await pushes({ finish: { event: 'task-finished', task: 'CO-1' } })).toBe(0)
+  expect(await pushes({ coordinator: pilot })).toBe(1)
+  expect(await pushes({ coordinator: pilot, finish: { event: 'ask', or: 'finished', asks: ['"Which port?" | "80"'] } })).toBe(1)
+  expect(await pushes({}, 'needs-you')).toBe(1)
+})
+it('pauses only on a current wait of the agent\'s own turn or its task, never on a task that needs the user', async () => {
+  const now = Date.now(), wait = { kind: 'ci', since: now - 1000, expiresAt: now + 60_000 } as const
+  const pane = { id: 'w1:p1', status: 'idle' } as Pane
+  const paused = (terminal: object, task?: object, p: Partial<Pane> = {}) => bindFunction(source, 'pausedOnWait', {
+    isTaskAgent: async () => !!task, boardAgents: async () => ({ 'm/t1': task }), pmStore: () => ({}), findPane: () => ({ ...pane, ...p }),
+    coreSession: { get: () => ({ state: 'live', status: { state: 'idle' }, turn: 3, ...terminal }) }, paneCanWait, explicitAgentWait, currentAgentWait, terminalCanWait,
+  })('w1:p1', 'm/t1')
+  const label = (turn: number, expiresAt = wait.expiresAt) => ({ labels: { 'wherdr.wait': JSON.stringify({ ...wait, expiresAt, turn }) } })
+  expect(await paused(label(3))).toBe(true)
+  expect(await paused({}, { externalWait: wait })).toBe(true)
+  expect(await paused({})).toBe(false)
+  expect(await paused(label(2))).toBe(false)
+  expect(await paused(label(3, now - 1))).toBe(false)
+  expect(await paused(label(3), { needsYou: true })).toBe(false)
+  expect(await paused(label(3), undefined, { pendingPrompt: true })).toBe(false)
+})
 it('names the standalone conversation and question from core status without terminal glyphs or options', async () => {
   const d = coreDelivery({ pane: { agent: 'omp', title: '\ue000[] NOTIF: Choose a colour' }, terminal: { status: { state: 'blocked', msg: 'Test A: Red or Blue?\nChoose one of these options' } } })
   const entry = { kind: 'question', key: 'm/t1', created: 1, turn: 4, stamp: 8 } as const

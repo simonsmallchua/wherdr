@@ -120,6 +120,9 @@ export async function startCore(answer: Answer = () => undefined, seed?: (data: 
     calls,
     framed,
     coreEventsReady: () => subscribers.size > 0,
+    // The feed's position, for a snapshot answered to events.subscribe.
+    seq: () => seq,
+    dropEvents() { for (const socket of subscribers) socket.destroy() },
     event(params: Omit<CoreEvent, 'seq'>) {
       const message = JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { ...params, seq: ++seq } }) + '\n'
       for (const socket of subscribers) socket.write(message)

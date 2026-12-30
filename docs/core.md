@@ -54,8 +54,8 @@ Each pane preserves its full core address behind a stable interface identifier.
 Agent identity uses core's `agent` field when supplied, otherwise recognised
 application/template/command names. Identity does not gate status: OSC 7501
 Working and Blocked lift any program's workspace into Working or Your turn.
-Idle and Done appear in Ready; absent or unrecognised status also appears in Ready (as in v2.5).
-For online machines, the three home counters (your turn, working, ready) count the same rows as their headings, and the machine tabs count rows too. The Herdr sessions row is hidden; `/api/phone` and a read-only `GET /api/update` (no one-tap update) answer.
+Idle and Done normally appear in Ready; absent or unrecognised status also appears in Ready (as in v2.5).
+For online machines, the home counters (your turn, working, waiting, ready) count the same rows as their headings, and the machine tabs count rows too. The Herdr sessions row is hidden; `/api/phone` and a read-only `GET /api/update` (no one-tap update) answer.
 A state's time (an agent card's "since") is core's `status_ms`. Cores up to 0.1.22 leave
 it empty for another machine's terminals in a subscription snapshot: wherdr then reads it
 with `terminal.get`, and shows no time until it has one, never the time it connected.
@@ -90,6 +90,21 @@ Generation 1 and both advertised method lists must support the first v3 terminal
 milestone; later additive versions are accepted. Plain mode is used here;
 terminal streams negotiate framed mode on their own connection. Probe connections close
 after each reply and have a three-second deadline and a 16 MiB reply limit.
+
+### Declaring an external wait
+
+An integration can set the terminal's `wherdr.wait` label to a JSON object with
+`kind` (`ci`, `review`, `dependency` or `event`), `since` and `expiresAt` (Unix milliseconds),
+and `turn` (the completed-turn number for which the wait applies). It can add a one-line
+`detail` of up to 160 characters that explains the event without including secrets; for a
+`dependency`, name what it waits for (shown as *Waiting for* and that name). To declare a wait
+before a working turn yields, use the next completed-turn number; if the agent has
+already yielded, use its current completed-turn number. Write the label with
+`hc label <terminal> 'wherdr.wait=<JSON>'`; clear it with `hc label <terminal> wherdr.wait=`
+when the event resolves. Keep the original `since` while the same wait remains pending.
+The lease must expire within 24 hours of `since`. A declaration is not a permission
+request, does not start a watcher, and does not override work in progress or an actual
+request for attention.
 
 ## Conversations
 
@@ -515,7 +530,7 @@ the other hc clients:
 
 Push alerts come from core's events (`events.subscribe`), with herdr-app's rules: **needs you**
 when a terminal becomes blocked (or errors), **finished** when it goes from working to idle or
-done. Nothing for a sub-agent (a terminal with a parent), nothing before the first snapshot,
+done without a confirmed external wait. Nothing for a sub-agent (a terminal with a parent), nothing before the first snapshot,
 nothing while someone views that agent, one alert per terminal, turn and kind, and only if the
 state still holds after a short settle. What the agent is (yours, a coordinator, a task's) gives
 the push its type: see [Notifications](notifications.md#a-default-and-exceptions).

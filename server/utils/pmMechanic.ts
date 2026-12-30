@@ -11,6 +11,9 @@ import { addSkip, wakesFor } from '../../shared/pm/wakes'
 import { MAIN } from '../../shared/pm/coordinator'
 import { inMergeQueue, mergeAfterWake, mergeOrder, ordinal, queueOut } from '../../shared/pm/mergeQueue'
 import { awaitsHolder, backToWork } from '../../shared/pm/blocked'
+import { currentPrWait, observePrWait } from '../../shared/pm/agentWaiting'
+import { explicitAgentWait } from '../../shared/agentWaiting'
+import { lostToRestart } from '../../shared/coreInventory'
 import { caughtUpSettled, onEvent, reviewedCommit, waitsToMerge, type PlannedStep, type StepEvent } from '../../shared/pm/steps'
 import { taskRun, taskWorker } from '../../shared/pm/attempts'
 import { LABEL, followsPr, isLoginPrompt, refusedModelOf, linkedMerge, linkedPr, prLink, taskPlan, trustKeys, waitOf, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
@@ -302,15 +305,18 @@ export async function startHeld(deps: PmLaunchDeps, now = Date.now()) {
   return started
 }
 
+const terminalStatus = (t: LabelledTerminal | null) => typeof t?.status === 'string' ? t.status : t?.status?.state
+
 // The worker fixing a failed step action (release.ts fixWatch): its quiet
 // time kept; stopped or ended without its report, the step is the user's again.
 async function noteFixWork(deps: PmLaunchDeps, task: Task, plan: PlannedStep[], run: Run, now: number): Promise<Task> {
   if (!task.step || !retriesAction(plan, task.step)) return task
   let status: Parameters<typeof fixWatch>[2] = 'gone'
   if (run.terminal && run.state !== 'ended') {
-    const st = await deps.call<{ status?: string | { state?: string } }>('terminal.get', { terminal: run.terminal }, 3000).catch(() => null)
-    const s = typeof st?.status === 'string' ? st.status : st?.status?.state
-    status = !st ? undefined : s === 'idle' || s === 'done' ? 'idle' : 'working'
+    const st = await deps.call<LabelledTerminal>('terminal.get', { terminal: run.terminal }, 3000).catch(() => null)
+    const s = terminalStatus(st)
+    status = !st ? undefined : st.state === 'finished' || lostToRestart(st) ? 'gone'
+      : explicitAgentWait(st, now) ? 'working' : s === 'idle' || s === 'done' ? 'idle' : 'working'
   }
   const step = fixWatch(plan, task.step, status, now)
   if (!step) return task
@@ -488,23 +494,28 @@ export async function noteIdle(deps: PmLaunchDeps, task: Task, plan: PlannedStep
   const open = task.step?.yourTurn?.reason === 'timeout' ? { ...task, step: { ...task.step, yourTurn: undefined } } : task
   const step = awaitsHolder(open, plan) ? plan[task.step!.at] : undefined
   const holder = (step?.holder === 'worker' || step?.holder === 'reviewer') && taskRun(runs.filter(r => r.state !== 'ended' && r.terminal), task, step.holder)
-  let idle: number | undefined
+  let idle: number | undefined, liveReview: Task['liveReview']
   // On the task as it is now: what was written while its terminal was read stays.
-  const save = () => deps.store.updateTask(task.id, x => (sameTurn(x, task) ? { ...x, idle } : null))
+  const save = () => deps.store.updateTask(task.id, x => (sameTurn(x, task) ? { ...x, idle, liveReview } : null))
   if (holder) {
-    const st = await deps.call<{ status?: string | { state?: string } }>('terminal.get', { terminal: holder.terminal }, 3000).catch(() => null)
+    const st = await deps.call<LabelledTerminal>('terminal.get', { terminal: holder.terminal }, 3000).catch(() => null)
     if (!st) return task
-    const s = typeof st.status === 'string' ? st.status : st.status?.state
-    idle = s === 'idle' || s === 'done' ? task.idle ?? now : undefined
+    const s = terminalStatus(st)
+    const present = st.state !== 'finished' && !lostToRestart(st)
+    const external = explicitAgentWait(st, now) || (holder.role === 'worker' && currentPrWait(task, plan, now, holder))
+    if (present && holder.role === 'reviewer' && st.state === 'live' && s === 'working')
+      liveReview = { run: holder.id, observedAt: now }
+    // A confirmed external wait or a question is not an idle agent whose report is due.
+    if (present && !external && !waitOf(st) && (s === 'idle' || s === 'done')) idle = task.idle ?? now
     // A timeout in Your turn goes too when its agent is seen working, even if it was never seen idle
     // (the user wrote to it, the coordinator moved the task on, or the idle reading was lost meanwhile).
-    if (s === 'working' && (task.idle !== undefined || task.step?.yourTurn?.reason === 'timeout')) {
-      const back = await deps.store.updateTask(task.id, x => (sameTurn(x, task) ? backToWork({ ...x, idle }, plan, now) ?? null : null),
+    if (present && s === 'working' && (task.idle !== undefined || task.step?.yourTurn?.reason === 'timeout')) {
+      const back = await deps.store.updateTask(task.id, x => (sameTurn(x, task) ? backToWork({ ...x, idle, liveReview }, plan, now) ?? null : null),
         { by: 'engine', text: `back to work: the ${step!.holder} is working again` })
       return back ?? save()
     }
   }
-  if (idle !== task.idle) return save()
+  if (idle !== task.idle || liveReview?.run !== task.liveReview?.run || liveReview?.observedAt !== task.liveReview?.observedAt) return save()
   const fresh = holder ? await deps.store.task(task.id) : task
   return fresh && sameTurn(fresh, task) ? task : null
 }
@@ -597,9 +608,17 @@ async function followTask(deps: PmLaunchDeps, id: string, runs: Run[], now: numb
     const info = r.code === 0 ? readPrInfo(r.out) : undefined
     // Its action ran or started while the PR was read: this copy is old, the next tick follows it.
     if (await changed(deps, task)) return
-    if (!info) { await noteCannotFollow(store, task, `could not read the PR: ${lastLine(r.out) || (r.code === 0 ? 'unreadable answer' : `exit ${r.code}`)}`); return }
+    if (!info) {
+      // A failed read neither renews a pending wait nor confirms red CI, but
+      // the step's holder can still stall once that evidence has expired.
+      task = await noteStall(deps, task, plan, runs, run.worktree, sh, now, undefined, false).catch(() => task)
+      await noteCannotFollow(store, task, `could not read the PR: ${lastLine(r.out) || (r.code === 0 ? 'unreadable answer' : `exit ${r.code}`)}`)
+      return
+    }
     facts.pr = info.prs[0]
     facts.head = info.head
+    const ci = ciOf(facts.pr, facts.head)
+    facts.task = task = await notePrWait(store, task, run, facts.pr, facts.head, now, ci)
     // The worker pushed the work the engine handed it: the step's Your turn, if any, comes back.
     const work = task.step?.agent
     if (work?.head && facts.pr && facts.pr.headRefOid !== work.head) {
@@ -608,9 +627,6 @@ async function followTask(deps: PmLaunchDeps, id: string, runs: Run[], now: numb
       // Started outside the tick: nothing more is written from this copy, the next tick follows it.
       if (retry) { startAction(deps, task.id); return }
     }
-    // Kept for the board: a task is stalled only while its CI is still red (pm/blocked.ts).
-    const ci = ciOf(facts.pr, facts.head)
-    if (ci && (ci.head !== task.ci?.head || ci.red !== task.ci?.red || !!ci.running !== !!task.ci?.running)) facts.task = task = (await store.updateTask(task.id, x => ({ ...x, ci }))) ?? task
     const seen = prNow(facts.pr, requiredChecks(plan))
     if (seen) prSeen.set(task.id, seen)
     else prSeen.delete(task.id)
@@ -622,25 +638,37 @@ async function followTask(deps: PmLaunchDeps, id: string, runs: Run[], now: numb
       const { caughtUp: _, ...step } = x.step
       return { ...x, step }
     })) ?? task
-    const st = run.terminal ? await deps.call<{ status?: string | { state?: string } }>('terminal.get', { terminal: run.terminal }, 3000).catch(() => null) : null
-    const s = typeof st?.status === 'string' ? st.status : st?.status?.state
+    const st = run.terminal && run.state !== 'ended' ? await deps.call<LabelledTerminal>('terminal.get', { terminal: run.terminal }, 3000).catch(() => null) : null
+    const s = terminalStatus(st)
     facts.agentBusy = s === 'working' || s === 'blocked'
     // Red, neither re-run nor sent back yet: its log says whether the code failed or the infrastructure.
     if (ci?.red && !facts.agentBusy && !task.mech?.[`rerun:${ci.head}`] && !task.mech?.[`red:${ci.head}`])
       facts.infra = infraLog((await sh(SCRIPT.failedLog, [run.worktree, ci.head]).catch(() => null))?.out ?? '')
   } else if (prLink(task)) {
-    // A PR its worker opened, before its merge step (or with none): read for its base only,
-    // the branch line's; the one linked, not another PR of the branch. Not found: left as it was.
+    // A PR its worker opened, before its merge step (or with none): read for its base and
+    // what it waits on; the one linked, not another PR of the branch. Not found: left as it was.
     const link = prLink(task), r = await sh(SCRIPT.prInfo, [run.worktree, run.branch, link!, 'base']).catch(() => null)
     // Unreadable: read again next tick.
-    const pr = linkedPr(r?.code === 0 ? readPrInfo(r.out)?.prs ?? [] : [], link)
-    if (pr) facts.task = task = await keepPrBase(store, task, pr)
+    const info = r?.code === 0 ? readPrInfo(r.out) : undefined, pr = linkedPr(info?.prs ?? [], link)
+    if (pr) {
+      facts.task = task = await notePrWait(store, task, run, pr, info!.head, now, ciOf(pr, info!.head))
+      facts.task = task = await keepPrBase(store, task, pr)
+    }
   }
   if (await changed(deps, task)) return
   // A stall: the coordinator's wake, one nudge, then the user's (pmStall.ts).
   facts.task = task = await noteStall(deps, task, plan, runs, run.worktree, sh, now).catch(() => task)
   facts.task = task = await noteCannotFollow(store, task)
   return { facts, run, sh }
+}
+
+// The PR's CI (a task is stalled only while it is still red, pm/blocked.ts) and what
+// it waits on, from the read the tick already made. An unreadable PR never gets here:
+// the old evidence stays and expires on its own.
+async function notePrWait(store: PmStore, task: Task, worker: Run, pr: PrInfo | undefined, head: string, at: number, ci: Task['ci']) {
+  const prWait = observePrWait(task, worker, pr, head, at)
+  if (prWait === task.prWait && (!ci || (ci.head === task.ci?.head && ci.red === task.ci.red && ci.running === task.ci.running))) return task
+  return (await store.updateTask(task.id, x => (sameTurn(x, task) ? { ...x, ...(ci ? { ci } : {}), prWait } : null))) ?? task
 }
 
 // The task moved on since this copy was read (its step action started, ran or

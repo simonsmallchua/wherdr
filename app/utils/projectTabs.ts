@@ -29,15 +29,15 @@ export const machineOnTab = (base: string | undefined, selection: readonly strin
 
 // Counters and badges count the agent rows and only live coordinators. A
 // coordinator waiting for the user (a proposal to answer) counts in Your turn.
-export type CountGroup = 'blocked' | 'working' | 'ready'
+export type CountGroup = 'blocked' | 'working' | 'waiting' | 'ready'
 export interface TabCounted { group: CountGroup }
 export function tabCounts(rows: readonly (TabCounted & { base: string })[], coordinators: readonly (TabCounted & { base: string | undefined })[], selection: readonly string[] | null) {
-  const counts: Record<CountGroup, number> = { blocked: 0, working: 0, ready: 0 }
+  const counts: Record<CountGroup, number> = { blocked: 0, working: 0, waiting: 0, ready: 0 }
   for (const { base, group } of rows) if (machineOnTab(base, selection)) counts[group]++
   for (const { base, group } of coordinators) if (base !== undefined && machineOnTab(base, selection)) counts[group]++
   return counts
 }
-export const countsTotal = (c: Record<CountGroup, number>) => c.blocked + c.working + c.ready
+export const countsTotal = (c: Record<CountGroup, number>) => c.blocked + c.working + c.waiting + c.ready
 
 // Whether a home tab holds a project (selection as projectOnTab's): a project
 // whose tab machines are not known yet (undefined: not loaded) shows. The rule

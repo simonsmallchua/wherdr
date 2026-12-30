@@ -11,17 +11,21 @@
   `herdr.tab` labels, else by the tab of the machine's herdr-app layout that holds them (space
   and tab names and the tab order come from it). Other terminals are grouped by machine and
   folder. Details in [herdr-core › Inventory](core.md#inventory).
-- **States**: three only: **Your turn** (blocked: a question or a permission), **Working** and
+- **States**: **Your turn** (something needs your attention), **Working**, **Waiting** and
   **Ready** (idle or done; an agent that reports no status also counts as Ready, as in v2.5).
-  A space with several terminals follows its most urgent one. Three counters at the top (your
-  turn, working, ready) count what the tab lists: the same rows as the headings, plus Alfred and
+  **Waiting** shows the reason and how long the agent has been waiting for a confirmed external
+  event, such as checks, a review or a dependency. A question, permission or other request for
+  your attention takes precedence. An agent still working while checks run stays in **Working**.
+  Once the wait ends or its evidence expires, the row returns to the agent's current state.
+  A space with several terminals follows its most urgent one. Four counters at the top (your
+  turn, working, waiting, ready) count what the tab lists: the same rows as the headings, plus Alfred and
   the tab's running coordinators (one waiting for your answer counts in your turn). When core does not answer, the last
   list stays visible, marked offline, and the home says **herdr-core is not responding**.
   An omp card also shows its context usage as a thin line along its bottom edge (green, ochre
   from 60 %, rose from 85 %; paler when it is the last reading); the figures are in the
   conversation header. omp's own status line, gauge and welcome screen never stand as the card's
   preview.
-- **Quick answers**: a waiting agent's card shows its question and options; **answer in one tap**
+- **Quick answers**: an agent asking for your attention shows its question and options; **answer in one tap**
   without opening it. The question is read again before the answer is sent; if the agent now
   asks something else, the answer is refused. The same request still takes it, whatever the
   terminal's size or a live line such as Claude's auto-block countdown: a permission is known by
@@ -48,7 +52,7 @@
   machine's own quotas under them), Alfred, the [Tasks to review](#tasks-to-review) card, the
   [coordinators](#coordinators), then the agents of
   the machines shown, in one *AGENTS* section. *Group by*, on its title line, sorts them under
-  *Status* (the default: Your turn, Working, Ready) or *Project & status*: the projects in the
+  *Status* (the default: Your turn, Working, Waiting, Ready) or *Project & status*: the projects in the
   coordinators' order, each with its statuses inside, agents of no project last under *No project*.
   Every heading has its count, and a status its color and square (pulsing for Your turn and Working). The choice is kept on each device. When the list mixes several machines,
   each card carries its machine's name. There is no section per machine. The list never scrolls

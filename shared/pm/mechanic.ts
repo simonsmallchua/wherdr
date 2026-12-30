@@ -72,7 +72,7 @@ function redChecks(pr: PrState) {
 // the task's commit and its checks have finished red (pm/blocked.ts).
 // running: its checks have not all finished (a finished run is news for rechecks).
 export const ciOf = (pr: PrState | undefined, head: string | undefined): NonNullable<Task['ci']> | undefined =>
-  pr && head && !pr.merged ? { head, red: pr.headRefOid === head && redChecks(pr).length > 0, ...(checksRun(pr) ? { running: true as const } : {}) } : undefined
+  pr && head && !pr.merged ? { head, red: pr.headRefOid === head && redChecks(pr).length > 0, ...(pr.headRefOid === head && checksRun(pr) ? { running: true as const } : {}) } : undefined
 
 // The next mechanical move for a task and its key, or undefined.
 export function nextMove(f: MechFacts): { move: Move, key: string } | undefined {

@@ -39,6 +39,7 @@ Keep the label alongside the indicator so color is not the only signal.
 | --- | --- | --- | --- |
 | Ready (`idle` in CSS) | `--idle` (green by default) | Hollow square, inset outline | `.card-state.idle i`, `.pill.idle i` |
 | Working | `--working` (purple by default) | Filled square, 1.3 s pulse | `.card-state.working i`, `.pill.working i` |
+| Waiting (Home) | `--muted` | Filled square, no pulse; show the reason and elapsed time | `.card-state.waiting i` |
 | Blocked | `--blocked` (orange by default) | Filled square, 0.9 s pulse | `.card-state.blocked i`, `.pill.blocked i` |
 | Done | `--done` (green by default) | Filled square | `.card-state.done`, `.pill.done` |
 | Inactive | `--muted` | Hollow square | `.pill.inactive i` |
