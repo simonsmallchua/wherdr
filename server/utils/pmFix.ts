@@ -36,7 +36,7 @@ export async function askAgentFix(deps: PmLaunchDeps, id: unknown, by = 'user'):
   else if (run?.terminal) await deps.call('terminal.send', { terminal: run.terminal, text: showIds(projects, text) }, 30000)
   else throw new HerdrError('not_found', 'The task has no worker to fix it')
   const asked = await store.updateTask(task.id, fresh => {
-    const live = fresh.state === 'waiting' && !fresh.waitKind ? { state: 'working' as const, waiting: undefined } : {}
+    const live = fresh.state === 'waiting' && !fresh.waitKind ? { state: 'working' as const, waiting: undefined, handoffWait: undefined } : {}
     return { ...fresh, ...live, step: fixAskedStep(plan, fresh.step!, Date.now()) }
   }, { by, text: `asked the agent to fix: ${reason}` })
   if (!asked) throw new HerdrError('not_found', 'Unknown task')

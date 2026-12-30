@@ -17,8 +17,16 @@ import { KIND_PROBE_SCRIPT } from '../server/utils/agentAvailability'
 import { actionsSettled } from '../server/utils/pmBoard'
 import { CoreError } from '../server/utils/core'
 import { reconcileRuns, startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
-import { reviveWorker } from '../server/utils/pmRelease'
-import { endAgents } from '../server/utils/pmStop'
+import { reviveParkedWorker, reviveWorker } from '../server/utils/pmRelease'
+import { mechanicTick } from '../server/utils/pmMechanic'
+import { endAgents, resumeTask, stopTask } from '../server/utils/pmStop'
+import { watchAgents } from '../server/utils/pmWatchdog'
+import { agentBack, handToAgent } from '../shared/pm/release'
+import type { Quotas } from '../shared/types'
+
+// The machine's accounts as last read; none unless a test sets them.
+const quotas = vi.hoisted(() => ({ value: undefined as Quotas | undefined }))
+vi.mock('../server/utils/quotas', async orig => ({ ...(await orig<object>()), readQuotas: async () => quotas.value ?? { claude: null, codex: null, accounts: [] } }))
 
 const read = (more: Partial<SignalRead> = {}): SignalRead => ({ head: 'abc1234', diffLines: 12, note: '', verdict: '', ...more })
 const major = '{"findings":[{"id":"no-test","severity":"major","title":"No test","proof":"npm test: 0 tests"}]}'
@@ -724,9 +732,9 @@ const BASELINE = `${MACHINE}/baseline`
 
 const OMP_SESSION = '/home/user/.omp/agent/sessions/-worktrees-CO-1/baseline.jsonl'
 
-interface CorrectionOptions { session?: boolean, correction?: boolean, workerProgram?: 'claude' | 'omp' | 'agy' }
+interface CorrectionOptions { session?: boolean, correction?: boolean, workerProgram?: 'claude' | 'omp' | 'agy', secondReview?: boolean }
 
-async function correctionFixture(dir: string, { session = true, correction = true, workerProgram = 'claude' }: CorrectionOptions = {}) {
+async function correctionFixture(dir: string, { session = true, correction = true, workerProgram = 'claude', secondReview = false }: CorrectionOptions = {}) {
   const template: Template = {
     id: 'corrections',
     // Refused in a workflow (validateTemplate): Antigravity comes from the task's own prefs.
@@ -734,6 +742,7 @@ async function correctionFixture(dir: string, { session = true, correction = tru
     taskTypes: { simple: { steps: [
       { id: 'work', column: 'Working', holder: 'worker', ends: 'report', evidence: ['report'] },
       { id: 'review', column: 'Review', holder: 'reviewer', ends: 'verdict', sendBack: 'work', rounds: 6, ...(correction ? { correctionModel: CORRECTION_MODEL } : {}) },
+      ...(secondReview ? [{ id: 'audit', column: 'Review', holder: 'reviewer' as const, ends: 'verdict' as const, sendBack: 'work', rounds: 2 }] : []),
       { id: 'ci', column: 'Review', ends: 'action', action: { kind: 'pipeline.watch', source: 'command', command: 'fixture-ci-check' } },
     ] } },
   }
@@ -760,7 +769,10 @@ async function correctionFixture(dir: string, { session = true, correction = tru
   const launches: { address: string, role: string, on: string, cwd: string, line: string }[] = []
   const messages: { terminal: string, text: string }[] = []
   const scripts: string[] = []
-  const faults: { kill?: boolean, launch?: 'refused' | 'exited' | 'reply lost' } = {}
+  // lost: no answer, and no terminal either.
+  const faults: { kill?: boolean, launch?: 'refused' | 'exited' | 'reply lost' | 'lost', send?: 'refused' | 'reply lost', label?: 'reply lost' } = {}
+  // roomy: more than one automatic slot.
+  const host = { roomy: false }
   const done = (terminal: string) => { terminals.get(terminal)!.labels['wherdr.report'] = 'done' }
   const machines = [{ name: MACHINE, state: 'connected' }]
   const call = async (method: string, p: Record<string, unknown>) => {
@@ -773,9 +785,14 @@ async function correctionFixture(dir: string, { session = true, correction = tru
     }
     if (method === 'terminal.get') return terminals.get(terminal) ?? { state: 'finished', exit_code: 1 }
     if (method === 'terminal.read') return { text: '' }
-    if (method === 'terminal.label') return Object.assign(terminals.get(terminal)!.labels, p.labels)
+    if (method === 'terminal.label') {
+      Object.assign(terminals.get(terminal)!.labels, p.labels)
+      if (faults.label) throw new CoreError('timeout', 'the label was not confirmed')
+      return {}
+    }
     if (method === 'terminal.send') {
       if (terminals.get(terminal)?.state !== 'running') throw new Error('terminal is not running')
+      if (faults.send) throw new CoreError(faults.send === 'refused' ? 'rpc' : 'timeout', 'the message was not confirmed')
       messages.push({ terminal, text: String(p.text) })
       return {}
     }
@@ -790,6 +807,7 @@ async function correctionFixture(dir: string, { session = true, correction = tru
       attempts.push({ method, target: role })
       const fault = role === 'worker' ? faults.launch : undefined
       if (fault === 'refused') throw new CoreError('rpc', 'herdr-core rejected the request')
+      if (fault === 'lost') throw new CoreError('timeout', 'herdr-core did not respond in time')
       const address = `${MACHINE}/term-${launches.length + 1}`
       launches.push({ address, role, on: String(p.on), cwd: String(p.cwd), line: String(p.line) })
       terminals.set(address, { status: { state: 'idle' }, labels: { ...labels }, ...(fault === 'exited' ? { state: 'finished', exit_code: 1 } : { state: 'running' }) })
@@ -801,8 +819,8 @@ async function correctionFixture(dir: string, { session = true, correction = tru
     scripts.push(script)
     const out = script === SIGNAL_READ_SCRIPT
       ? ['abc1234', '12', files.get(note) ?? '', files.get(verdict) ?? '', BRANCH, '', '', files.get(before) ?? ''].join(`\n${(p.argv as string[]).at(-1)}\n`)
-      // 2 GiB: one automatic slot. Replacing the outgoing worker must not ask for a second slot.
-      : script === CAPACITY_SCRIPT ? 'cores: 8\nloadavg: 0\nMemTotal: 2097152 kB\nMemAvailable: 1800000 kB'
+      // 3000 MB: one automatic slot, large enough for the task. Replacing the outgoing worker must not ask for a second slot.
+      : script === CAPACITY_SCRIPT ? (host.roomy ? 'cores: 8\nloadavg: 0\nMemTotal: 16384000 kB\nMemAvailable: 15000000 kB' : 'cores: 8\nloadavg: 0\nMemTotal: 3072000 kB\nMemAvailable: 2700000 kB')
         : script === KIND_PROBE_SCRIPT ? 'claude\nomp\nagy' : script.includes('$HOME') ? '/home/user' : ''
     if (script.includes('cp -f') && first === REPORT && second === BEFORE) files.set(BEFORE, files.get(REPORT)!)
     if (typeof p.input === 'string' && script.includes('cat > "$1"')) {
@@ -829,6 +847,12 @@ async function correctionFixture(dir: string, { session = true, correction = tru
     await tick(active)
     await tick(active)
   }
+  const pass = async () => {
+    files.set(VERDICT, JSON.stringify({ findings: [] }))
+    done(reviewer())
+    await tick()
+    await tick()
+  }
   const finish = async (terminal: string, report: string, active = deps) => {
     files.set(REPORT, report)
     done(terminal)
@@ -838,7 +862,7 @@ async function correctionFixture(dir: string, { session = true, correction = tru
   done(BASELINE)
   await tick()
   await tick()
-  return { attempts, deps, dir, done, faults, files, finish, launches, messages, reviewer, scripts, sendBack, store, task, terminals, tick }
+  return { attempts, deps, dir, done, faults, files, finish, host, launches, messages, pass, reviewer, scripts, sendBack, store, task, template, terminals, tick }
 }
 
 type CorrectionFixture = Awaited<ReturnType<typeof correctionFixture>>
@@ -1047,5 +1071,531 @@ describe('automatic correction model at advanceTick', () => {
     await h.sendBack(4, restarted)
     expect(h.launches.map(r => r.role)).toEqual(['reviewer', 'worker'])
     expect(h.messages.at(-1)).toMatchObject({ terminal: started.address, text: expect.stringContaining('defect-4 [major] Defect 4') })
+  }))
+
+  // Rounds 1 to `last`, the last one reported: the worker's terminal then.
+  const corrected = async (h: CorrectionFixture, last: number) => {
+    await finishBaselineRounds(h)
+    for (let n = 3; n <= last; n++) {
+      await h.sendBack(n)
+      await h.finish(h.launches.at(-1)!.address, `${h.files.get(REPORT)}\n\nFix ${n}`)
+    }
+    return h.launches.at(-1)!.address
+  }
+  const user = { who: 'user' } as const
+
+  it('ends a worker whose start is found only after its step was stopped and taken as it is', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    h.faults.launch = 'reply lost'
+    await h.sendBack(3)
+    const late = h.launches.at(-1)!.address, reviewed = h.messages.length, launched = h.launches.length
+    await stopTask(h.deps, 'CO-1', user, 'not needed', 'user')
+    await resumeTask(h.deps, 'CO-1', 'as-is', user, 'user')
+    await h.tick()
+    // Nobody reviews a worktree the late worker may still edit.
+    expect(h.messages).toHaveLength(reviewed)
+    expect(h.launches).toHaveLength(launched)
+    vi.setSystemTime(Date.now() + 61_000)
+    await watchAgents(h.deps, async () => [])
+    expect(h.terminals.get(late)?.state).toBe('finished')
+    expect((await h.task()).step).toMatchObject({ at: 1 })
+    expect((await h.store.runs()).filter(r => r.role === 'worker' && r.state !== 'ended')).toEqual([])
+  }))
+
+  it('gives another review\'s send-back to the configured worker, not to the stronger one', () => withCorrectionFixture(async h => {
+    const stronger = await corrected(h, 3)
+    await h.pass()
+    expect((await h.task()).step!.at).toBe(2)
+    await h.sendBack(1)
+    const worker = h.launches.at(-1)!
+    expect(h.terminals.get(stronger)?.state).toBe('finished')
+    expect(worker).toMatchObject({ role: 'worker', line: expect.stringContaining(`'--model' '${BASELINE_MODEL}'`) })
+    expect(h.messages.filter(m => m.terminal === stronger)).toEqual([])
+    expect(h.files.get(`${TASK_DIR}/instructions.md`)).toContain('defect-1 [major] Defect 1')
+  }, { secondReview: true }))
+
+  it('goes back to the configured worker once the correction model is taken out of the workflow', () => withCorrectionFixture(async h => {
+    const stronger = await corrected(h, 3)
+    const { correctionModel: _, ...review } = h.template.taskTypes.simple!.steps[1]!
+    h.template.taskTypes.simple!.steps[1] = review
+    await h.store.saveWorkflow('CO', h.template)
+    await h.sendBack(4)
+    expect(h.terminals.get(stronger)?.state).toBe('finished')
+    expect(h.launches.at(-1)).toMatchObject({ role: 'worker', line: expect.stringContaining(`'--model' '${BASELINE_MODEL}'`) })
+  }))
+
+  it.each(['refused', 'reply lost'] as const)('holds round 4 with its reason when the handoff is %s, sends nothing twice, and takes the worker\'s report', send => withCorrectionFixture(async h => {
+    const worker = await corrected(h, 3), sent = h.messages.length
+    h.faults.send = send
+    await h.sendBack(4)
+    h.faults.send = undefined
+    const held = await h.task()
+    expect(held).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(/correction handoff/) })
+    await reconcileRuns(h.deps)
+    await h.tick()
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: held.waiting })
+    expect(h.messages).toHaveLength(sent)
+    await h.finish(worker, `${h.files.get(REPORT)}\n\nFix 4`)
+    expect(await h.task()).toMatchObject({ state: 'working', step: { at: 1 } })
+  }))
+
+  it('says so after a restart between a handoff\'s claim and its answer', () => withCorrectionFixture(async h => {
+    await corrected(h, 3)
+    await h.sendBack(4)
+    const task = await h.task()
+    await h.store.saveTask({ ...task, handoffWait: task.step!.since })
+    await reconcileRuns(h.deps)
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(/not confirmed/) })
+  }))
+
+  it('reviews again after the CI fix that ran while the review ended', () => withCorrectionFixture(async h => {
+    const asked = () => h.messages.filter(m => m.terminal === h.reviewer()).length
+    const task = await h.task(), before = asked()
+    await h.store.saveTask({ ...task, step: handToAgent(task.step!, 'ci-to-agent', 'abc1234', Date.now(), 'fix the CI') })
+    h.files.set(VERDICT, JSON.stringify({ findings: [] }))
+    h.done(h.reviewer())
+    await h.tick()
+    await h.tick()
+    expect((await h.task()).step).toMatchObject({ at: 1, agent: { kind: 'ci-to-agent' } })
+    expect(asked()).toBe(before)
+    h.done(BASELINE)
+    await h.tick()
+    await h.tick()
+    expect(asked()).toBe(before + 1)
+    await h.pass()
+    expect((await h.task()).step!.at).toBe(2)
+  }))
+
+  it.each(['its report', 'its push'])('reviews again when %s ends the CI fix before the review that was under way', how => withCorrectionFixture(async h => {
+    const asked = () => h.messages.filter(m => m.terminal === h.reviewer()).length
+    const task = await h.task(), before = asked(), plan = planSteps(h.template, task)
+    const step = handToAgent(task.step!, 'ci-to-agent', 'abc1234', Date.now(), 'fix the CI')
+    await h.store.saveTask({ ...task, step: how === 'its push' ? agentBack(step, plan) : step })
+    h.files.set(VERDICT, JSON.stringify({ findings: [] }))
+    if (how === 'its report') h.done(BASELINE)
+    h.done(h.reviewer())
+    await h.tick()
+    await h.tick()
+    expect((await h.task()).step).toMatchObject({ at: 1 })
+    expect((await h.task()).step!.agent).toBeUndefined()
+    expect(asked()).toBe(before + 1)
+    await h.pass()
+    expect((await h.task()).step!.at).toBe(2)
+  }))
+
+  it('keeps the correction worker through a restart during the review', () => withCorrectionFixture(async h => {
+    const worker = await corrected(h, 3)
+    expect((await h.task()).step!.at).toBe(1)
+    await reconcileRuns(h.deps)
+    expect(h.terminals.get(worker)?.state).toBe('running')
+    expect((await h.store.runs()).find(r => r.terminal === worker)).toMatchObject({ state: 'running' })
+    await h.sendBack(4)
+    expect(h.messages.at(-1)).toMatchObject({ terminal: worker, text: expect.stringContaining('defect-4') })
+  }))
+
+  it('keeps a refused correction\'s reason through a restart, and does not try it again', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    const refused = await h.task(), attempted = h.attempts.length
+    expect(refused).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(/exact .* conversation/) })
+    await reconcileRuns(h.deps)
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: refused.waiting }) // before a tick could refuse it again
+    await h.tick()
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: refused.waiting })
+    expect(h.attempts).toHaveLength(attempted)
+  }, { session: false }))
+
+  it('keeps why a correction cannot start when no worker model is set, through a restart', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    delete h.template.prefs!.model
+    await h.store.saveWorkflow('CO', h.template)
+    await h.sendBack(3)
+    const refused = await h.task(), attempted = h.attempts.length
+    expect(refused).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(/No model set/) })
+    await reconcileRuns(h.deps)
+    await h.tick()
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: refused.waiting })
+    expect(h.attempts).toHaveLength(attempted)
+  }))
+
+  // Another task of the project at work on the machine: its one slot is taken.
+  const occupy = async (h: CorrectionFixture) => {
+    const other = await h.store.addTask({ project: 'CO', title: 'Another widget', type: 'simple' })
+    const step = (await h.task()).step!, run = (await h.store.runs()).find(r => r.id === 'baseline')!
+    await h.store.saveRun({ ...run, id: 'other', task: other.id, state: 'running', terminal: `${MACHINE}/other`, endedBy: undefined })
+    await h.store.saveTask({ ...other, state: 'working', machine: MACHINE, run: 'other', step: { ...step, at: 0, backFrom: undefined, rounds: {}, told: step.since } })
+    h.terminals.set(`${MACHINE}/other`, { state: 'running', status: { state: 'idle' }, labels: { ...h.terminals.get(BASELINE)!.labels, 'wherdr.task': other.id, 'wherdr.run': 'other' } })
+    return async () => {
+      h.terminals.get(`${MACHINE}/other`)!.state = 'finished'
+      await h.store.saveRun({ ...run, id: 'other', task: other.id, state: 'ended', endedBy: 'exit', terminal: `${MACHINE}/other` })
+      await h.store.saveTask({ ...(await h.store.task(other.id))!, state: 'waiting', waiting: 'done here', run: undefined })
+    }
+  }
+
+  it('keeps why a correction waits for room while its earlier worker runs, then starts it', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    const free = await occupy(h), attempted = h.attempts.length
+    await h.sendBack(3)
+    const held = (await h.task()).held
+    expect(held).toEqual(expect.any(String))
+    await watchAgents(h.deps, async () => [])
+    expect(await h.task()).toMatchObject({ state: 'working', held })
+    expect(h.attempts).toHaveLength(attempted)
+    await free()
+    await h.tick()
+    expect(h.launches.at(-1)).toMatchObject({ role: 'worker', line: expect.stringContaining(CORRECTION_MODEL) })
+    expect((await h.task()).held).toBeUndefined()
+  }))
+
+  it('leaves a parked correction parked while there is no room, then starts it with what it waited for', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    const parked = { on: 'CO-9', need: 'its API', at: Date.now(), before: [] }
+    const task = await h.store.saveTask({ ...(await h.task()), parked })
+    await endAgents(h.deps, task, 'released')
+    const free = await occupy(h), launched = h.launches.length
+    const goOn = async () => reviveParkedWorker(h.deps, (await h.task())!, 'CO-9 is done', 'parked', 'CO-9 is done: go on')
+    expect(await goOn()).toBeUndefined()
+    expect(h.launches).toHaveLength(launched)
+    expect((await h.task()).parked).toEqual(parked)
+    await free()
+    expect(await goOn()).toMatchObject({ state: 'working' })
+    expect(h.launches).toHaveLength(launched + 1)
+    expect(h.launches.at(-1)!.line).toContain('CO-9 is done: go on')
+    expect((await h.task()).parked).toBeUndefined()
+    expect(h.terminals.get(h.launches.at(-1)!.address)?.state).toBe('running')
+  }))
+
+  it.each([
+    { start: 'lost', found: false }, { start: 'reply lost', found: true },
+  ] as const)('keeps a correction parked until its unconfirmed start is settled ($start)', ({ start, found }) => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    const parked = { on: 'CO-9', need: 'its API', at: Date.now(), before: [] }
+    await endAgents(h.deps, await h.store.saveTask({ ...(await h.task()), parked }), 'released')
+    const goOn = async () => reviveParkedWorker(h.deps, (await h.task())!, 'CO-9 is done', 'parked', 'CO-9 is done: go on')
+    h.faults.launch = start
+    expect(await goOn()).toBeUndefined()
+    expect(await h.task()).toMatchObject({ state: 'working', parked })
+    h.faults.launch = undefined
+    vi.setSystemTime(Date.now() + 61_000)
+    await watchAgents(h.deps, async () => [])
+    if (!found) {
+      expect(await h.task()).toMatchObject({ state: 'working', parked })
+      expect(await goOn()).toMatchObject({ state: 'working' })
+    }
+    expect(h.launches.at(-1)!.line).toContain('CO-9 is done: go on')
+    expect((await h.task()).parked).toBeUndefined()
+    expect(h.terminals.get(h.launches.at(-1)!.address)?.state).toBe('running')
+  }))
+
+  it('leaves a parked correction to its scheduler when its start is not found after a restart', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    const parked = { on: 'CO-9', need: 'its API', at: Date.now(), before: [] }
+    await endAgents(h.deps, await h.store.saveTask({ ...(await h.task()), parked }), 'released')
+    h.faults.launch = 'lost'
+    await reviveParkedWorker(h.deps, (await h.task())!, 'CO-9 is done', 'parked', 'CO-9 is done: go on')
+    await reconcileRuns(h.deps)
+    expect(await h.task()).toMatchObject({ state: 'working', parked })
+  }))
+
+  it('keeps the pause when the correction it was to end exits at launch', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    const parked = { on: 'CO-9', need: 'its API', at: Date.now(), before: [] }
+    await endAgents(h.deps, await h.store.saveTask({ ...(await h.task()), parked }), 'released')
+    h.faults.launch = 'exited'
+    await reviveParkedWorker(h.deps, (await h.task())!, 'CO-9 is done', 'parked', 'CO-9 is done: go on')
+    expect(await h.task()).toMatchObject({ state: 'waiting', parked })
+  }))
+
+  it('forwards the fix asked for when a correction ran out of time and its worker ended', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    const task = await h.task()
+    await endAgents(h.deps, task, 'released')
+    await h.store.saveTask({ ...task, step: { ...task.step!, yourTurn: { reason: 'timeout', badge: 'Out of time' } } })
+    expect(await reviveWorker(h.deps, 'CO-1', 'a fix the user asked', 'Mind the lock file.')).toMatchObject({ state: 'working' })
+    expect(h.launches.at(-1)!.line).toContain(CORRECTION_MODEL)
+    expect(h.launches.at(-1)!.line).toContain('Mind the lock file.')
+  }))
+
+  it('waits for the account\'s pace before it starts a correction worker again by itself, not when the user asks', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    await endAgents(h.deps, await h.task(), 'released')
+    const now = Date.now(), launched = h.launches.length
+    quotas.value = {
+      claude: { at: now, five: { used: 100, resetsAt: now + 3_600_000, minutes: 300 }, week: { used: 100, resetsAt: now + 86_400_000, minutes: 10080 }, limited: { resetsAt: now + 3_600_000 } },
+      codex: null, accounts: [{ key: 'claude:main', program: 'claude', machines: [MACHINE] }],
+    } as unknown as Quotas
+    try {
+      await watchAgents(h.deps, async () => [], now)
+      await watchAgents(h.deps, async () => [], now + 10 * 60_000)
+      expect((await h.task()).held).toMatch(/paced/)
+      expect(h.launches).toHaveLength(launched)
+      expect(await reviveWorker(h.deps, 'CO-1', 'a fix the user asked', 'Go on.')).toMatchObject({ state: 'working' })
+    } finally { quotas.value = undefined }
+  }))
+
+  it('writes the instructions of the worker step the correction is for', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    const steps = h.template.taskTypes.simple!.steps
+    steps[0] = { ...(steps[0] as object), instructions: 'Build the widget.' } as typeof steps[0]
+    steps.unshift({ id: 'draft', column: 'Working', holder: 'worker', ends: 'report', instructions: 'Only draft a plan.' })
+    await h.store.saveWorkflow('CO', h.template)
+    const task = await h.task()
+    await h.store.saveTask({ ...task, step: { ...task.step!, at: 2 } })
+    await h.sendBack(3)
+    expect((await h.task()).step!.at).toBe(1)
+    const text = h.files.get(`${TASK_DIR}/instructions.md`)!
+    expect(text).toContain('Build the widget.')
+    expect(text).not.toContain('Only draft a plan.')
+  }))
+
+  it.each([
+    { start: 'refused', waiting: /refused to start/ }, { start: 'exited', waiting: /stopped right after starting/ },
+  ] as const)('starts a fresh round again in a new conversation when its first start $start, with the fix asked for', ({ start, waiting }) => withCorrectionFixture(async h => {
+    await corrected(h, 4)
+    h.faults.launch = start
+    await h.sendBack(5)
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(waiting) })
+    const never = (await h.store.runs()).filter(r => r.correction?.round === 5).map(r => r.session)
+    h.faults.launch = undefined
+    expect(await reviveWorker(h.deps, 'CO-1', 'a fix the user asked', 'Mind the lock file.')).toMatchObject({ state: 'working' })
+    const { line } = h.launches.at(-1)!
+    expect(line).not.toContain('--resume')
+    expect(line).not.toContain(never[0]!)
+    expect(line).toContain('Mind the lock file.')
+    expect(line).toContain('defect-5 [major] Defect 5')
+  }))
+
+  it('gives each correction the spec as it changed during the review', () => withCorrectionFixture(async h => {
+    const note = async (text: string) => { const t = await h.task(); await h.store.saveTask({ ...t, specNotes: [...(t.specNotes ?? []), { at: Date.now(), by: 'user', text }] }) }
+    const file = `${TASK_DIR}/instructions.md`
+    await finishBaselineRounds(h)
+    await note('Keep the old colour.')
+    await h.sendBack(3)
+    expect(h.launches.at(-1)!.line).toContain(`Read ${file}`)
+    expect(h.files.get(file)).toContain('Keep the old colour.')
+    await h.finish(h.launches.at(-1)!.address, `${h.files.get(REPORT)}\n\nFix 3`)
+    await note('Drop the border.')
+    await h.sendBack(4)
+    expect(h.messages.at(-1)!.text).toContain(`Read ${file} again`)
+    expect(h.files.get(file)).toContain('Drop the border.')
+  }))
+
+  it('says what the reviewer was not told when its verdict does not parse and the message fails', () => withCorrectionFixture(async h => {
+    h.files.set(VERDICT, 'not a verdict')
+    h.faults.send = 'refused'
+    h.done(h.reviewer())
+    await h.tick()
+    h.faults.send = undefined
+    const held = await h.task()
+    expect(held).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(/may not have been told.*verdict file/s), step: { at: 1 } })
+    await reconcileRuns(h.deps)
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: held.waiting })
+    await h.pass()
+    expect(await h.task()).toMatchObject({ step: { at: 2 } })
+  }))
+
+  it('reviews again after the worker of a CI fix was started again, the review having ended first', () => withCorrectionFixture(async h => {
+    const asked = () => h.messages.filter(m => m.terminal === h.reviewer()).length
+    const task = await h.task(), before = asked()
+    await h.store.saveTask({ ...task, step: handToAgent(task.step!, 'ci-to-agent', 'abc1234', Date.now(), 'fix the CI') })
+    h.files.set(VERDICT, JSON.stringify({ findings: [] }))
+    h.done(h.reviewer())
+    await h.tick()
+    h.terminals.get(BASELINE)!.state = 'finished'
+    await h.store.saveRun({ ...(await h.store.runs()).find(r => r.id === 'baseline')!, state: 'ended', endedBy: 'exit' })
+    // The reviewer keeps its slot.
+    h.host.roomy = true
+    expect(await reviveWorker(h.deps, 'CO-1', 'red CI', 'fix the CI')).toMatchObject({ state: 'working' })
+    await h.tick()
+    expect(asked()).toBe(before)
+    h.done(h.launches.at(-1)!.address)
+    await h.tick()
+    await h.tick()
+    expect(asked()).toBe(before + 1)
+    expect((await h.task()).step!.reviewAgain).toBeUndefined()
+    await h.pass()
+    expect((await h.task()).step!.at).toBe(2)
+  }))
+
+  it('keeps why a correction cannot start in a folder that is not a git repository, through a restart', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    const projects = async () => (await h.store.projects()).map(p => ({ ...p, path: '/home/user/src', git: false as const }))
+    const deps = { ...h.deps, store: { ...h.store, projects } }
+    await h.sendBack(3, deps)
+    const refused = await h.task(), attempted = h.attempts.length
+    expect(refused).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(/not a git repository/) })
+    await reconcileRuns(deps)
+    await h.tick(deps)
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: refused.waiting })
+    expect(h.attempts).toHaveLength(attempted)
+  }))
+
+  it.each([
+    { start: 'lost', after: 'the watchdog' }, { start: 'lost', after: 'a restart' },
+    { start: 'reply lost', after: 'the watchdog' }, { start: 'reply lost', after: 'a restart' },
+  ] as const)('keeps a task paused for room when Resume\'s correction start is $start, until $after settles it', ({ start, after }) => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    const parked = { on: 'CO-9', need: 'a bigger task', at: Date.now(), before: [], room: MACHINE }
+    await endAgents(h.deps, await h.store.saveTask({ ...(await h.task()), parked }), 'released')
+    const goOn = () => resumeTask(h.deps, 'CO-1', 'continue', user, 'user')
+    h.faults.launch = start
+    expect(await goOn()).toMatchObject({ state: 'working', parked })
+    h.faults.launch = undefined
+    vi.setSystemTime(Date.now() + 61_000)
+    if (after === 'a restart') await reconcileRuns(h.deps)
+    else await watchAgents(h.deps, async () => [])
+    if (start === 'lost') {
+      expect(await h.task()).toMatchObject({ state: 'working', parked })
+      expect(await goOn()).toMatchObject({ state: 'working' })
+    }
+    expect((await h.task()).parked).toBeUndefined()
+    expect(h.launches.at(-1)!.line).toContain(CORRECTION_MODEL)
+    expect(h.launches.at(-1)!.line).toContain('There is room again')
+    expect(h.terminals.get(h.launches.at(-1)!.address)?.state).toBe('running')
+  }))
+
+  it.each(['the watchdog', 'a restart'])('starts a fresh round in a new conversation when %s finds its unconfirmed start had failed', after => withCorrectionFixture(async h => {
+    await corrected(h, 4)
+    h.faults.launch = 'reply lost'
+    await h.sendBack(5)
+    h.faults.launch = undefined
+    const failed = (await h.store.runs()).find(r => r.correction?.round === 5)!
+    expect(failed.state).toBe('starting')
+    Object.assign(h.terminals.get(h.launches.at(-1)!.address)!, { state: 'finished', exit_code: 1 })
+    vi.setSystemTime(Date.now() + 61_000)
+    if (after === 'a restart') await reconcileRuns(h.deps)
+    else await watchAgents(h.deps, async () => [])
+    expect((await h.store.runs()).find(r => r.id === failed.id)).toMatchObject({ state: 'ended', spare: true })
+    expect(await reviveWorker(h.deps, 'CO-1', 'its agent was not running')).toMatchObject({ state: 'working' })
+    const { line } = h.launches.at(-1)!
+    expect(line).not.toContain('--resume')
+    expect(line).not.toContain(failed.session!)
+    expect(line).toContain('defect-5 [major] Defect 5')
+  }))
+
+  it('writes the instructions of the step sent back to once the correction model is taken out', () => withCorrectionFixture(async h => {
+    const steps = h.template.taskTypes.simple!.steps
+    await corrected(h, 3)
+    steps[0] = { ...(steps[0] as object), instructions: 'Build the widget.' } as typeof steps[0]
+    const { correctionModel: _, ...review } = steps[1]!
+    steps[1] = review
+    steps.unshift({ id: 'draft', column: 'Working', holder: 'worker', ends: 'report', instructions: 'Only draft a plan.' })
+    await h.store.saveWorkflow('CO', h.template)
+    const task = await h.task()
+    await h.store.saveTask({ ...task, step: { ...task.step!, at: 2 } })
+    await h.sendBack(4)
+    expect(h.launches.at(-1)!.line).toContain(BASELINE_MODEL)
+    const text = h.files.get(`${TASK_DIR}/instructions.md`)!
+    expect(text).toContain('Build the widget.')
+    expect(text).not.toContain('Only draft a plan.')
+  }))
+
+  it('waits for the account\'s pace before the login\'s return starts a correction worker', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    await h.store.saveTask({ ...(await h.task()), state: 'waiting', waiting: 'Login', waitKind: 'auth' })
+    const now = Date.now(), attempted = h.attempts.length
+    quotas.value = {
+      claude: { at: now, five: { used: 100, resetsAt: now + 3_600_000, minutes: 300 }, week: { used: 100, resetsAt: now + 86_400_000, minutes: 10080 }, limited: { resetsAt: now + 3_600_000 } },
+      codex: null, accounts: [{ key: 'claude:main', program: 'claude', machines: [MACHINE] }],
+    } as unknown as Quotas
+    // The login prompt is still on its terminal's label.
+    const worker = h.launches.at(-1)!.address
+    h.terminals.get(worker)!.labels['wherdr.wait'] = 'auth'
+    try {
+      for (let n = 0; n < 2; n++) {
+        await mechanicTick(h.deps, Date.now())
+        expect(await h.task()).toMatchObject({ state: 'waiting', waitKind: 'auth', held: expect.stringMatching(/paced/) })
+      }
+      expect((await h.task()).log!.filter(l => l.text.includes('the login is back'))).toHaveLength(1)
+      expect(h.attempts).toHaveLength(attempted)
+      expect(h.terminals.get(worker)?.state).toBe('running')
+    } finally { quotas.value = undefined }
+    await mechanicTick(h.deps, Date.now())
+    expect(h.attempts.slice(attempted)).toEqual([{ method: 'terminal.kill', target: worker }, { method: 'terminal.run', target: 'worker' }])
+    const task = await h.task()
+    expect(task.state).toBe('working')
+    expect(task.held).toBeUndefined()
+  }))
+
+  it.each(['a restart', 'an error'])('starts the correction worker after %s interrupts the check a login\'s return makes', how => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    await h.store.saveTask({ ...(await h.task()), state: 'waiting', waiting: 'Login', waitKind: 'auth' })
+    const worker = h.launches.at(-1)!.address, attempted = h.attempts.length, now = Date.now()
+    h.terminals.get(worker)!.labels['wherdr.wait'] = 'auth'
+    let atHold: Task | undefined, loggedIn = false
+    if (how === 'a restart') {
+      quotas.value = {
+        claude: { at: now, five: { used: 100, resetsAt: now + 3_600_000, minutes: 300 }, week: { used: 100, resetsAt: now + 86_400_000, minutes: 10080 }, limited: { resetsAt: now + 3_600_000 } },
+        codex: null, accounts: [{ key: 'claude:main', program: 'claude', machines: [MACHINE] }],
+      } as unknown as Quotas
+      // As it was on disk when the hold was written.
+      const updateTask: typeof h.store.updateTask = async (id, change, log) => {
+        const saved = await h.store.updateTask(id, change, log)
+        if (log?.text.includes('the login is back')) atHold = saved ?? undefined
+        return saved
+      }
+      try { await mechanicTick({ ...h.deps, store: { ...h.store, updateTask } }, now) } finally { quotas.value = undefined }
+      expect(atHold).toMatchObject({ state: 'waiting', waitKind: 'auth', held: expect.stringMatching(/paced/) })
+      await h.store.saveTask(atHold!)
+      await reconcileRuns(h.deps)
+      expect(await h.task()).toMatchObject({ state: 'waiting', waitKind: 'auth' })
+    } else {
+      const call = (method: string, p: Record<string, unknown>) => {
+        if (method === 'machine.exec' && String((p.argv as string[])[2]).includes('claude auth status')) loggedIn = true
+        return h.deps.call(method, p)
+      }
+      const project: typeof h.store.project = async (key) => {
+        if (loggedIn) throw new Error('the project could not be read')
+        return h.store.project(key)
+      }
+      await mechanicTick({ ...h.deps, call, store: { ...h.store, project } } as PmLaunchDeps, now)
+      expect(loggedIn).toBe(true)
+    }
+    expect(h.attempts).toHaveLength(attempted)
+    await mechanicTick(h.deps, Date.now())
+    expect(h.attempts.slice(attempted)).toEqual([{ method: 'terminal.kill', target: worker }, { method: 'terminal.run', target: 'worker' }])
+    expect(await h.task()).toMatchObject({ state: 'working' })
+  }))
+
+  it('says what an agent was not told when wherdr stops after clearing its "done"', () => withCorrectionFixture(async h => {
+    h.files.set(VERDICT, 'not a verdict')
+    h.done(h.reviewer())
+    let stoppedAt: Task | undefined
+    const call = async (method: string, p: Record<string, unknown>) => {
+      if (method === 'terminal.send') stoppedAt = await h.task()
+      return h.deps.call(method, p)
+    }
+    await h.tick({ ...h.deps, call } as PmLaunchDeps)
+    // Told: nothing is kept.
+    expect((await h.task()).refusal).toBeUndefined()
+    expect(await h.task()).toMatchObject({ state: 'working' })
+    // As it was on disk while the message was on its way.
+    await h.store.saveTask(stoppedAt!)
+    await reconcileRuns(h.deps)
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(/may not have been told.*verdict file/s), step: { at: 1 } })
+    await h.pass()
+    const task = await h.task()
+    expect(task).toMatchObject({ step: { at: 2 } })
+    expect(task.refusal).toBeUndefined()
+  }))
+
+  it('keeps what an agent was to be told when clearing its "done" loses its answer', () => withCorrectionFixture(async h => {
+    h.files.set(VERDICT, 'not a verdict')
+    h.faults.label = 'reply lost'
+    h.done(h.reviewer())
+    await h.tick()
+    h.faults.label = undefined
+    expect(await h.task()).toMatchObject({ state: 'waiting', waiting: expect.stringMatching(/may not have been told.*verdict file/s), step: { at: 1 } })
+    await h.pass()
+    expect(await h.task()).toMatchObject({ step: { at: 2 } })
   }))
 })

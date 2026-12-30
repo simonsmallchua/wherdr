@@ -81,7 +81,7 @@ async function restart(deps: PmLaunchDeps, task: Task, plan: PlannedStep[], agen
   }
   const role = agent?.role ?? (s.cause.startsWith('red:') ? 'worker' : plan[task.step!.at]?.holder)
   if (s.cause.startsWith('red:')) {
-    const t = await reviveWorker(deps, task.id, 'restarted: stalled after its nudge', nudgeText(s, await tests()))
+    const t = await reviveWorker(deps, task.id, 'restarted: stalled after its nudge', nudgeText(s, await tests()), undefined, undefined, undefined, true)
     return t ?? store.logTask((await store.task(task.id))!, 'engine', 'could not restart the worker now: no room, tried again later')
   }
   const { told: _, ...step } = task.step!

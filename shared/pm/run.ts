@@ -95,6 +95,8 @@ export interface Task {
   startOn?: string // an explicit machine requested for a deferred first start, not yet pinned
   machineWait?: string // a machine hold for an already authorized start (startHeld, startChained)
   startWait?: StartWait // which scheduler or restart request owns a start queued by the throttle
+  handoffWait?: number // the step visit (its `since`) whose correction worker waits for room or was refused, or whose text its agent may not have got: a restart or the watchdog never clears why
+  refusal?: { since: number, text: string } // what the agent of that step visit is being told is missing, kept until it is sent: why the task waits after a restart in between
   sentinel?: Sentinel // the liveness sentinel's tries at its current step (sentinel.ts)
   reviewWait?: string // the reviewer account its review waits on, in that account's queue (reviewQueue.ts)
   files?: string[] // the files or folders it plans to change (files.ts)
@@ -122,7 +124,7 @@ export interface Task {
 export type StartWait =
   | { kind: 'busy' }
   | { kind: 'manual', anyway?: true }
-  | { kind: 'revive', why: string, message?: string, stopped: string, resume?: string, parked?: true }
+  | { kind: 'revive', why: string, message?: string, stopped: string, resume?: string, parked?: true, automatic?: true } // automatic: nobody asked for it, it also waits for the pace
   | { kind: 'reviewer', out?: string }
 
 // A queued restart or review is never downgraded to a plain start.
@@ -133,7 +135,7 @@ export function mergeStartWait(was: StartWait | undefined, next: StartWait | und
     const resume = (next.parked ? next.resume : undefined) ?? was.resume ?? next.resume
     const why = was.why === next.why || `; ${was.why}; `.includes(`; ${next.why}; `) ? was.why : `${was.why}; ${next.why}`
     return { kind: 'revive', why, stopped: was.parked && !next.parked ? was.stopped : next.stopped,
-      ...(message ? { message } : {}), ...(resume !== undefined ? { resume } : {}), ...(was.parked || next.parked ? { parked: true as const } : {}) }
+      ...(message ? { message } : {}), ...(resume !== undefined ? { resume } : {}), ...(was.parked || next.parked ? { parked: true as const } : {}), ...(was.automatic && next.automatic ? { automatic: true as const } : {}) }
   }
   if (was?.kind === 'reviewer' && next?.kind === 'reviewer') {
     const out = next.out ?? was.out
@@ -206,6 +208,7 @@ export interface Run {
   sessionSure?: true // Claude itself said, at the last look, that it is in that conversation (pmSession.ts)
   codexPrompt?: true // its first message contains this run's unique correlation marker
   correction?: CorrectionRound // the automatic send-back whose handoff this run received
+  unparks?: number // the pause (parked.at) a correction's start ends, once that start is confirmed
   context?: ContextFolder[] // the read-only context folders it was given (context.ts): cleanup keeps them while its task is not done
 }
 
@@ -509,9 +512,10 @@ export const wsFilesSection = (files: WsFiles['files']) => files.flatMap(f => [`
 // first, then the workspace's instructions files and the context folders (ws), then how to upload screenshots when a worker step asks for them, then
 // a public repository's rule (leakCheck: its own check, see ownLeakCheck). plan: the path of its
 // feature's plan file, when the task names lines of it (refs).
-export function instructionsText(p: Project, t: Template, task: Task, run: Pick<Run, 'worktree' | 'branch'>, shots?: { base: string, token: string }, leakCheck?: string, ws: string[] = [], plan?: string) {
+// at: the worker step they are for, when it is not the type's first one.
+export function instructionsText(p: Project, t: Template, task: Task, run: Pick<Run, 'worktree' | 'branch'>, shots?: { base: string, token: string }, leakCheck?: string, ws: string[] = [], plan?: string, at?: string) {
   const steps = typeSteps(t, task.type)
-  const step = steps.find(s => s.holder === 'worker')
+  const step = steps.find(s => s.holder === 'worker' && s.id === at) ?? steps.find(s => s.holder === 'worker')
   const engineOpensPr = steps.some(s => s.action?.kind === 'github.pr')
   const workerLink = steps.findIndex(s => s.holder === 'worker' && s.evidence?.includes('link'))
   const mergesLinkedPr = workerLink >= 0 && steps.some((s, i) => i > workerLink && s.action?.kind === 'github.merge')

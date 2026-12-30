@@ -23,7 +23,7 @@ import { actionRunning, prSeen, startAction } from './pmBoard'
 import type { PmStore } from './pmStore'
 import type { Pane } from '../../shared/types'
 import { prNow, requiredChecks } from '../../shared/pm/board'
-import { exec, runOn, startTask, type PmLaunchDeps, launched } from './pmLaunch'
+import { dueCorrection, exec, runOn, startTask, type PmLaunchDeps, launched } from './pmLaunch'
 import { busyNext, busyQueue, coordinatorStartRefusal, keepsBusy, AUTOPILOT_STARTED, UNCONFIRMED } from '../../shared/pm/autopilot'
 import { originOf, pacedStart, paceRefusal } from '../../shared/pm/pace'
 import { holdStart, paceOf, pilotOf, placeFor, throttleFor } from './pmPlace'
@@ -46,6 +46,7 @@ import { isThrottleHold, throttleOf } from '../../shared/pm/throttle'
 import { byBoardOrder } from '../../shared/pm/boardOrder'
 import { resumeTask } from './pmStop'
 import { stoppedText } from '../../shared/pm/stop'
+import { reviveWeight, weightOf } from '../../shared/pm/weight'
 import { isPaused, type Project } from '../../shared/pm/project'
 import { noteBack, noteStall } from './pmStall'
 import { asksTrust } from './coreScreen'
@@ -260,7 +261,7 @@ export async function startHeld(deps: PmLaunchDeps, now = Date.now()) {
     if (t.startWait?.kind === 'revive') {
       const on = t.machine ?? p.machine
       if (machines.has(on)) return
-      const revived = await startQueuedRevive(deps, t)
+      const revived = await startQueuedRevive(deps, t, false, true)
       if (revived?.state === 'working') { machines.add(on); started.push(t.id) }
       return
     }
@@ -346,7 +347,7 @@ async function noteHandedWork(deps: PmLaunchDeps, task: Task, plan: PlannedStep[
   if ('waits' in todo) return handedWaits(deps, task, todo.waits, now)
   if (run.state !== 'ended') await deps.store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
   let hold: string | undefined
-  await reviveWorker(deps, task.id, `${s.agent.kind}: its agent ended`, s.agent.text, h => { hold = h })
+  await reviveWorker(deps, task.id, `${s.agent.kind}: its agent ended`, s.agent.text, h => { hold = h }, undefined, undefined, true)
   const fresh = (await deps.store.task(task.id))!
   if (isThrottleHold(hold)) return fresh
   if (hold) return handedWaits(deps, fresh, hold, now)
@@ -594,7 +595,7 @@ async function followTask(deps: PmLaunchDeps, id: string, runs: Run[], now: numb
     const work = task.step?.agent
     if (work?.head && facts.pr && facts.pr.headRefOid !== work.head) {
       const retry = retriesAction(plan, task.step!)
-      facts.task = task = await store.logTask({ ...task, step: agentBack(task.step!) }, 'engine', `${work.kind}: the worker pushed it${retry ? `, ${plan[task.step!.at]!.id} is tried again` : ''}`)
+      facts.task = task = await store.logTask({ ...task, step: agentBack(task.step!, plan) }, 'engine', `${work.kind}: the worker pushed it${retry ? `, ${plan[task.step!.at]!.id} is tried again` : ''}`)
       // Started outside the tick: nothing more is written from this copy, the next tick follows it.
       if (retry) { startAction(deps, task.id); return }
     }
@@ -641,6 +642,18 @@ async function changed(deps: PmLaunchDeps, task: Task) {
   return !fresh || JSON.stringify(fresh.step) !== JSON.stringify(task.step) || JSON.stringify(fresh.log?.at(-1)) !== JSON.stringify(task.log?.at(-1))
 }
 
+// Why a correction worker cannot start yet once its login is back: its room or its account's pace.
+async function loginHold(deps: PmLaunchDeps, task: Task, run: Run, plan: PlannedStep[]): Promise<string | undefined> {
+  if (!dueCorrection(plan, task, await deps.store.runs())) return
+  const p = await deps.store.project(task.project), t = p && await deps.store.workflow(p.key)
+  if (!p || !t) return
+  const placed = await placeFor(deps, task, {
+    weight: reviveWeight(weightOf(t, task).weight, plan[task.step!.at], task.step!.shots),
+    waits: (await paceOf(deps.store, p, task)).waits, replace: !!run.terminal && run.state !== 'ended',
+  })
+  return 'hold' in placed ? placed.hold : undefined
+}
+
 // At most one mechanical move for a followed task; returns it, if made.
 async function moveTask(deps: PmLaunchDeps, facts: MechFacts, run: Run, sh: Seen['sh'], now: number): Promise<{ task: string, move: Move['kind'] } | undefined> {
   const { store } = deps
@@ -653,6 +666,13 @@ async function moveTask(deps: PmLaunchDeps, facts: MechFacts, run: Run, sh: Seen
   const fix = block && next && FIX_MOVE[block] === next.move.kind ? block : undefined
   // No move, or past its tries: the coordinator's, once.
   if (!next || (fix && !mayTry(task, fix))) { await escalate(deps, task, run, now); return }
+  // Before the move is noted: noted, it is never made again, and a restart or an error in between would lose it.
+  if (next.move.kind === 'restart') {
+    const hold = await loginHold(deps, task, run, facts.plan)
+    if (hold && task.held !== hold) await store.updateTask(task.id, x => (x.waitKind === 'auth' ? { ...x, held: hold } : null), { by: 'engine', text: `the login is back; the worker starts once it can: ${hold}` })
+    // Moved on while its room was read: the next tick reads it again.
+    if (hold || await changed(deps, task)) return
+  }
   const tried = fix && { selfFix: noteFix(task, fix, now, TRY_TEXT[next.move.kind]) }
   const noted = (await store.updateTask(task.id, x => ({ ...x, mech: { ...x.mech, [next.key]: now }, ...tried })))!
   const text = await perform(deps, noted, run, next.move, facts, sh).catch((e: Error) => `failed: ${e.message}`)
@@ -698,7 +718,7 @@ async function perform(deps: PmLaunchDeps, task: Task, run: Run, move: Move, f: 
     if (now !== 'gone') return now === 'offline' ? { hold: MACHINE_OFFLINE } : now === 'paused' ? { hold: MACHINE_PAUSED } : null
     if (run.state !== 'ended') await deps.store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
     let hold: string | undefined
-    const t = await reviveWorker(deps, task.id, move.kind, text, h => { hold = h })
+    const t = await reviveWorker(deps, task.id, move.kind, text, h => { hold = h }, undefined, undefined, true)
     return hold ? { hold } : t ? (t.state === 'working' ? 'started the worker again with it' : 'could not start the worker again') : null
   }
   // Work handed to the worker: the task leaves Your turn, its agents stay, until a push or its report.
@@ -716,18 +736,19 @@ async function perform(deps: PmLaunchDeps, task: Task, run: Run, move: Move, f: 
     return `handed to the worker, which waits: ${r.hold}`
   }
   switch (move.kind) {
-    case 'restart':
+    case 'restart': {
+      const p = await deps.store.project(task.project)
       // The agent stopped on its login may still sit in its terminal: one agent per task.
       if (run.terminal && run.state !== 'ended') await killTerminal(deps, run.terminal).catch(() => {})
       await deps.store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
       await deps.store.saveTask({ ...task, waitKind: undefined })
-      const p = await deps.store.project(task.project)
       const throttle = p && await throttleFor(deps, p, task)
       if (throttle) {
         await holdStart(deps.store, { ...task, waitKind: undefined }, 'engine', throttle.hold, { retry: throttle.waitFor, startWait: { kind: 'manual' } })
         return throttle.hold
       }
       return `the login is back; ${(await startTask(deps, task.id)).state}`
+    }
     case 'retry-action': case 'merge':
       return actionStarted(deps, task.id)
     case 'sync-push': {

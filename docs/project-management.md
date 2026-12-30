@@ -975,9 +975,23 @@ or start a fresh conversation in place of the required session. An OMP
 conversation whose session file wherdr has not recorded, or a Codex one whose
 exact session cannot be identified, cannot be safely switched. The task cannot
 move to another machine during a correction round. Fix the cause
-before using the task's usual recovery. To turn off escalation, remove `correctionModel` in a workflow
-change: this restores normal routing for subsequent automatic send-backs
-without stopping an ongoing run or discarding work or findings.
+before using the task's usual recovery.
+
+Each correction reads the task's spec, the workspace's instructions and its
+skills as they are now, changes made during the review included. When the
+machine has no room for the correction worker, the card says so until it
+starts. A correction worker that wherdr starts again by itself also waits for
+its account's pace. If a message to a worker or a reviewer may not have
+arrived, the task waits with the reason and is not sent the message twice; its
+report, if it did get it, sets the task going again. A review under way while
+the worker fixes red CI is asked again once the fix is in, whichever of the
+two ends first.
+
+The correction model is for its own review only. A send-back from another
+review, or one after you remove `correctionModel` in a workflow change, ends
+the correction worker and starts the configured worker in the same worktree
+with a handover note. Removing it does not stop a round already under way, nor
+discard work or findings.
 
 ### Guards
 

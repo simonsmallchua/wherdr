@@ -2,7 +2,7 @@
 // stay), takes a stopped one up again, and removes one never started. Never
 // merges, never deletes a branch; Archive removes the worktree (pmCleanup.ts).
 import { HerdrError } from './herdr'
-import { startTask, type PmLaunchDeps } from './pmLaunch'
+import { dueCorrection, startTask, type PmLaunchDeps } from './pmLaunch'
 import { cleanTask } from './pmCleanup'
 import { initialState, onEvent } from '../../shared/pm/steps'
 import { archivedStep, continueText, doneTurnRepair, stepShapeRepair, handoverText, removeRefusal, resumeRefusal, stopRefusal, stoppedTask, type Resume, type Stopper } from '../../shared/pm/stop'
@@ -119,22 +119,25 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
     }
   }
   // Continue: a new agent for the step, in the same worktree; a worker reads a handover note first.
-  const worker = taskWorker(await store.runs(), task)
+  const runs = await store.runs(), worker = taskWorker(runs, task)
   const paused = room && !task.stopped ? { ...task, stopped: { by: 'the coordinator', why: `it paused the task to free room on ${room.room}: ${room.need}`, at: room.at } } : undefined
   const atWorker = plan[s.at]?.holder === 'worker' && !!worker
   // A stopped omp worker goes on in its conversation, unless the task's agent or model changed meanwhile (keptSession).
   const omp = atWorker && worker.program === 'omp'
-  const kept = worker && (paused || omp) ? await keptSession(deps, worker) : {}
+  // A correction's start ends its pause itself, once confirmed (endPause): lost, the task is still paused, with what it waited for.
+  const correcting = !!paused && !!dueCorrection(plan, going, runs)
+  const kept = worker && !correcting && (paused || omp) ? await keptSession(deps, worker) : {}
   const handover = atWorker ? handoverText(paused ?? task, plan, worker.branch, omp && kept.session ? undefined : worker) : undefined
-  const resume = kept.session ? { resume: { session: kept.session, text: paused ? roomResumeText(room!) : continueText(task, worker!.instructions), program: worker!.program, agent: worker!.agent, model: worker!.model } } : {}
+  const resume = correcting ? { handoff: roomResumeText(room!) } : kept.session ? { resume: { session: kept.session, text: paused ? roomResumeText(room!) : continueText(task, worker!.instructions), program: worker!.program, agent: worker!.agent, model: worker!.model } } : {}
   // Paused, not stopped: still working, its worker started again (the same conversation when it can).
-  if (paused) await store.saveTask(going)
+  if (paused) await store.saveTask(correcting ? { ...going, parked: room } : going)
   let started = await startTask(deps, task.id, { handover, by: logBy, ...(paused ? { revive: true as const } : {}), ...resume })
   if (paused) {
     if (started.state !== 'working') started = await store.saveTask({ ...started, parked: room })
-    else clearRoomWait(task.id, room!.on)
+    else if (!started.parked) clearRoomWait(task.id, room!.on)
   }
   // It could not start: now a failure of its own, no longer the stop.
   if (started.stopped) started = await store.saveTask({ ...started, stopped: undefined })
+  if (correcting && started.state === 'working' && started.parked) return store.logTask(started, logBy, `${plan[s.at]!.id}: still paused until its worker's start is confirmed`)
   return store.logTask(started, logBy, started.state === 'working' ? `${plan[s.at]?.id ?? 'step'}: continued${lostNote(kept.lost)}` : `could not continue: ${started.waiting ?? ''}`)
 }

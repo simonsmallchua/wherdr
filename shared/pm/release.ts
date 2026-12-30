@@ -91,8 +91,16 @@ export function agentsAtWork(runs: Run[], tasks: Task[], machine: string, holder
 export const handToAgent = (s: StepState, kind: string, head: string | undefined, now: number, text?: string): StepState =>
   ({ ...s, yourTurn: undefined, agent: { kind, ...(head ? { head } : {}), at: now, ...(s.yourTurn ?? s.agent?.was ? { was: s.yourTurn ?? s.agent?.was } : {}), ...(text ? { text } : {}) } })
 
-// That work is in: the step's Your turn, if it had one, comes back.
-export const agentBack = ({ agent, ...s }: StepState): StepState => ({ ...s, ...(agent?.was ? { yourTurn: agent.was } : {}) })
+// Steps of a review that escalates its corrections: each visit's text and answer are followed exactly.
+export const tracksDelivery = (plan: PlannedStep[], step?: PlannedStep) =>
+  !!step && (!!step.correctionModel || plan.some(p => p.correctionModel && p.sendBack === step.id))
+
+// That work is in: the step's Your turn, if it had one, comes back. A review told before it read other
+// commits: noted here, as the worker's report may be read before the reviewer's (pmAdvance.ts signal).
+export const agentBack = ({ agent, ...s }: StepState, plan: PlannedStep[] = []): StepState => ({
+  ...s, ...(agent?.was ? { yourTurn: agent.was } : {}),
+  ...(agent && s.since !== undefined && s.told === s.since && plan[s.at]?.holder === 'reviewer' && tracksDelivery(plan, plan[s.at]) ? { reviewAgain: s.since } : {}),
+})
 
 // The worker the engine handed work to, as a pass sees it: running, ended
 // (its session or its terminal), on a machine that is offline, or ended on a

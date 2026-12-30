@@ -5,8 +5,8 @@
 // send-back, a conflict, red CI, or the user opening its conversation
 // (wakeReleased). The rules are in shared/pm/release.ts.
 import { taskWorker } from '../../shared/pm/attempts'
-import { LABEL, correctionRound, mergeStartWait, type LabelledTerminal, type Run, type StartWait, type Task } from '../../shared/pm/run'
-import { CODEX_SESSION_SCRIPT, PUSH_LEFT_SCRIPT, idleSince, releaseDue, roomWanted, waitsForUser, waitsInQueue, wasReleased } from '../../shared/pm/release'
+import { LABEL, mergeStartWait, type LabelledTerminal, type Run, type StartWait, type Task } from '../../shared/pm/run'
+import { CODEX_SESSION_SCRIPT, PUSH_LEFT_SCRIPT, idleSince, releaseDue, roomWanted, tracksDelivery, waitsForUser, waitsInQueue, wasReleased } from '../../shared/pm/release'
 import { DEFAULT_RELEASE_IDLE_MIN, releaseIdleMs, releaseIdleText, releasedWhy } from '../../shared/pm/releaseIdle'
 import { isRoomHold, roomShort } from '../../shared/pm/placement'
 import { roomResumeText, type Parked } from '../../shared/pm/park'
@@ -16,12 +16,12 @@ import { talkOf } from './pmTalk'
 import { errorText } from '../../shared/pm/actions'
 import { handoverText, revivedText } from '../../shared/pm/stop'
 import { movingNow, movingText } from '../../shared/pm/move'
-import { exactWorkerSession, runOn, startTask, type PmLaunchDeps } from './pmLaunch'
+import { dueCorrection, exactWorkerSession, runOn, startTask, type PmLaunchDeps } from './pmLaunch'
 import { actionShell } from './pmActions'
 import { endAgents, load } from './pmStop'
 import { forgetMemory } from './pmMemory'
 import { keptSession, lostNote } from './pmSession'
-import { holdStart, placeFor } from './pmPlace'
+import { holdStart, paceOf, placeFor } from './pmPlace'
 import { clearRoomWait } from './pmPark'
 import { reviveWeight, weightOf } from '../../shared/pm/weight'
 
@@ -120,32 +120,34 @@ type ReviveRequest = Omit<Extract<StartWait, { kind: 'revive' }>, 'kind' | 'stop
 // resume: the worker's conversation is taken up again (Claude, omp, Codex when
 // found), with that first message ('': none). Not given: an omp worker's still is,
 // told to read its handover (revivedText), unless it stalled (pmStall.ts: a new agent).
-export function reviveWorker(deps: PmLaunchDeps, id: string, why: string, message?: string, onHold?: (hold: string) => void, stopped?: string, resume?: string) {
-  return revive(deps, id, { why, message, stopped, resume }, onHold)
+// automatic: nobody asked for it now, so a correction's stronger model waits for its account's pace too.
+export function reviveWorker(deps: PmLaunchDeps, id: string, why: string, message?: string, onHold?: (hold: string) => void, stopped?: string, resume?: string, automatic = false) {
+  return revive(deps, id, { why, message, stopped, resume, ...(automatic ? { automatic } : {}) }, onHold)
 }
 
 // The park scheduler supplies the pause it decided to end, and (for a
 // dependency) what became available. This is context, not another queued message.
 export function reviveParkedWorker(deps: PmLaunchDeps, task: Task, why: string, stopped: string, resume?: string) {
-  return revive(deps, task.id, { why, stopped, resume, parked: task.parked })
+  return revive(deps, task.id, { why, stopped, resume, parked: task.parked, automatic: true })
 }
 
-async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHold?: (hold: string) => void, forceRoom = false): Promise<Task | undefined> {
+async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHold?: (hold: string) => void, forceRoom = false, retry = false): Promise<Task | undefined> {
   const { store } = deps
-  const { task, plan, workflow } = await load(deps, id)
+  const { task, plan, workflow, project } = await load(deps, id)
   const queued = queuedRevive(task)
   if (!ask && !queued) return
   const move = movingNow(task)
   if (move) return void onHold?.(movingText(move))
   const parked = task.parked
   if (ask?.parked && (parked?.at !== ask.parked.at || parked.on !== ask.parked.on || task.stopped || task.step?.done)) return task
-  const worker = taskWorker(await store.runs(), task)
+  const runs = await store.runs()
+  const worker = taskWorker(runs, task)
   if (!worker) return
   // A stalled worker is ended without endedAt, a released one with it (endAgents).
   const stalled = worker.endedBy === 'released' && !worker.endedAt
   const first = ask && (ask.resume ?? (worker.program === 'omp' && !ask.parked && !stalled ? revivedText(ask.why, worker.instructions) : undefined))
   const request = ask && { kind: 'revive' as const, why: ask.why, stopped: ask.stopped ?? releasedWhy(worker.idleLimit),
-    ...(ask.message ? { message: ask.message } : {}), ...(first !== undefined ? { resume: first } : {}), ...(ask.parked ? { parked: true as const } : {}) }
+    ...(ask.message ? { message: ask.message } : {}), ...(first !== undefined ? { resume: first } : {}), ...(ask.parked ? { parked: true as const } : {}), ...(ask.automatic ? { automatic: true as const } : {}) }
   // Only the dependency scheduler knows when the wait is over.
   if (parked && !parked.room && !ask?.parked) {
     const hold = `Waits for ${parked.on}: ${parked.need}`
@@ -153,7 +155,8 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
     return holdStart(store, task, 'engine', hold, { fromWorking: true, startWait: request })
   }
   const weight = reviveWeight(weightOf(workflow, task).weight, task.step && plan[task.step.at], task.step?.shots)
-  const placed = await placeFor(deps, task, { weight })
+  const paced = (ask ? ask.automatic : retry && queued?.automatic) && project && dueCorrection(plan, task, runs)
+  const placed = await placeFor(deps, task, { weight, ...(paced ? { waits: (await paceOf(store, project!, task)).waits } : {}) })
   if ('hold' in placed && !(forceRoom && parked?.room && isRoomHold(placed.hold))) {
     onHold?.(placed.hold)
     if (isThrottleHold(placed.hold) || queued) {
@@ -179,14 +182,18 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
   const prompt = resume === undefined ? undefined : (resume + work).trimStart()
   // A correction round: the launcher finds its exact conversation and hands the round over itself (startCorrection),
   // not through the instructions file. Only what is asked now goes with it ('': the user opens it, nothing said).
-  const correcting = correctionRound(plan, current.step)
+  const correcting = dueCorrection(plan, current, runs)
   const note = resume === revivedText(why, worker.instructions) ? work.trimStart() : prompt ?? work.trimStart()
   const { session = undefined, lost = undefined } = prompt === undefined || correcting ? {} : worker.program === 'codex' ? { session: worker.session ?? await codexSession(deps, worker) } : await keptSession(deps, worker)
   const started = await startTask(deps, id, correcting ? { revive: true, handoff: note || (resume === '' ? true : undefined) }
     : { handover, revive: true, ...(session ? { resume: { session, ...(prompt ? { text: prompt } : {}), program: worker.program, agent: worker.agent, model: worker.model } } : {}) })
+  // Its turn changed meanwhile: the task goes on, but no worker started here.
+  // Its start is not confirmed: a pause it ends stays until it is (endPause).
+  if (correcting && started.state === 'working' && (started.run === current.run || started.parked)) return
   if (started.state !== 'working') return store.logTask(started, 'engine', `could not start the worker again (${why}): ${started.waiting ?? ''}`)
-  // The handover gives the step's text: not sent again.
-  const step = started.step && { ...started.step, told: started.step.since }
+  // The handover gives the step's text: not sent again. A review still to be asked, once this work is in, stays so.
+  const due = started.step && plan[started.step.at], unasked = due?.holder === 'reviewer' && tracksDelivery(plan, due)
+  const step = started.step && { ...started.step, ...(unasked ? {} : { told: started.step.since }) }
   if (step?.agent && saved) step.agent = { ...step.agent, waits: undefined, revived: Date.now() }
   const unpark = parked && started.parked?.at === parked.at && started.parked.on === parked.on
   const active = await store.logTask({ ...started, step, ...(unpark ? { parked: undefined } : {}) }, 'engine', `started the worker again in its worktree: ${why}${lostNote(lost)}`)
@@ -211,7 +218,8 @@ export async function wakeReleased(deps: PmLaunchDeps, id: string): Promise<Task
 
 // A retry consumes the saved request; it adds nothing to the queue. Resume now
 // can override ordinary room for a room-parked task, but not the throttle.
-export async function startQueuedRevive(deps: PmLaunchDeps, task: Task, forceRoom = false): Promise<Task | undefined> {
+// automatic: the engine retries it, so a request nobody made still waits for the pace.
+export async function startQueuedRevive(deps: PmLaunchDeps, task: Task, forceRoom = false, automatic = false): Promise<Task | undefined> {
   if (!queuedRevive(task)) return
-  return await revive(deps, task.id, undefined, undefined, forceRoom) ?? await deps.store.task(task.id) ?? task
+  return await revive(deps, task.id, undefined, undefined, forceRoom, automatic) ?? await deps.store.task(task.id) ?? task
 }

@@ -34,7 +34,7 @@ import { branchFor } from '../../shared/pm/branchName'
 import { showIds, shownKey, shownTaskId } from '../../shared/pm/projectKey'
 import { namedAgents } from './settings'
 import { agentsMissing, commandWords, type AgentRef, type NamedAgent } from '../../shared/pm/namedAgents'
-import { LABEL, TMP_DIR, WS_FILES_SCRIPT, parseWsFiles, wsFilesSection, agentEnv, agentLine, correctionRound, isAuthFailure, instructionsText, shotStep, startBase, taskPlan, workflowBaseNote, missingBaseNote, startMissing, reconcile, runLabels, sameAgent, sameCorrection, taskPaths, tmpDirs, tmpRefusal, taskAgents, workerPlan, prefOf, reviewerPlan, waitOf, type CorrectionRound, type Run, type Task } from '../../shared/pm/run'
+import { LABEL, TMP_DIR, WS_FILES_SCRIPT, parseWsFiles, wsFilesSection, agentEnv, agentLine, correctionRound, isAuthFailure, instructionsText, shotStep, startBase, taskPlan, workflowBaseNote, missingBaseNote, startMissing, reconcile, runLabels, sameAgent, sameCorrection, taskPaths, tmpDirs, tmpRefusal, taskAgents, workerPlan, prefOf, reviewerPlan, waitOf, type CorrectionRound, type LabelledTerminal, type Run, type Task } from '../../shared/pm/run'
 import { ownLast, taskWorker } from '../../shared/pm/attempts'
 import { paceOf, placeFor } from './pmPlace'
 import { forgetMemory } from './pmMemory'
@@ -288,12 +288,16 @@ export async function workspaceFiles(deps: PmLaunchDeps, task: Task, p: Project,
   const hash = r.files.length || r.log.length ? createHash('sha1').update(JSON.stringify(r)).digest('hex').slice(0, 16) : ''
   const changed = worker && hash !== (was?.worker ?? '')
   if (hash === (was?.hash ?? '') && !changed) return { lines, task, changed }
-  const { wsFiles: _old, ...rest } = task
   const kept = { names, hash, ...(worker ? (hash ? { worker: hash } : {}) : was?.worker ? { worker: was.worker } : {}) }
-  const next = { ...rest, ...(hash || kept.worker ? { wsFiles: kept } : {}) }
-  if (hash === (was?.hash ?? '')) return { lines, task: await deps.store.saveTask(next), changed }
   const said = [names.length ? `Workspace instructions: ${names.join(', ')}` : 'Workspace instructions: none', ...r.log].join('; ')
-  return { lines, task: await deps.store.logTask(next, 'engine', said), changed }
+  return { lines, task: await noteTask(deps, task, hash === (was?.hash ?? '') ? undefined : said, { wsFiles: hash || kept.worker ? kept : undefined }), changed }
+}
+
+// What a start found while it got ready, written on the task as it is now (a
+// Stop or an answer meanwhile stays), and on the copy the start works with.
+async function noteTask(deps: PmLaunchDeps, task: Task, text: string | undefined, set: Partial<Task> = {}): Promise<Task> {
+  const saved = await deps.store.updateTask(task.id, x => ({ ...x, ...set }), text ? { by: 'engine', text } : undefined)
+  return { ...task, ...set, ...(saved?.log ? { log: saved.log } : {}) }
 }
 
 // The read-only context folders of a run (context.ts) on its machine: for each
@@ -326,7 +330,7 @@ export async function contextFolders(deps: PmLaunchDeps, task: Task, p: Project,
     skipped.push(...members.map(m => ({ key: shownKey(m), why: (e as Error).message })))
   }
   const got = folders.filter(Boolean)
-  return { task: await deps.store.logTask(task, 'engine', contextLine(got, skipped)), folders: got, lines: contextSection(got) }
+  return { task: await noteTask(deps, task, contextLine(got, skipped)), folders: got, lines: contextSection(got) }
 }
 
 // origin: the address the user reached wherdr at (the start request's).
@@ -475,50 +479,46 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
     if (task.state === 'todo' && task.sameFiles === same.task && task.startOn === asRead.startOn) return task
     return store.logTask({ ...task, state: 'todo', waiting: undefined, waitKind: undefined, sameFiles: same.task }, 'engine', `waits for ${same.task}: same files (${same.files.join(', ')})`)
   }
+  // Why a correction cannot start stays with its step's visit: a restart that finds the reviewer running keeps it (reconcileRuns).
+  const hold = (reason: string, since = correction?.since) => wait(store, since === undefined ? task : { ...task, handoffWait: since }, reason)
   const { project: current, error: unchecked } = found.git === false ? await refreshGit(deps, found) : { project: found, error: undefined }
   if (current.git === false) {
-    if (!unchecked) return wait(store, task, 'The project folder is not a git repository: a task needs git for its own worktree')
+    if (!unchecked) return hold('The project folder is not a git repository: a task needs git for its own worktree')
     if (by === 'engine' && !revive && !asRead.step?.started && outOfReach(unchecked)) throw unchecked // startTask holds it
-    return wait(store, task, `Could not check whether the project folder is a git repository: ${unchecked instanceof Error ? unchecked.message : String(unchecked)}. Start the task again once its machine answers`)
+    return hold(`Could not check whether the project folder is a git repository: ${unchecked instanceof Error ? unchecked.message : String(unchecked)}. Start the task again once its machine answers`)
   }
   const p = await ensureVisibility(deps, current)
   const t = p ? await store.workflow(p.key) : null
-  if (!t) return wait(store, task, `The project has no workflow: ask its coordinator to propose one in ${projectPlace(task.project, 'workflow')}`)
+  if (!t) return hold(`The project has no workflow: ask its coordinator to propose one in ${projectPlace(task.project, 'workflow')}`)
   const named = await namedAgents()
   const plan = workerPlan(t, task, named)
-  if ('reason' in plan) return wait(store, task, plan.reason)
   // Stopped at a step the worker does not hold (the review): no new worker. That
   // step's holder is told again (the reviewer started again) by the next advance
   // pass, and an action step's action runs again.
   const s = task.step
   const steps = s?.started && !s.done ? taskPlan(t, task, p) : undefined
   const held = steps?.[s!.at]
+  const runs = await store.runs()
+  const active = steps && dueCorrection(steps, task, runs)
+  if (correction && (!active || !sameCorrection(active, correction) || s?.told === s?.since || !autoCorrection(task))) return task
+  if ('reason' in plan) return hold(plan.reason, active?.since)
   const back = held && held.holder !== 'worker' && !revive
   // Such a step goes on where its worker was, as the advance pass does (context in pmAdvance.ts).
-  const there = back ? taskWorker(await store.runs(), task) : undefined
-  try { noTemporary(deps, [there?.machine ?? placed.machine]) } catch (e) { return wait(store, task, (e as Error).message) }
+  const there = back ? taskWorker(runs, task) : undefined
+  try { noTemporary(deps, [there?.machine ?? placed.machine]) } catch (e) { return hold((e as Error).message, active?.since) }
   if (back) {
     const { told: _told, ...step } = actAgain(steps!, s!, Date.now())
     const saved = await store.saveTask({ ...task, state: 'working', waiting: undefined, waitKind: undefined, stopped: undefined, held: undefined, sameFiles: undefined, machineWait: undefined, startWait: undefined, step })
     return noteBack(store, saved, taskPlan(t, saved, p), by, `started again by the ${by}`)
   }
   // A review that escalates its corrections: a later round goes to its own model and conversation.
-  if (steps?.some(x => x.correctionModel)) {
-    const workers = (await store.runs()).filter(r => r.task === task.id && r.role === 'worker')
-    if (workers.some(r => r.state === 'starting')) throw new HerdrError('busy', 'This task has an unconfirmed worker start')
-    const worker = taskWorker(workers, task)
-    let active = correctionRound(steps, s)
-    if (correction && (!active || !sameCorrection(active, correction) || s?.told === s?.since || !autoCorrection(task))) return task
-    if (!correction && s?.yourTurn?.reason === 'timeout') {
-      const interrupted = correctionRound(steps, { ...s, yourTurn: undefined })
-      if (interrupted && sameCorrection(worker?.correction, interrupted)) active = interrupted
-    }
-    if (active) {
-      if (!worker) return wait(store, task, 'Cannot change the correction model: the original worker is missing')
-      return startCorrection(deps, task, p, t, steps, named, plan, worker, active, !!correction, handoff ?? resume?.text)
-    }
+  if (steps?.some(x => x.correctionModel) && runs.some(r => r.task === task.id && r.role === 'worker' && r.state === 'starting'))
+    throw new HerdrError('busy', 'This task has an unconfirmed worker start')
+  if (active) {
+    const worker = taskWorker(runs, task)
+    if (!worker) return hold('Cannot change the correction model: the original worker is missing', active.since)
+    return startCorrection(deps, task, p, t, steps!, named, plan, worker, active, !!correction, handoff ?? resume?.text)
   }
-  else if (correction) return task
   // Only where a worker is launched: a running one would share its worktree.
   const live = await liveWorker(deps, task.id)
   if (live) throw new HerdrError('busy', `This task's worker is still running (${live.program} ${live.model}): stop the task first`)
@@ -567,33 +567,11 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   }
   // Its worktree is there now: the task stays on this machine.
   if (task.machine !== machine) task = await store.saveTask({ ...task, machine, startOn: undefined })
-  const tmpWhy = await prepareTmp(deps, on, paths.worktree)
-  if (tmpWhy) return wait(store, task, tmpWhy)
-  const skills = await linkSkills(deps, store, on, p, machine, paths.worktree, home)
-  if (skills) task = await store.logTask(task, 'engine', skills)
-  // The project's worktree setup (files copied, folders shared, its command); a failed command: the user's turn.
-  const setup = await prepareWorktree(deps, on, repo, paths.worktree, t, {
-    dir: storeDir(home, p), base: startBase(t, { type: task.type }, p).base ?? '', fresh: !task.run, continues: paths.branch === task.fromBranch, projects: () => store.projects() })
-  if (setup.outcome) {
-    if (setup.outcome !== 'shared' && !task.setupFallback) task = { ...task, setupFallback: setup.outcome }
-    await store.recordSetup(p, machine, setup.outcome, setup.decided)
-  }
-  if (setup.log) task = await store.logTask(task, 'engine', setup.log)
-  if (setup.failed) return wait(store, task, setup.failed)
-  const depsLine = setup.note
-  // A visual task: the worker's key to upload its screenshots, kept with the task.
-  const shotToken = shotStep(t, task.type) ? task.shotToken || randomBytes(16).toString('hex') : undefined
-  const leakCheck = isPublic(p) ? (await readLeakCheck(deps, on, paths).catch(() => ({ check: undefined }))).check : undefined
-  const ws = await workspaceFiles(deps, task, p, true)
-  task = ws.task
-  // A later start keeps the commits of the first one.
-  const planFile = task.refs?.length && task.feature ? (await store.task(task.feature))?.plan?.file : undefined
-  const ctx = await contextFolders(deps, task, p, t, machine, (await store.runs()).find(r => r.id === task.run)?.context)
-  task = ctx.task
-  const planned = taskPlan(t, task, p), noChange = !!planned[task.step?.started ? task.step.at : planned.findIndex(s => s.ends)]?.allowNoChange
-  const text = showIds([p], instructionsText(p, t, task, paths, shotToken ? { base: wherdrBase(machine, deps.origin), token: shotToken } : undefined, leakCheck, [...ws.lines, ...ctx.lines], planFile)
-    + ['', ...filesSection(runFiles(paths.instructions).files, task.files), ...(depsLine ? [depsLine, ''] : []), ...(contLine ? [contLine, ''] : []), ...(handover ? [handover] : []), ...doneSection(runFiles(paths.instructions).note, noChange)].join('\n'))
-  if ((await exec(deps, on, WRITE_SCRIPT, [paths.instructions], text)).code !== 0) return wait(store, task, 'Could not write the instructions file')
+  // A later start keeps the context commits of the first one.
+  const ready = await prepareWorker(deps, task, p, t, { on, home, machine, repo, paths, pinned: (await store.runs()).find(r => r.id === task.run)?.context, notes: [contLine, handover] })
+  task = ready.task
+  if (ready.failed !== undefined) return wait(store, task, ready.failed)
+  const planned = taskPlan(t, task, p)
 
   // The engine's start: the task enters its first step (the worker's); the
   // instructions file already tells the worker what to do.
@@ -609,13 +587,62 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   const taken = !changed && (resume?.program ?? 'claude') === plan.program && ['claude', 'codex', 'omp'].includes(plan.program) ? resume : undefined
   const session = () => newConversation(plan.program, planned.some(s => s.correctionModel))
   const { command: _command, ...who } = plan
-  const run: Run = { id: runId(), task: task.id, role: 'worker', ...who, machine, ...paths, attempt: 1, state: 'starting', startedAt: Date.now(), ...(taken ? { session: taken.session } : session()), ...(ctx.folders.length ? { context: ctx.folders } : {}) }
+  const run: Run = { id: runId(), task: task.id, role: 'worker', ...who, machine, ...paths, attempt: 1, state: 'starting', startedAt: Date.now(), ...(taken ? { session: taken.session } : session()), ...(ready.folders.length ? { context: ready.folders } : {}) }
   return launchWorker(deps, task, run, plan, {
     on, install, taken, retry: session,
-    set: { step, base, branch: paths.branch, branchStart: task.branchStart ?? paths.branch, ...(shotToken ? { shotToken } : {}) },
+    set: { step, base, branch: paths.branch, branchStart: task.branchStart ?? paths.branch },
     firstAuto: by === 'engine' && !revive && !asRead.step?.started,
     started: task.step?.started ? now => noteBack(store, now, taskPlan(t, now, p), by, `started again by the ${by}`) : undefined,
   })
+}
+
+interface WorkerPlace {
+  on?: string
+  home: string
+  machine: string
+  repo: string
+  paths: Pick<Run, 'worktree' | 'branch' | 'instructions'>
+  pinned?: ContextFolder[] // the context folders of its run before, whose commits it keeps
+  live?: boolean // its agent runs: it keeps the context folders it was allowed at its start
+  notes?: (string | undefined)[] // sections of its own, before how it ends
+}
+
+// What a worker reads and works with, brought up to date in its worktree: temp
+// folder, skills, setup, workspace instructions, context folders, then its
+// instructions file with the task's spec as it is now. failed: why it cannot start.
+async function prepareWorker(deps: PmLaunchDeps, task: Task, p: Project, t: Template, { on, home, machine, repo, paths, pinned, live, notes = [] }: WorkerPlace):
+Promise<{ task: Task, folders: ContextFolder[], failed?: string }> {
+  const { store } = deps, folders: ContextFolder[] = pinned ?? []
+  const tmpWhy = await prepareTmp(deps, on, paths.worktree)
+  if (tmpWhy) return { task, folders, failed: tmpWhy }
+  const skills = await linkSkills(deps, store, on, p, machine, paths.worktree, home)
+  if (skills) task = await noteTask(deps, task, skills)
+  // The project's worktree setup (files copied, folders shared, its command); a failed command: the user's turn.
+  const setup = await prepareWorktree(deps, on, repo, paths.worktree, t, {
+    dir: storeDir(home, p), base: startBase(t, { type: task.type }, p).base ?? '', fresh: !task.run, continues: paths.branch === task.fromBranch, projects: () => store.projects() })
+  if (setup.outcome) {
+    if (setup.outcome !== 'shared' && !task.setupFallback) task = await noteTask(deps, task, undefined, { setupFallback: setup.outcome })
+    await store.recordSetup(p, machine, setup.outcome, setup.decided)
+  }
+  if (setup.log) task = await noteTask(deps, task, setup.log)
+  if (setup.failed) return { task, folders, failed: setup.failed }
+  // A visual task: the worker's key to upload its screenshots, kept with the task.
+  const shotToken = shotStep(t, task.type) ? task.shotToken || randomBytes(16).toString('hex') : undefined
+  if (shotToken && shotToken !== task.shotToken) task = await noteTask(deps, task, undefined, { shotToken })
+  const leakCheck = isPublic(p) ? (await readLeakCheck(deps, on, paths).catch(() => ({ check: undefined }))).check : undefined
+  const ws = await workspaceFiles(deps, task, p, true)
+  const planFile = task.refs?.length && task.feature ? (await store.task(task.feature))?.plan?.file : undefined
+  const ctx = live ? { task: ws.task, folders, lines: contextSection(folders) } : await contextFolders(deps, ws.task, p, t, machine, pinned)
+  task = ctx.task
+  const files = runFiles(paths.instructions), planned = taskPlan(t, task, p)
+  const noChange = !!planned[task.step?.started ? task.step.at : planned.findIndex(s => s.ends)]?.allowNoChange
+  // Corrections rewrite this file at any worker step: the instructions of the one it works at now.
+  // After a send-back too: the setting may have been taken out before it.
+  const at = task.step?.started && (task.step.backFrom || planned.some(s => s.correctionModel)) ? planned.slice(0, task.step.at + 1).findLast(s => s.holder === 'worker')?.id : undefined
+  const text = showIds([p], instructionsText(p, t, task, paths, shotToken ? { base: wherdrBase(machine, deps.origin), token: shotToken } : undefined, leakCheck, [...ws.lines, ...ctx.lines], planFile, at)
+    + ['', ...filesSection(files.files, task.files), ...[setup.note, ...notes].flatMap(x => (x ? [x, ''] : [])), ...doneSection(files.note, noChange)].join('\n'))
+  const failed = (await exec(deps, on, WRITE_SCRIPT, [paths.instructions], text)).code !== 0 ? 'Could not write the instructions file' : undefined
+  return { task, folders: ctx.folders, ...(failed ? { failed } : {}) }
 }
 
 const runId = () => randomUUID().replace(/-/g, '').slice(0, 12)
@@ -639,7 +666,7 @@ interface WorkerLaunch {
 // The worker's terminal, from its saved receipt to its first seconds: `run.model`, whatever the plan's own model.
 async function launchWorker(deps: PmLaunchDeps, task: Task, run: Run, plan: AgentRef,
   { on, install, set, taken, retry, firstAuto, started, current, handover }: WorkerLaunch): Promise<Task> {
-  const { store } = deps, { program } = plan, link = shortTmp(run.worktree)
+  const { store } = deps, pause = run.unparks === undefined ? undefined : task.parked, { program } = plan, link = shortTmp(run.worktree)
   // herdr-core resumes the worker's conversation itself after a reboot or a crash (OSC 7577, programResume.ts):
   // only a core that says so; older ones get the line as before, and the engine resumes the task.
   const coreResumes = resumable(program) && (await coreCaps(deps))?.programResume === true
@@ -648,8 +675,9 @@ async function launchWorker(deps: PmLaunchDeps, task: Task, run: Run, plan: Agen
   const extra = coreResumes && program === 'claude' ? ['--settings', CLAUDE_HOOK] : []
   for (;;) {
     await store.saveRun(run) // the receipt, before the terminal exists
+    // A pause it ends stays until the start is confirmed (endPause).
     const working = (ready: Task): Task => ({ ...ready, ...set, state: 'working', waiting: undefined, waitKind: undefined, stopped: undefined,
-      held: undefined, sameFiles: undefined, machineWait: undefined, startWait: undefined, run: run.id, ...(run.correction ? { step: { ...ready.step!, told: ready.step!.since } } : {}) })
+      held: undefined, sameFiles: undefined, machineWait: undefined, startWait: undefined, handoffWait: undefined, run: run.id, ...(run.correction ? { step: { ...ready.step!, told: ready.step!.since } } : {}) })
     if (current) {
       const claimed = await store.updateTask(task.id, ready => current(ready) ? working(ready) : null)
       if (!claimed) {
@@ -692,12 +720,13 @@ async function launchWorker(deps: PmLaunchDeps, task: Task, run: Run, plan: Agen
       }
     }
     await store.saveRun(run)
+    await endPause(store, run)
     const failed = await launchFailure(deps, address, deps.launchWatchMs ?? 5000, run.program === 'agy')
     if (!failed) {
       const now = (await store.task(task.id))!
       return started ? started(now) : now
     }
-    await store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
+    await store.saveRun({ ...run, state: 'ended', endedBy: 'exit', ...(run.correction ? { spare: true } : {}) })
     // An agent that exits at once gets one more attempt, never a loop.
     if (!retry || run.attempt > 1 || failed.code === NOT_FOUND || (taken?.only && !(program === 'omp' && failed.killed)))
       return launchWait(`${program} stopped right after starting (exit code ${failed.code}). Last output:\n${failed.lines || '(none)'}`, isAuthFailure(failed.lines) ? 'auth' : undefined)
@@ -715,12 +744,26 @@ async function launchWorker(deps: PmLaunchDeps, task: Task, run: Run, plan: Agen
   async function launchWait(reason: string, kind?: Task['waitKind']) {
     if (!current) return wait(store, task, reason, kind)
     return (await store.updateTask(task.id, latest => latest.run === run.id && latest.state === 'working' && !latest.stopped && !latest.step?.done
-      ? { ...latest, state: 'waiting', waiting: reason, waitKind: kind, held: undefined } : null)) ?? (await store.task(task.id))!
+      ? { ...latest, state: 'waiting', waiting: reason, waitKind: kind, held: undefined, ...(pause ? { parked: latest.parked ?? pause } : {}) } : null)) ?? (await store.task(task.id))!
   }
 }
 
 // A correction receipt no terminal ever ran for: the worker before it stays the one to take up again.
 const unstarted = { gone: true, spare: true } as const
+
+// A correction's start is confirmed: the pause it was to end, if still that one, is over.
+// Until then the task stays paused, so a start that never ran is tried again with what it waited for.
+export const endPause = async (store: PmStore, run: Run) => {
+  if (run.unparks !== undefined) await store.updateTask(run.task, x => (x.run === run.id && x.parked?.at === run.unparks ? { ...x, parked: undefined } : null))
+}
+
+// The correction round the task's next worker start is for: its step's, also one that ran out of time once its worker had it.
+export function dueCorrection(steps: PlannedStep[], task: Pick<Task, 'id' | 'step'>, runs: Run[]): CorrectionRound | undefined {
+  const s = task.step
+  if (s?.yourTurn?.reason !== 'timeout') return correctionRound(steps, s)
+  const interrupted = correctionRound(steps, { ...s, yourTurn: undefined })
+  return interrupted && runs.some(r => r.task === task.id && r.role === 'worker' && sameCorrection(r.correction, interrupted)) ? interrupted : undefined
+}
 const autoCorrection = (task: Task) => task.state === 'working' && !task.stopped && !task.parked && !task.waitKind && !task.recovery?.waits
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
@@ -744,11 +787,22 @@ export async function exactWorkerSession(deps: PmLaunchDeps, worker: Run) {
   if (found.code === 0 && UUID.test(found.out)) return found.out
 }
 
-type CorrectionTerminal = CoreList['terminals'][number] & { status?: string | { state?: string } | null }
+type AgentTerminal = LabelledTerminal & { status?: string | { state?: string } | null }
 
-// Task id → the round whose wait for room its log already says: the watchdog clears
-// the status line of a task whose worker still runs, and the next pass sets it again.
-const correctionHeld = new Map<string, number>()
+// An agent at work, or waiting on an answer: not one to end or to type into.
+export const agentBusy = (terminal: AgentTerminal) => {
+  const status = typeof terminal.status === 'string' ? terminal.status : terminal.status?.state
+  return status === 'working' || status === 'blocked' || waitOf(terminal) !== undefined || isBlockedOn(terminal.labels?.[LABEL.report])
+}
+
+// A text its agent may not have got, told already for the engine: never sent
+// again alone (it may have arrived), so the task waits with why. The agent's
+// own "done" for this step shows that it did (pmAdvance.ts signal).
+export const holdHandoff = async (deps: PmLaunchDeps, id: string, since: number | undefined, reason: string) =>
+  (await deps.store.updateTask(id, x => (since !== undefined && x.step?.since === since && !x.step.done && x.state === 'working' && !x.stopped
+    ? { ...x, state: 'waiting', waiting: reason, waitKind: undefined, held: undefined, handoffWait: since, refusal: undefined } : null), { by: 'engine', text: reason })) ?? (await deps.store.task(id))!
+
+const HANDOFF_UNSURE = 'The correction handoff was not confirmed: the worker may not have it. If it is idle, stop the task, then continue it'
 
 async function startCorrection(deps: PmLaunchDeps, task: Task, p: Project, t: Template, steps: PlannedStep[], named: NamedAgent[],
   baseline: AgentRef & { model: string }, asRead: Run, round: CorrectionRound, automatic: boolean, handoff?: string | true) {
@@ -764,9 +818,11 @@ async function startCorrection(deps: PmLaunchDeps, task: Task, p: Project, t: Te
       && after.at === before.at && after.told === before.told && after.backFrom === before.backFrom
       && !after.done && after.yourTurn?.reason === before.yourTurn?.reason && !after.agent && !after.fix && after.since === before.since
       && after.rounds[round.review] === round.round
+      // Its instructions file is written for this spec: a change meanwhile starts over.
+      && fresh.title === task.title && fresh.description === task.description && fresh.specNotes?.length === task.specNotes?.length
   }
   const refuse = async (reason: string) => (await store.updateTask(task.id,
-    fresh => sameTurn(fresh) ? { ...fresh, state: 'waiting', waiting: reason, waitKind: undefined, held: undefined, machineWait: undefined, startWait: undefined } : null, { by: 'engine', text: reason })) ?? (await store.task(task.id))!
+    fresh => sameTurn(fresh) ? { ...fresh, state: 'waiting', waiting: reason, waitKind: undefined, held: undefined, machineWait: undefined, startWait: undefined, handoffWait: round.since } : null, { by: 'engine', text: reason })) ?? (await store.task(task.id))!
   const main = reviewerPlan(t, task, undefined, named)
   const fallback = prefOf(t, task, 'reviewFallbackAgent') || prefOf(t, task, 'reviewFallbackModel') ? reviewerPlan(t, task, 'configured fallback', named) : undefined
   if ('reason' in main || (fallback && 'reason' in fallback)) return refuse('Cannot start the correction worker: check the independent reviewer and fallback settings')
@@ -784,19 +840,15 @@ async function startCorrection(deps: PmLaunchDeps, task: Task, p: Project, t: Te
   const inventory = async () => {
     const r = await deps.call<CoreList>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000)
     if (on && r.machines && !r.machines.some(m => m.name === on && m.state === 'connected')) throw new HerdrError('offline', 'The worker machine is offline')
-    return (r.terminals as CorrectionTerminal[]).filter(x => x.state !== 'finished' && (x.address === worker.terminal
+    return (r.terminals as AgentTerminal[]).filter(x => x.state !== 'finished' && (x.address === worker.terminal
       || (x.labels?.[LABEL.task] === task.id && x.labels?.[LABEL.role] === 'worker')))
-  }
-  const isBusy = (terminal: CorrectionTerminal) => {
-    const status = typeof terminal.status === 'string' ? terminal.status : terminal.status?.state
-    return status === 'working' || status === 'blocked' || waitOf(terminal) !== undefined || isBlockedOn(terminal.labels?.[LABEL.report])
   }
   try {
     const terminals = await inventory()
     const live = terminals.find(x => x.address === worker.terminal)
     if (terminals.some(x => x !== live)) return refuse('Cannot start the correction worker: another worker terminal is still running')
     if (live && !automatic) throw new HerdrError('busy', 'The task worker is still running')
-    if (live && isBusy(live)) return task
+    if (live && agentBusy(live)) return task
     const reuse = live && worker.model === model && round.round === 4 && worker.correction?.review === round.review
       && (worker.correction.round === 3 || delivered)
     const files = runFiles(worker.instructions)
@@ -808,12 +860,10 @@ async function startCorrection(deps: PmLaunchDeps, task: Task, p: Project, t: Te
         const weight = reviveWeight(weightOf(t, task).weight, steps[task.step!.at], task.step!.shots)
         const placed = await placeFor(deps, task, { weight, waits: (await paceOf(store, p, task)).waits, replace: !!live })
         if ('hold' in placed) {
-          const said = correctionHeld.get(task.id) === round.since
-          correctionHeld.set(task.id, round.since)
-          return (await store.updateTask(task.id, fresh => sameTurn(fresh) && fresh.held !== placed.hold ? { ...fresh, held: placed.hold } : null,
-            said ? undefined : { by: 'engine', text: `Correction worker: ${placed.hold}` })) ?? (await store.task(task.id))!
+          return (await store.updateTask(task.id,
+            fresh => sameTurn(fresh) && fresh.held !== placed.hold ? { ...fresh, held: placed.hold, handoffWait: round.since } : null,
+            task.held && task.handoffWait === round.since ? undefined : { by: 'engine', text: `Correction worker: ${placed.hold}` })) ?? (await store.task(task.id))!
         }
-        correctionHeld.delete(task.id)
         if (placed.machine !== worker.machine) return refuse('Cannot start the correction worker on another machine')
       }
       if (!(await kindsOf(deps, on)).includes(baseline.program)) return refuse(`${baseline.program} is not installed on the worker machine`)
@@ -822,8 +872,6 @@ async function startCorrection(deps: PmLaunchDeps, task: Task, p: Project, t: Te
       const ready = await exec(deps, on, `${PATH_SETUP}; exe=$3; case "$exe" in "~/"*) exe="$HOME/\${exe#??}";; esac; test -d "$1" && test -r "$2" && command -v "$exe" >/dev/null`,
         [worker.worktree, worker.instructions, command[0]!])
       if (ready.code !== 0) return refuse('Cannot start the correction worker: its worktree, instructions or agent command is unavailable')
-      const tmpWhy = await prepareTmp(deps, on, worker.worktree)
-      if (tmpWhy) return refuse(tmpWhy)
     }
     const resume = !reuse && (round.round <= 4 || delivered)
     if (resume && live) worker = await noteSession(deps, worker) // as it is now: /clear or /resume may have changed it
@@ -833,27 +881,29 @@ async function startCorrection(deps: PmLaunchDeps, task: Task, p: Project, t: Te
     // written in this round against a baseline refreshed after a restart.
     if (!delivered && (await exec(deps, on, 'if [ -s "$1" ]; then cp -f "$1" "$2"; else rm -f "$2"; fi', [files.note, files.before])).code !== 0)
       return refuse('Could not preserve the earlier worker report before correction')
+    // The spec, the workspace's instructions or its skills may have changed since the worker read them.
+    const home = await homeOf(deps, on), repo = home && cloneOn(p, worker.machine, home)
+    if (!home || !repo) return refuse('Cannot start the correction worker: the project\'s clone was not found on its machine')
+    const ready = await prepareWorker(deps, task, p, t, { on, home, machine: worker.machine, repo, paths: worker, pinned: worker.context, ...(reuse ? { live: true } : {}) })
+    if (ready.failed !== undefined) return refuse(ready.failed)
     const current = await inventory()
     if (current.some(x => x.address !== worker.terminal)) return refuse('Cannot start the correction worker: another worker terminal is still running')
     const old = current[0], fresh = (await store.task(task.id))!
-    if (!sameTurn(fresh) || (old && (!automatic || isBusy(old)))) return fresh
+    if (!sameTurn(fresh) || (old && (!automatic || agentBusy(old)))) return fresh
     if (reuse && old) {
       await deps.call('terminal.label', { terminal: old.address, labels: { [LABEL.report]: '' } }, 8000)
-      const latest = (await store.task(task.id))!
-      if (!sameTurn(latest)) return latest
+      // Told before it is sent, so it is never sent twice; handoffWait until it is confirmed, for a restart in between (reconcileRuns).
+      const claimed = await store.updateTask(task.id,
+        current => sameTurn(current) ? { ...current, held: undefined, handoffWait: round.since, run: worker.id, step: { ...current.step!, told: round.since } } : null)
+      if (!claimed) return (await store.task(task.id))!
       await store.saveRun({ ...worker, correction: round })
-      const sent = await store.updateTask(task.id,
-        current => sameTurn(current) ? { ...current, held: undefined, run: worker.id, step: { ...current.step!, told: round.since } } : null,
-        { by: 'engine', text: `Correction round ${round.round}: handed to the worker (${model})` })
-      if (!sent) return (await store.task(task.id))!
       try {
-        await deps.call('terminal.send', { terminal: old.address, text: showIds([p], `${due.text}\n\n${appendLine(files.note)}`) }, 30000)
+        await deps.call('terminal.send', { terminal: old.address, text: showIds([p], `${due.text}\n\nRead ${worker.instructions} again first: it holds the task's spec and instructions as they are now.\n\n${appendLine(files.note)}`) }, 30000)
       } catch (e) {
-        if (!unconfirmed(e)) return (await store.updateTask(task.id,
-          current => current.run === worker.id && current.step?.since === round.since && current.state === 'working' && !current.stopped
-            ? { ...current, state: 'waiting', waiting: `Could not send the correction handoff: ${(e as Error).message}` } : null)) ?? (await store.task(task.id))!
+        return holdHandoff(deps, task.id, round.since, unconfirmed(e) ? HANDOFF_UNSURE : `Could not send the correction handoff: ${(e as Error).message}`)
       }
-      return (await store.task(task.id))!
+      return (await store.updateTask(task.id, x => (x.handoffWait === round.since ? { ...x, handoffWait: undefined } : null),
+        { by: 'engine', text: `Correction round ${round.round}: handed to the worker (${model})` })) ?? (await store.task(task.id))!
     }
     // A same-conversation reuse that ended during preflight must be looked up
     // again, not treated as permission to start one without its exact ID.
@@ -868,12 +918,11 @@ async function startCorrection(deps: PmLaunchDeps, task: Task, p: Project, t: Te
     forgetMemory(worker.machine)
     const text = showIds([p], `${handoverText({ ...latest, stopped: { by: 'the engine', why: `correction round ${round.round} of ${round.review}`, at: Date.now() } }, steps, worker.branch)}\n${appendLine(files.note)}\n\n${typeof handoff === 'string' ? `${handoff}\n\n` : ''}Follow the current handover above. When done: ${DONE_CMD}`)
     const run: Run = { id: runId(), task: task.id, role: 'worker', program: baseline.program, agent: baseline.agent, model, machine: worker.machine,
-      branch: worker.branch, worktree: worker.worktree, instructions: worker.instructions, context: worker.context,
-      attempt: 1, state: 'starting', startedAt: Date.now(), correction: round, ...(session ? { session } : newConversation(baseline.program, true)) }
+      branch: worker.branch, worktree: worker.worktree, instructions: worker.instructions, ...(ready.folders.length ? { context: ready.folders } : {}),
+      attempt: 1, state: 'starting', startedAt: Date.now(), correction: round, ...(latest.parked ? { unparks: latest.parked.at } : {}), ...(session ? { session } : newConversation(baseline.program, true)) }
     const first = delivered && handoff === true ? undefined : `Read ${worker.instructions} and follow it.\n\n${text}`
     return await launchWorker(deps, latest, run, baseline, {
       on, install, taken: session ? { session, text: first } : undefined, handover: session ? undefined : text, current: sameTurn,
-      set: { parked: undefined }, // its wait is over (pmRelease.ts); an automatic round never starts parked
       started: async () => (await store.updateTask(task.id, now => now.run === run.id && now.state === 'working' && !now.stopped ? now : null,
         { by: 'engine', text: `Correction round ${round.round}: started the worker (${model})${session ? ' in its conversation' : ' in a fresh conversation'}` })) ?? (await store.task(task.id))!,
     })
@@ -883,8 +932,14 @@ async function startCorrection(deps: PmLaunchDeps, task: Task, p: Project, t: Te
   }
 }
 
-export const correctionMustStop = (task: Task | null | undefined, run: Run) =>
-  !task || task.run !== run.id || !!task.stopped || !!task.parked || !!task.step?.done
+// A correction's start not confirmed yet, whose turn is over: stopped, paused,
+// or its step left (taken as it is, sent back again). A confirmed worker is
+// not judged by this: it stays through the review and the CI fixes that follow.
+export const correctionMustStop = (task: Task | null | undefined, run: Run) => {
+  const s = task?.step, c = run.correction
+  return !task || !s || !c || task.run !== run.id || !!task.stopped || (!!task.parked && task.parked.at !== run.unparks) || !!s.done
+    || s.since !== c.since || s.backFrom !== c.review || s.rounds[c.review] !== c.round
+}
 
 // A receipt discovered after Stop must not wake the task or let its terminal
 // keep working. Until the stop is confirmed the watchdog keeps the receipt.
@@ -901,6 +956,12 @@ export async function settleStoppedCorrection(deps: PmLaunchDeps, run: Run, term
   await store.saveRun(stopped ? { ...run, terminal, state: 'ended', endedBy: 'stopped' } : { ...run, terminal, state: 'starting' })
 }
 
+// A correction whose start was never confirmed and has no agent now: no terminal,
+// or one that failed (as launchFailure). It has no conversation to take up again.
+export const neverStarted = (f: { run: Run, state: string }, terminals: (LabelledTerminal & { exit_code?: number | null })[]) =>
+  !!f.run.correction && f.run.state === 'starting'
+  && (f.state === 'lost' || (f.state === 'exit' && terminals.find(x => x.labels?.[LABEL.run] === f.run.id)?.exit_code !== 0))
+
 // After a restart: unfinished runs find their terminal by wherdr.run. Found =
 // it goes on; ended or gone while wherdr was stopped = an incident (pmIncidents.ts)
 // and the task waits, with its cause.
@@ -916,13 +977,24 @@ export async function reconcileRuns(deps: PmLaunchDeps) {
   for (const f of found) {
     const task = await store.task(f.run.task)
     if (f.state === 'running') {
-      if (f.run.correction && correctionMustStop(task, f.run)) {
+      const adopted = { ...f.run, terminal: f.terminal, state: 'running' as const }
+      if (f.run.correction && f.run.state === 'starting' && correctionMustStop(task, f.run)) {
         await settleStoppedCorrection(deps, f.run, f.terminal)
         continue
       }
-      await store.saveRun({ ...f.run, terminal: f.terminal, state: 'running' })
-      if (task && task.run === f.run.id && task.state !== 'working' && !(task.state === 'todo' && task.held) && !f.run.correction)
-        await store.saveTask({ ...task, state: 'working', waiting: undefined })
+      await store.saveRun(adopted)
+      await endPause(store, f.run)
+      if (!task || task.run !== f.run.id) continue
+      // wherdr stopped between clearing its "done" and telling it what is missing.
+      if (task.refusal && task.refusal.since === task.step?.since && task.state === 'working') {
+        await holdHandoff(deps, task.id, task.refusal.since, task.refusal.text)
+        continue
+      }
+      const pending = task.handoffWait !== undefined && task.handoffWait === task.step?.since
+      // wherdr stopped between a handoff's claim and its answer.
+      if (pending && f.run.correction && task.step!.told === task.step!.since) await holdHandoff(deps, task.id, task.handoffWait, HANDOFF_UNSURE)
+      // A correction refused, or a text not confirmed: its reason stays, whichever agent runs.
+      else if (task.state !== 'working' && !(task.state === 'todo' && task.held) && !f.run.correction && !pending) await store.saveTask({ ...task, state: 'working', waiting: undefined })
       continue
     }
     if (f.run.correction && f.run.state === 'starting' && f.state === 'lost') {
@@ -930,8 +1002,10 @@ export async function reconcileRuns(deps: PmLaunchDeps) {
       try { on = runOn(deps, f.run) } catch { continue }
       if (on && list.machines && !list.machines.some(m => m.name === on && m.state === 'connected')) continue
     }
-    await store.saveRun({ ...f.run, state: 'ended', endedBy: f.state })
+    await store.saveRun({ ...f.run, state: 'ended', endedBy: f.state, ...(neverStarted(f, list.terminals) ? { spare: true } : {}) })
     if (task?.run !== f.run.id || task.state !== 'working') continue
+    // Still paused: its scheduler starts it again (pmPark.ts).
+    if (f.run.unparks !== undefined && task.parked?.at === f.run.unparks) continue
     // An incident: the engine resumes it once its cause is gone (pmRecovery.ts).
     const i = why.get(f.run.id)
     await (i ? interruptTask(deps, task, i) : wait(store, task, f.state === 'exit' ? 'The agent ended while wherdr was stopped' : 'The agent\'s terminal is gone (not found after a restart)'))

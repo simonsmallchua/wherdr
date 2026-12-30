@@ -4,7 +4,7 @@
 // conversation; the reviewer by the next advance pass). Its machine offline or paused, no room, or the start
 // refused: the status line says why; at the second failure the coordinator is
 // woken once. The rules are in shared/pm/watchdog.ts.
-import { LABEL, staleStarts, taskPlan, type Task } from '../../shared/pm/run'
+import { LABEL, correctionRound, staleStarts, taskPlan, type Task } from '../../shared/pm/run'
 import { taskRun, taskWorker } from '../../shared/pm/attempts'
 import { MACHINE_OFFLINE, MACHINE_PAUSED } from '../../shared/pm/release'
 import { isReadHold } from '../../shared/pm/sentinel'
@@ -14,7 +14,7 @@ import { showIds } from '../../shared/pm/projectKey'
 import { reviveWorker } from './pmRelease'
 import { HerdrError } from './herdr'
 import { killTerminal } from './pmProcs'
-import { correctionMustStop, runOn, settleStoppedCorrection, type PmLaunchDeps } from './pmLaunch'
+import { correctionMustStop, endPause, neverStarted, runOn, settleStoppedCorrection, type PmLaunchDeps } from './pmLaunch'
 import type { CoreList } from './pmIncidents'
 import { holdStart, throttleFor } from './pmPlace'
 
@@ -67,7 +67,8 @@ export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: st
       try { on = runOn(deps, f.run) } catch { continue }
       if (on && machines && !machines.some(m => m.name === on && m.state === 'connected')) continue
     }
-    await store.saveRun(f.state === 'running' ? { ...f.run, terminal: f.terminal, state: 'running' } : { ...f.run, state: 'ended', endedBy: f.state })
+    await store.saveRun(f.state === 'running' ? { ...f.run, terminal: f.terminal, state: 'running' } : { ...f.run, state: 'ended', endedBy: f.state, ...(neverStarted(f, terminals) ? { spare: true } : {}) })
+    if (f.state === 'running') await endPause(store, f.run)
   }
   const runs = await store.runs(), restarted: string[] = []
   const { projects, workflows, tasks } = await store.readWorkflowSnapshot(async (read) => {
@@ -77,7 +78,8 @@ export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: st
   })
   for (const task of tasks) {
     const p = projects.find(x => x.key === task.project), t = workflows.get(task.project)
-    const role = p && t ? agentNeeded(task, taskPlan(t, task, p)) : undefined
+    const plan = p && t ? taskPlan(t, task, p) : undefined
+    const role = plan && agentNeeded(task, plan)
     const run = role && taskRun(runs, task, role)
     // A run still starting has no terminal yet: there (for STARTING_MS, staleStarts above).
     const there = !!run && run.state !== 'ended' && (!run.terminal || terminals.some(x => x.address === run.terminal && x.state !== 'finished'))
@@ -86,8 +88,10 @@ export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: st
     if (!watch) {
       watches.delete(task.id)
       // Its agent is back (or not needed): the watchdog's status goes.
-      // A hold the mechanic set (it cannot follow the task) is the mechanic's to clear.
-      if (task.held && task.state === 'working' && !task.reviewWait && !isReadHold(task.held)) await store.saveTask({ ...task, held: undefined })
+      // A hold the mechanic set (it cannot follow the task) is the mechanic's to clear; a correction's wait
+      // for room, whose worker of the round before still runs, the launcher's (startCorrection).
+      const correcting = !!plan && task.handoffWait !== undefined && task.handoffWait === correctionRound(plan, task.step)?.since && task.step!.told !== task.step!.since
+      if (task.held && task.state === 'working' && !task.reviewWait && !correcting && !isReadHold(task.held)) await store.saveTask({ ...task, held: undefined })
       continue
     }
     watches.set(task.id, watch)
@@ -110,7 +114,7 @@ export async function watchAgents(deps: PmLaunchDeps, wake: (task: Task, why: st
     }
     if (run && run.state !== 'ended') await store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
     let hold: string | undefined
-    const started = await reviveWorker(deps, task.id, 'its agent was not running', undefined, (h) => { hold = h }, AGENTLESS_WHY, worker!.program === 'omp' ? agentlessText(worker!.instructions) : undefined)
+    const started = await reviveWorker(deps, task.id, 'its agent was not running', undefined, (h) => { hold = h }, AGENTLESS_WHY, worker!.program === 'omp' ? agentlessText(worker!.instructions) : undefined, true)
       .then(x => x ?? null, (e: Error) => (e instanceof HerdrError && e.code === 'busy' ? undefined : e))
     // Started another way meanwhile: looked at again on the next pass.
     if (started === undefined) continue

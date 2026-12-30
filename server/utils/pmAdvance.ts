@@ -20,7 +20,7 @@ import { reviewAccount, reviewCap, reviewTurn, reviewerOut, runningReviews } fro
 import { policyIn, readPolicies } from './pacingPolicies'
 import { showIds } from '../../shared/pm/projectKey'
 import { launchFailure } from './coreCreate'
-import { WRITE_SCRIPT, contextFolders, exec, linkSkills, oneStart, prepareTmp, runOn, startTask, taskAgentLine, unconfirmed, workspaceFiles, type PmLaunchDeps } from './pmLaunch'
+import { WRITE_SCRIPT, agentBusy, contextFolders, exec, holdHandoff, linkSkills, oneStart, prepareTmp, runOn, startTask, taskAgentLine, unconfirmed, workspaceFiles, type PmLaunchDeps } from './pmLaunch'
 import { shortTmp } from './pmHome'
 import { contextSection } from '../../shared/pm/context'
 import { HerdrError } from './herdr'
@@ -30,7 +30,7 @@ import { tickPlanFile } from './pmPlan'
 import { readLeakCheck } from './pmVisibility'
 import { isPublic, leakText, scanDiff } from '../../shared/pm/visibility'
 import type { Project } from '../../shared/pm/project'
-import { agentBack, retriesAction, wasReleased } from '../../shared/pm/release'
+import { agentBack, retriesAction, tracksDelivery, wasReleased } from '../../shared/pm/release'
 import { reviveWorker } from './pmRelease'
 import { readAccounts, recordGone, type CoreList } from './pmIncidents'
 import type { Incident } from '../../shared/pm/incident'
@@ -100,10 +100,6 @@ async function context(deps: PmLaunchDeps, id: string): Promise<Ctx | null> {
 
 const clearSignal = (deps: PmLaunchDeps, terminal: string, strict = false) =>
   deps.call('terminal.label', { terminal, labels: { [LABEL.report]: '' } }, 8000).catch(e => { if (strict) throw e })
-// The steps of a review that escalates its corrections: their "done" counts only
-// from the holder that was told this very round, so a stale one never makes another.
-const tracksDelivery = (plan: PlannedStep[], step?: PlannedStep) =>
-  !!step && (!!step.correctionModel || plan.some(p => p.correctionModel && p.sendBack === step.id))
 // Reviewer accounts a Codex reviewer's screen showed out ("You've hit your usage
 // limit"), until the reset its message gives: the quota reading has no numbers
 // then (rate_limits primary and secondary null) and cannot tell.
@@ -173,24 +169,52 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number, noChange?: stri
   if (!c || c.task.step!.done || c.task.stopped) return
   const s = c.task.step!, step = c.plan[s.at]
   const strict = tracksDelivery(c.plan, step) && !(s.agent && run.role === 'worker' && step?.holder !== 'worker')
-  if (strict && (c.task.run !== run.id || step?.holder !== run.role || s.since === undefined || s.told !== s.since
-    || c.task.parked || (s.agent && run.role === 'reviewer') || (s.yourTurn && s.yourTurn.reason !== 'timeout'))) return
+  if (strict && (step?.holder !== run.role || s.since === undefined || s.told !== s.since
+    || c.task.parked || (s.yourTurn && s.yourTurn.reason !== 'timeout'))) return
+  const runs = await deps.store.runs()
+  // The review ended while the worker was given work of its own (red CI, a catch-up), was started again
+  // for it, or had just ended it: its verdict read commits that change. It is asked again once that work is in (advance).
+  if (strict && run.role === 'reviewer' && taskRun(runs, c.task, 'reviewer')?.id === run.id && (s.agent || s.reviewAgain === s.since || c.task.run !== run.id)) {
+    await deps.store.updateTask(run.task, x => (x.step?.since === s.since && x.step?.at === s.at && !x.step?.done ? { ...x, step: { ...x.step!, told: undefined } } : null),
+      { by: 'engine', text: `${step!.id}: ended while the worker was given other work (${s.agent?.kind ?? 'started again'}): reviewed again once it is in` })
+    return
+  }
+  if (strict && c.task.run !== run.id) return
+  // It says it is done with a text it was not known to have: it had it.
+  if (strict && c.task.state === 'waiting' && !c.task.waitKind && c.task.handoffWait === s.since)
+    c.task = await deps.store.updateTask(run.task, x => (x.state === 'waiting' && !x.waitKind && !x.stopped && x.handoffWait === s.since && x.step?.since === s.since
+      ? { ...x, state: 'working', waiting: undefined, handoffWait: undefined } : null), { by: 'engine', text: `${step!.id}: the ${run.role} says it is done: its work is read again` }) ?? c.task
   // The mechanic clears an answered question or permission wait later in the pass: the holder's report is kept
   // until then. A review the throttle queued still ends with its running reviewer's verdict.
   if (strict && c.task.state !== 'working' && !(run.role === 'reviewer' && c.task.startWait?.kind === 'reviewer')) return !!c.task.waitKind
-  const files = runFiles(taskWorker(await deps.store.runs(), c.task)?.instructions ?? run.instructions)
+  const files = runFiles(taskWorker(runs, c.task)?.instructions ?? run.instructions)
   const sep = `${READ_SEP}-${randomUUID()}`
   const r = await exec(deps, c.on, SIGNAL_READ_SCRIPT, [run.worktree, run.branch, files.note, files.verdict, c.task.base ?? '', files.before, sep])
   const read = parseRead(r.out, sep)
   // The worker rewrote its report file: the earlier rounds go back on top.
   if (read.rewrote && run.role === 'worker') await exec(deps, c.on, 'printf \'%s\\n\' "$2" > "$1"', [files.note, read.whole!])
   const tell = async (text: string) => {
-    if (strict) await clearSignal(deps, run.terminal!, true)
-    await deps.call('terminal.send', { terminal: run.terminal, text: showIds([c.p], text) }, 30000)
+    const untold = (why: string) => `${step!.id}: the ${run.role} may not have been told what is missing (${why}). It was: ${text}`
+    try {
+      if (strict) {
+        // Kept before its "done" is cleared: a restart before the text is sent says it (reconcileRuns).
+        const refusal = { since: s.since!, text: untold('wherdr restarted') }
+        if (!await deps.store.updateTask(run.task, x => (x.run === run.id && x.step?.since === s.since && x.state === 'working' && !x.stopped && !x.parked ? { ...x, refusal } : null))) return
+        await clearSignal(deps, run.terminal!, true)
+      }
+      await deps.call('terminal.send', { terminal: run.terminal, text: showIds([c.p], text) }, 30000)
+    } catch (e) {
+      if (!strict) throw e
+      // Its "done" is cleared, or may be: said on the task, never lost. One still there is read again next pass.
+      await holdHandoff(deps, run.task, s.since, untold((e as Error).message))
+      return
+    }
+    if (strict) await deps.store.updateTask(run.task, x => (x.refusal?.since === s.since ? { ...x, refusal: undefined } : null))
   }
   const claim = noChange === undefined ? undefined : await noChangeClaim(deps, c, run, read, noChange)
   if (claim && 'refused' in claim) {
-    await Promise.all([tell(claim.refused), deps.store.logTask(c.task, 'engine', `${step?.id ?? 'step'}: ${claim.refused}`)])
+    await deps.store.logTask(c.task, 'engine', `${step?.id ?? 'step'}: ${claim.refused}`)
+    await tell(claim.refused)
     return strict
   }
   const ev = signalEvent(step, run.role, read, claim)
@@ -200,7 +224,7 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number, noChange?: stri
   const work = c.task.step!.agent
   if (!ev && work && run.role === 'worker') {
     const retry = retriesAction(c.plan, c.task.step!)
-    unmoved(await deps.store.updateTask(run.task, x => (sameTurn(x, c.task) ? { ...x, step: agentBack(x.step!), needsHuman: undefined } : null), { by: 'engine', text: `${work.kind}: the worker says it is done${retry ? `, ${step!.id} is tried again` : ''}` }))
+    unmoved(await deps.store.updateTask(run.task, x => (sameTurn(x, c.task) ? { ...x, step: agentBack(x.step!, c.plan), needsHuman: undefined } : null), { by: 'engine', text: `${work.kind}: the worker says it is done${retry ? `, ${step!.id} is tried again` : ''}` }))
     // A failed action it fixed: tried again now; failing again, it is back in Your turn with the new error.
     if (retry) startAction(deps, run.task, () => {})
     return
@@ -212,14 +236,16 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number, noChange?: stri
     const own = await readLeakCheck(deps, c.on, run, true)
     const leaks = own.check === undefined ? scanDiff(own.diff) : []
     if (leaks.length) {
-      await Promise.all([tell(`${leakText(leaks)}\n\nWhen done: ${DONE_CMD}`), deps.store.logTask(c.task, 'engine', `${step!.id}: leak scan, ${leaks.length} finding(s)`)])
+      await deps.store.logTask(c.task, 'engine', `${step!.id}: leak scan, ${leaks.length} finding(s)`)
+      await tell(`${leakText(leaks)}\n\nWhen done: ${DONE_CMD}`)
       return strict
     }
   }
   const res = onEvent(c.plan, c.task.step!, ev, now)
   // A proof is missing: the agent is told which, the step stays.
   if (res.refused) {
-    await Promise.all([tell(`${res.refused}\n\nWhen done: ${DONE_CMD}`), deps.store.logTask(c.task, 'engine', `${step!.id}: ${res.refused}`)])
+    await deps.store.logTask(c.task, 'engine', `${step!.id}: ${res.refused}`)
+    await tell(`${res.refused}\n\nWhen done: ${DONE_CMD}`)
     return strict
   }
   // A new visit can start in the same clock millisecond as the previous one:
@@ -237,7 +263,7 @@ async function signal(deps: PmLaunchDeps, run: Run, now: number, noChange?: stri
     const reviewed = run.role === 'reviewer' && x.startWait?.kind === 'reviewer'
     // Nothing to change: its PR is no longer read, so what kept the engine from reading it no longer holds.
     const unread = res.state.noChange && isReadHold(x.held)
-    return { ...x, ...(unread ? { held: undefined } : {}), ...(reviewed ? { state: 'working' as const, held: undefined, startWait: undefined } : {}), step: next, needsHuman: undefined, ...signalKept(x, step!.id, ev, read) }
+    return { ...x, ...(x.refusal ? { refusal: undefined } : {}), ...(unread ? { held: undefined } : {}), ...(reviewed ? { state: 'working' as const, held: undefined, startWait: undefined } : {}), step: next, needsHuman: undefined, ...signalKept(x, step!.id, ev, read) }
   }, { by: `${run.role} ${run.program} ${run.model}`, text: `${step!.id}: ${what}` }))
 }
 
@@ -341,14 +367,26 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
   const due = dueText(plan, queued ? { ...s, told: undefined } : s)
   if (!due) return
   const told = { ...s, told: s.since }
+  // A review asked again waits for the work its worker was given meanwhile (signal).
+  if (due.holder === 'reviewer' && s.agent && tracksDelivery(plan, plan[s.at])) return
   if (due.holder === 'reviewer') return oneStart(id, 'reviewer', () => reviewer(deps, c, due.text, alive(rv) && rv, queued?.out)).catch(busy)
-  const worker = taskWorker(runs, task)
+  let worker = taskWorker(runs, task)
   const correction = correctionRound(plan, s)
   if (correction) {
     if (task.state !== 'working' || task.stopped || task.parked || task.waitKind || task.recovery?.waits) return
     return void await startTask(deps, id, { revive: true, correction }).catch(busy)
   }
   if (worker?.state === 'starting' && tracksDelivery(plan, plan[s.at])) return // the watchdog settles it first
+  // A correction's worker keeps its stronger model for its own review's rounds only: another review's
+  // send-back, or its model taken out of the workflow, goes to the configured worker, started below.
+  const stronger = worker?.correction ? alive(worker) : undefined
+  if (worker && stronger) {
+    if (task.state !== 'working' || task.parked || agentBusy(stronger)) return
+    await killTerminal(deps, stronger.address)
+    worker = { ...worker, state: 'ended', endedBy: 'released', endedAt: Date.now() }
+    await deps.store.saveRun(worker)
+    await deps.store.updateTask(id, x => x, { by: 'engine', text: `${plan[s.at]!.id}: ended the correction worker (${worker.model}), the configured worker takes this step` })
+  }
   // The report file is kept, a copy of it too, before the worker is told or revived:
   // this round's section, added at its end, alone gives this step's proofs (parseRead).
   const files = runFiles(worker?.instructions ?? '')
@@ -357,7 +395,7 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
   // by a stop the task went on from) with no incident: a step due for it (a
   // send-back, the user's or the engine's) starts it again, the handover gives the step.
   if (!alive(worker) && (wasReleased(worker) || (worker?.state === 'ended' && !task.stopped && task.state !== 'waiting' && !why.has(worker.id))))
-    return void await reviveWorker(deps, id, `${plan[s.at]!.id} needs it`)
+    return void await reviveWorker(deps, id, `${plan[s.at]!.id} needs it`, undefined, undefined, worker?.correction ? 'this step goes to the configured worker, no longer to the correction model' : undefined)
   if (!alive(worker)) {
     if (task.state === 'waiting') return
     const i = why.get(worker?.id ?? '')
@@ -382,7 +420,8 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on, plan: steps }: Ctx
   const { store } = deps
   const runs = await store.runs()
   const strict = tracksDelivery(steps, steps[task.step!.at])
-  if (strict && runs.some(r => r.task === task.id && r.role === 'reviewer' && r.state === 'starting')) return
+  // A start not confirmed yet, a worker's too (its turn ended meanwhile): settled first, it may still edit the worktree.
+  if (strict && runs.some(r => r.task === task.id && r.state === 'starting')) return
   const worker = taskWorker(runs, task)
   const named = await namedAgents()
   const type = task.type // names can change while this already resolved plan runs
@@ -443,7 +482,7 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on, plan: steps }: Ctx
   const files = runFiles(worker.instructions)
   if ((await exec(deps, on, `rm -f "$2" && ${WRITE_SCRIPT}`, [files.review, files.verdict], showIds([p], reviewFile(task, worker, text, files.verdict, isPublic(p), [...ws.lines, ...ctx.lines])))).code !== 0)
     return void await waitFor(deps, task.id, 'Could not write the review file')
-  const told = { ...task.step!, told: task.step!.since }
+  const told = { ...task.step!, told: task.step!.since, reviewAgain: undefined }
   if (live) {
     await clearSignal(deps, live.terminal!, strict)
     await deps.call('terminal.send', { terminal: live.terminal, text: `Review again: read ${files.review} and follow it.` }, 30000)

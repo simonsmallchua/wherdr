@@ -65,7 +65,7 @@ export function reviewRestarted(task: Task, plan: PlannedStep[], now: number): T
   const timeout = plan[step.at]?.timeout
   const failed = back.state === 'waiting' && !back.waitKind
   return {
-    ...back, held: undefined,
+    ...back, held: undefined, handoffWait: undefined,
     ...(failed ? { state: 'working' as const, waiting: undefined } : {}),
     step: { ...step, ...(step.yourTurn?.reason === 'timeout' ? { yourTurn: undefined } : {}), ...(timeout ? { deadline: now + durationMs(timeout) } : {}) },
   }

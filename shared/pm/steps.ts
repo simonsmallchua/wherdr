@@ -47,6 +47,7 @@ export interface StepState {
   notify?: string // for the coordinator, once: what a watched pipeline said when it failed
   yourTurn?: YourTurn
   agent?: AgentWork
+  reviewAgain?: number // the visit (its `since`) whose review was under way while the worker changed the branch: its verdict is asked again
   proofs: Record<string, Partial<Record<Evidence, string>>> // per step id
   shots?: Record<string, Shot[]> // the screenshots uploaded per step id (shots.ts)
   earlierShots?: Record<string, Shot[]> // the shots a redone one replaced, oldest first
