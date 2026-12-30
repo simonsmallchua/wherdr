@@ -268,9 +268,9 @@ describe('release and restart on the server', () => {
     const late = { ...(await store.task('WH-1'))!, state: 'working' as const, step: { ...task().step!, at: work, since: 5, told: 5, deadline: 6, yourTurn: { reason: 'timeout' as const, badge: 'Check work: over 3h' } } }
     await store.saveTask(late)
     const at = (status: string) => ({ ...deps, call: async (m: string, p: Record<string, unknown>) => (m === 'terminal.get' ? { status: { state: status } } : deps.call(m, p)) }) as PmLaunchDeps
-    const idle = await noteIdle(at('idle'), late, plan, runs, 100)
+    const idle = (await noteIdle(at('idle'), late, plan, runs, 100))!
     expect(idle.step!.yourTurn).toMatchObject({ reason: 'timeout' }) // still idle: still to check
-    const back = await noteIdle(at('working'), late, plan, runs, 100)
+    const back = (await noteIdle(at('working'), late, plan, runs, 100))!
     expect(back.step).toMatchObject({ yourTurn: undefined })
     expect(back.step!.deadline).toBeGreaterThan(100)
     expect(back.log!.at(-1)).toMatchObject({ by: 'engine', text: 'back to work: the worker is working again' })

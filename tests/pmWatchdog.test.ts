@@ -91,6 +91,43 @@ describe('released agents start again', () => {
     expect(t.tags).toEqual(Array.from({ length: reads }, (_, i) => `read ${i + 1}`))
   })
 
+  // The workflow is saved, or the worker replaced, while the mechanic reads the worker's terminal.
+  it.each(['workflow', 'run'] as const)('a timeout stays when the task\'s %s changes while its terminal is read, and goes at the next pass with its own time limit', async (change) => {
+    const { store, deps } = await setup()
+    const steps = flow.taskTypes!.simple!.steps.map(s => (s.id === 'work' ? { ...s, timeout: '3h' } : s.id === 'review' ? { ...s, timeout: '45m' } : s))
+    await store.saveWorkflow('WH', { ...flow, taskTypes: { simple: { steps } } })
+    const now = Date.now(), H = 3_600_000
+    const late = { yourTurn: { reason: 'timeout' as const, badge: 'Check work: over 3h' }, deadline: now - H }
+    await store.updateTask('WH-1', t => ({ ...t, step: { ...t.step!, told: t.step!.since, ...late } }))
+    const before = (await store.task('WH-1'))!
+    let following = false, moved = false
+    const call = async (method: string, p: Record<string, unknown>) => {
+      if (method !== 'terminal.get') return (deps.call as (m: string, p: unknown) => Promise<unknown>)(method, p)
+      if (following && !moved) {
+        moved = true
+        if (change === 'workflow') await store.saveWorkflow('WH', { ...flow, taskTypes: { simple: { steps: [steps[0]!, { id: 'setup', column: 'Working', holder: 'worker', ends: 'report' }, ...steps.slice(1)] } } })
+        else {
+          const run = (await store.runs())[0]!
+          await store.saveRun({ ...run, id: 'r-new' })
+          await store.updateTask('WH-1', t => ({ ...t, run: 'r-new' }))
+        }
+      }
+      return { state: 'running', status: { state: 'working' } }
+    }
+    const tick = () => mechanicTick({ ...deps, call } as unknown as PmLaunchDeps, now, (what) => { following = what === 'the tasks\' moves' })
+    await tick()
+    const kept = (await store.task('WH-1'))!
+    expect(moved).toBe(true)
+    expect(kept.step).toEqual({ ...before.step!, at: before.step!.at + (change === 'workflow' ? 1 : 0) })
+    expect((kept.log ?? []).map(l => l.text)).not.toContain('back to work: the worker is working again')
+
+    await tick()
+    const back = (await store.task('WH-1'))!
+    expect(back.step!.yourTurn).toBeUndefined()
+    expect(back.step!.deadline).toBe(now + 3 * H)
+    expect(back.log!.at(-1)!.text).toBe('back to work: the worker is working again')
+  })
+
   it('a decision `pass` on a task whose agents were released starts the next step\'s worker', async () => {
     const { store, deps, starts, log } = await setup()
     const t = (await store.task('WH-1'))!

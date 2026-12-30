@@ -284,7 +284,7 @@ async function noChangeClaim(deps: PmLaunchDeps, c: Ctx, run: Run, read: SignalR
 }
 
 // The task's step, state, stop and run are still those a copy read before its awaits.
-const sameTurn = (fresh: Task, read: Task) => JSON.stringify(fresh.step) === JSON.stringify(read.step)
+export const sameTurn = (fresh: Task, read: Task) => JSON.stringify(fresh.step) === JSON.stringify(read.step)
   && fresh.state === read.state && fresh.stopped?.at === read.stopped?.at && fresh.run === read.run
 // Not written (the task moved meanwhile): the signal stays for the next pass, which reads the task again.
 const unmoved = (saved: Task | null) => { if (!saved) throw new Error('the task changed while its signal was read') }
