@@ -14,8 +14,9 @@ export type Cleanup = 'worktree+branch' | 'worktree'
 export const cleanupOf = (task: Task): Cleanup | undefined =>
   !task.step?.done ? undefined : task.step.abandoned || task.step.markedDone ? 'worktree' : 'worktree+branch'
 
+// Marked done while its agent asked, a task keeps its `waiting` state: nothing waits any more.
 export const closedForRebuildableCleanup = (task: Task) =>
-  !!task.step?.done && task.state !== 'waiting' && !task.stopped && !task.parked && !movingNow(task)
+  !!task.step?.done && !task.stopped && !task.parked && !movingNow(task)
 
 // The done mark is the finish, not a later archive or a line added by cleanup itself.
 export function rebuildableDue(task: Task, policy: Project['rebuildableCleanup'], now: number): number | undefined {

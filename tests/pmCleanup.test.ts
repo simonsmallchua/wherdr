@@ -245,7 +245,7 @@ describe('a worktree an earlier removal left halfway, in a temporary folder', ()
 describe('delayed rebuildable folder cleanup', () => {
   const day = 86_400_000
 
-  it('uses the actual finish, cutoff and age, never a later archive or log, or a task awaiting the user', () => {
+  it('uses the actual finish, cutoff and age, never a later archive or log, whatever it waited for when marked done', () => {
     const t = { ...task({ done: true }), log: [{ at: 3 * day, by: 'engine', text: 'worktree kept' }], archived: 3 * day }
     const policy = { days: 1, since: day }
     expect(rebuildableDue(t, policy, 4 * day)).toBeUndefined()
@@ -255,7 +255,7 @@ describe('delayed rebuildable folder cleanup', () => {
     expect(rebuildableDue(done, policy, 2 * day - 1)).toBeUndefined()
     expect(rebuildableDue(done, policy, 2 * day)).toBe(day)
     expect(rebuildableDue({ ...done, step: { ...done.step!, since: undefined } }, policy, 2 * day)).toBeUndefined()
-    expect(rebuildableDue({ ...done, state: 'waiting' }, policy, 2 * day)).toBeUndefined()
+    expect(rebuildableDue({ ...done, state: 'waiting', waitKind: 'question' }, policy, 2 * day)).toBe(day)
   })
 
   it('keeps open or reopening worktrees, then only removes shared folders and the normal setup restores them', async () => {
@@ -319,7 +319,7 @@ describe('delayed rebuildable folder cleanup', () => {
       const worker: Run = { id: 'run-finished', task: t.id, role: 'worker', program: 'claude', model: 'opus', machine, ...at, terminal: `${machine}/t1`, attempt: 1, state: 'ended', startedAt: now }
       await store.saveRun(worker)
       const step = { at: 5, started: true, since: now, done: true, proofs: {}, rounds: {} } as NonNullable<Task['step']>
-      await store.saveTask({ ...t, run: worker.id, state: 'working', step })
+      await store.saveTask({ ...t, run: worker.id, state: 'waiting', waiting: 'Which port?', waitKind: 'question', step })
 
       await stays('before the delay')
       now += day
