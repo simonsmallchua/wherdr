@@ -32,6 +32,7 @@ export const UI_TARGETS = {
   'project.workflow': { link: '#/settings?section=projects&tab=workflow', label: 'Project › Workflow', project: true },
   'project.guards': { link: '#/settings?section=projects&tab=guards', label: 'Project › Guards', project: true },
   'project.autopilot': { link: '#/settings?section=projects&tab=autopilot', label: 'Project › Autopilot', project: true },
+  'project.stop-idle': { link: '#/settings?section=projects&tab=autopilot', label: 'Project › Stop after idle', project: true },
 } as const satisfies Record<string, { link: string, label: string, project?: true }>
 export type UiTargetId = keyof typeof UI_TARGETS
 

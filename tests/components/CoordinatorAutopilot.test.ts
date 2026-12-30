@@ -220,3 +220,45 @@ it('says what a wake does when it is stopped: wherdr\'s setting, or its own choi
   await vi.waitFor(() => expect(posts).toHaveLength(2))
   expect(posts[1]!.autopilot).not.toHaveProperty('stopWoken')
 })
+
+it('stops after idle hours only when chosen: Off by default, nothing posted for it', async () => {
+  const b = await mount()
+  // The only select here (no answering agent, no routine).
+  const select = () => b.findComponent({ name: 'SelectRoot' })
+  const save = async () => {
+    await vi.waitFor(() => expect(b.find('[data-testid="autopilot-save"]').attributes('disabled')).toBeUndefined(), { timeout: 5000 })
+    await b.find('[data-testid="autopilot-save"]').trigger('submit')
+  }
+  expect(select().props('modelValue')).toBe('off')
+  await b.find('textarea#ap-goal-CO').setValue('Other')
+  await save()
+  await vi.waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]!.autopilot).not.toHaveProperty('idleStop')
+  select().vm.$emit('update:modelValue', '2')
+  await save()
+  await vi.waitFor(() => expect(posts).toHaveLength(2))
+  expect(posts[1]!.autopilot).toMatchObject({ idleStop: 2 })
+  await b.setProps({ c: view({ autopilot: { ...autopilot, goal: 'Other', events: [...autopilot.events], idleStop: 2 } }) })
+  select().vm.$emit('update:modelValue', 'off')
+  await save()
+  await vi.waitFor(() => expect(posts).toHaveLength(3))
+  expect(posts[2]!.autopilot).not.toHaveProperty('idleStop')
+})
+
+it('opens Settings for a link to the idle stop, even when Activity was the remembered tab, also once mounted', async () => {
+  localStorage.setItem('wherdr.autopilotTab', 'activity')
+  try {
+    const target = '/?target=project.stop-idle'
+    const b = (w = await mountSuspended(CoordinatorAutopilot, { props: { c: view() }, route: target }))
+    const shown = () => b.get('[data-testid="coordinator-autopilot"]').attributes('data-tab')
+    expect(shown()).toBe('settings')
+    await useRouter().push('/')
+    await b.find('[data-testid="autopilot-tab-activity"]').trigger('click')
+    expect(shown()).toBe('activity')
+    await useRouter().push(target)
+    await vi.waitFor(() => expect(shown()).toBe('settings'))
+  } finally {
+    localStorage.removeItem('wherdr.autopilotTab')
+    await useRouter().push('/')
+  }
+})

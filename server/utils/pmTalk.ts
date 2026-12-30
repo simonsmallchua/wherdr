@@ -10,22 +10,23 @@ const CHAT_OPEN_MS = 60_000
 const said = new Map<string, number>()
 const polled = new Map<string, number>()
 const streams = new Map<string, number>()
-const visited = new Set<string>() // written to or opened, at any time
-// Told of each terminal's first visit: what must outlive a restart is saved then (visitedWoken in pmCoordinatorRest.ts).
-let onVisit: (terminal: string) => void = () => {}
-export const onFirstVisit = (fn: typeof onVisit) => { onVisit = fn }
-const visit = (terminal: string) => {
-  if (visited.has(terminal)) return
-  visited.add(terminal)
-  onVisit(terminal)
+const visited = new Map<string, number>() // written to or opened, at any time: when it was last told
+// Told of each terminal's visits, once a minute at most: what must outlive a restart is saved then (visitedCoordinator in pmCoordinatorRest.ts).
+export const VISIT_EVERY_MS = 60_000
+let told: (terminal: string, at: number) => void = () => {}
+export const onVisit = (fn: typeof told) => { told = fn }
+const visit = (terminal: string, now: number) => {
+  if (now - (visited.get(terminal) ?? -Infinity) < VISIT_EVERY_MS) return
+  visited.set(terminal, now)
+  told(terminal, now)
 }
 
-export const userWrote = (terminal?: string, now = Date.now()) => { if (terminal) { said.set(terminal, now); visit(terminal) } }
-export const chatPolled = (terminal?: string, now = Date.now()) => { if (terminal) { polled.set(terminal, now); visit(terminal) } }
+export const userWrote = (terminal?: string, now = Date.now()) => { if (terminal) { said.set(terminal, now); visit(terminal, now) } }
+export const chatPolled = (terminal?: string, now = Date.now()) => { if (terminal) { polled.set(terminal, now); visit(terminal, now) } }
 // A terminal stream opened (+1) or closed (-1).
 export function streamOpen(terminal: string | undefined, d: 1 | -1) {
   if (!terminal) return
-  if (d > 0) visit(terminal)
+  visit(terminal, Date.now())
   const n = (streams.get(terminal) ?? 0) + d
   if (n > 0) streams.set(terminal, n)
   else streams.delete(terminal)

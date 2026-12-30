@@ -9,7 +9,7 @@ import { CoreError } from '../server/utils/core'
 import { ALFRED_COMMANDS, alfredCommandList, dryRun, parseAlfredCommand } from '../shared/pm/alfredCli'
 import { NOTES_COMMANDS, NOTES_RULE } from '../shared/notes'
 import { applyProposedChange, runAlfredCommand } from '../server/utils/alfredCli'
-import { ALFRED_TOKEN_FILE, answerProposal, issueAlfredToken, setCoordinatorAgent, userMessageTo } from '../server/utils/pmCoordinator'
+import { ALFRED_TOKEN_FILE, answerProposal, issueAlfredToken, setCoordinatorAgent, startCoordinator, userMessageTo } from '../server/utils/pmCoordinator'
 import { MAIN } from '../shared/pm/coordinator'
 import { createPmStore } from '../server/utils/pmStore'
 import { actOnCard } from '../server/utils/uiActions'
@@ -471,7 +471,12 @@ describe('Alfred and a project\'s workflow and coordinator', () => {
   const deps = () => ({
     store, machines: () => [{ key: '', label: 'this', local: true, status: 'online' }], panes: () => panes, urls: { local: 'http://127.0.0.1:7690' },
     settingsFile: path.join(dir, 'settings.json'), check: async (_m: string, f: string) => f, chat: async () => [{ role: 'assistant', text: 'Proposed: see the review', ts: null }],
-    call: async (m: string, p: unknown) => { if (lost && m === 'terminal.send') throw lost; sent.push([m, p]); return {} },
+    call: async (m: string, p: { terminal?: string }) => {
+      if (m === 'terminal.get') return { state: panes.some(x => x.coreAddress === p.terminal) ? 'live' : 'finished' }
+      if (lost && m === 'terminal.send') throw lost
+      sent.push([m, p])
+      return {}
+    },
   }) as unknown as Parameters<typeof runAlfredCommand>[0]
   let lost: Error | undefined
   const run = (argv: string[], input?: string) => runAlfredCommand(deps(), token, { argv, input })
@@ -547,6 +552,14 @@ describe('Alfred and a project\'s workflow and coordinator', () => {
     // A shell herdr-core kept across its restart is no running coordinator (WHR-689).
     panes = [{ id: 'p1', coreAddress: 't-web', status: 'idle', lostToRestart: true }]
     await expect(run(['last', 'WEB'])).rejects.toThrow('The coordinator of WEB is not running')
+    // Not running: the same conversation takes the message, unless the user chose another agent since.
+    panes = []
+    vi.mocked(startCoordinator).mockClear()
+    await store.saveCoordinator({ ...(await store.coordinator('WEB'))!, ran: { program: 'omp' } })
+    expect(await run(['tell', 'WEB', 'go on'])).toHaveProperty('started')
+    await store.saveCoordinator({ ...(await store.coordinator('WEB'))!, agent: { program: 'codex' } })
+    await run(['tell', 'WEB', 'go on'])
+    expect(vi.mocked(startCoordinator).mock.calls.map(c => [c[2], c[4]])).toEqual([[{ resume: true }, ['From Alfred: go on']], [expect.objectContaining({ program: 'codex' }), ['From Alfred: go on']]])
   })
 
   it('routes a request to the right coordinator and reports the task it added', async () => {

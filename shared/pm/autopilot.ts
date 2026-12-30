@@ -34,8 +34,13 @@ export interface Autopilot {
   lookForWork?: true // keep the scheduled wakes when there is nothing to do (goals that add their own tasks)
   lookPerDay?: number // with lookForWork: tasks those wakes may add a day (LOOK_PER_DAY when unset)
   stopWoken?: boolean // a wake starts the stopped coordinator, then it stops again; unset: wherdr's setting (stopsWoken)
+  idleStop?: IdleStop // hours without a message or a visit after which its coordinator stops (server/utils/pmCoordinatorRest.ts); unset: never
   keepBusy?: false // Keep the board busy, on unless turned off: the engine starts the next to-do task itself (busyQueue)
 }
+
+// Stop after … hours idle: the hours offered.
+export const IDLE_STOP_HOURS = [1, 2, 4, 8, 24] as const
+export type IdleStop = typeof IDLE_STOP_HOURS[number]
 
 // A routine: at its fixed times (daily 08:00, mon,thu 09:00, a cron), a wake
 // `Routine: <goal>` with the health lines, within the hours and the pace.
@@ -108,6 +113,8 @@ export function cleanAutopilot(raw: unknown): { autopilot: Autopilot } | { error
   if ((perDay === null && o.perDay !== null && o.perDay !== '') || (atOnce === null && o.atOnce !== null)) return { error: `perDay (0-${MAX_PER_DAY}, or null for no limit) and atOnce (0-20, or null for Auto) are whole numbers` }
   const lookPerDay = o.lookPerDay === undefined ? undefined : int(o.lookPerDay, 20)
   if (lookPerDay === null) return { error: 'lookPerDay: a whole number, 0-20' }
+  const idleStop = IDLE_STOP_HOURS.find(x => x === o.idleStop)
+  if (o.idleStop !== undefined && !idleStop) return { error: `idleStop: ${IDLE_STOP_HOURS.join(', ')} hours, or none` }
   const h = o.hours as { from?: unknown, to?: unknown } | undefined
   if (h !== undefined && h !== null && (int(h.from, 23) === null || int(h.to, 24) === null || h.from === h.to)) return { error: 'hours: from 0-23, to 0-24, not equal' }
   return { autopilot: {
@@ -118,6 +125,7 @@ export function cleanAutopilot(raw: unknown): { autopilot: Autopilot } | { error
     ...(o.lookForWork === true ? { lookForWork: true as const, lookPerDay: lookPerDay ?? LOOK_PER_DAY } : {}),
     ...(o.keepBusy === false ? { keepBusy: false as const } : {}),
     ...(typeof o.stopWoken === 'boolean' ? { stopWoken: o.stopWoken } : {}),
+    ...(idleStop ? { idleStop } : {}),
   } }
 }
 

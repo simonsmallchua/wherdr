@@ -92,6 +92,7 @@ describe('every message the engine sends goes through the shown key', () => {
   const NO_ID = [
     /Review again: read \$\{files\.review\}/, // a path
     /text: said \}/, // the coordinator's own words, relayed
+    /\{ terminal, text \}, 30000/, // sendToRunning: its callers' text, their ids from shownTaskId
     /text: msg \}/, // the user's report, its id from shownTaskId (pmReport.ts)
     /Not understood\. Say it as: \$\{NEEDS_HUMAN_CMD\}/, // the marker's syntax (pmNeedsHuman.ts)
   ]

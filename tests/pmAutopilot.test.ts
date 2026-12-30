@@ -45,6 +45,10 @@ describe('autopilot settings', () => {
     for (const stopWoken of [true, false]) expect(cleanAutopilot({ ...DEFAULT_AUTOPILOT, stopWoken })).toMatchObject({ autopilot: { stopWoken } })
     expect((cleanAutopilot({ ...DEFAULT_AUTOPILOT, stopWoken: 'default' }) as { autopilot: object }).autopilot).not.toHaveProperty('stopWoken')
     expect([stopsWoken(undefined, undefined), stopsWoken({}, '1'), stopsWoken({ stopWoken: false }, '1'), stopsWoken({ stopWoken: true }, '0')]).toEqual([false, true, false, true])
+    // Stop after … hours idle: off unless one of the hours offered.
+    expect((cleanAutopilot(DEFAULT_AUTOPILOT) as { autopilot: object }).autopilot).not.toHaveProperty('idleStop')
+    for (const idleStop of [1, 2, 4, 8, 24]) expect(cleanAutopilot({ ...DEFAULT_AUTOPILOT, idleStop })).toMatchObject({ autopilot: { idleStop } })
+    for (const idleStop of [0, 3, -1, '2', null]) expect(cleanAutopilot({ ...DEFAULT_AUTOPILOT, idleStop })).toEqual({ error: expect.stringMatching(/^idleStop:/) })
     expect(cleanAutopilot({ ...DEFAULT_AUTOPILOT, every: '0m' })).toEqual({ error: expect.stringMatching(/every/) })
     for (const when of ['every 2h', 'soon']) expect(cleanAutopilot({ ...DEFAULT_AUTOPILOT, routines: [{ id: 'a', when, goal: '', on: true }] })).toEqual({ error: expect.stringMatching(/^routines:/) })
     expect(cleanAutopilot({ ...DEFAULT_AUTOPILOT, events: ['merged'] })).toEqual({ error: expect.stringMatching(/events/) })

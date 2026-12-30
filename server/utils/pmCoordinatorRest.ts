@@ -5,28 +5,34 @@
 // left alone and its wakes wait for it. Only one started this way is stopped (`wokenBy` on its
 // record): one the user started, wrote to or opened since stays up. Alfred is never
 // one, nor a coordinator whose program cannot take its conversation up again.
+// "Stop after … hours idle" (Autopilot.idleStop, off unless the user sets it) stops any of them, whoever started it, that
+// long after the last message to it or visit of its conversation. Wakes do not count, and any later one starts it again.
+import { randomUUID } from 'node:crypto'
 import { GUARDED_PROGRAMS, MAIN, TOOL_GUARDED_PROGRAMS, canResume, defaultProjectProgram, type CoordinatorAgent } from '../../shared/pm/coordinator'
 import { offeredAgents, offersAgents, readAgentOrder, readHiddenAgents } from '../../shared/agentList'
 import { stopsWoken } from '../../shared/pm/autopilot'
+import { programRuns, type CoreTerminal } from '../../shared/coreInventory'
 import { resumesAfterRestart, type EndedTerminal } from '../../shared/pm/coordinatorResume'
 import { answeredElsewhere, type Elsewhere } from '../../shared/pm/elsewhere'
 import type { Project } from '../../shared/pm/project'
-import { WAKE, startingWake, wakesSettled } from '../../shared/pm/wakes'
+import { WAKE, enqueue, splitWakes, startingWake, wakesSettled } from '../../shared/pm/wakes'
 import { isAgentMessage } from '../../shared/agentMessage'
 import { asksIn } from '../../shared/questions'
 import type { ChatItem, Pane } from '../../shared/types'
 import { coreMachineConfigs, kindsOf, type CoreAdminDeps } from './coreCreate'
 import type { CoordinatorRecord, PmStore } from './pmStore'
-import { coordinatorUrls, isStarting, launchAlone, launchCoordinator, serverPort } from './pmCoordinator'
+import { coordinatorUrls, isStarting, launchAlone, launchCoordinator, launchSettled, serverPort } from './pmCoordinator'
+import { mayHaveReached } from './coreHeld'
 import { HerdrError } from './herdr'
-import { wasVisited } from './pmTalk'
+import { VISIT_EVERY_MS, talkOf, wasVisited } from './pmTalk'
 import { readSettings } from './settings'
-import { typingInto } from './terminalTurns'
+import { inTurn, lastInTurn, typingInto } from './terminalTurns'
 
 // at: when it was started for `what`. terminal: the one it runs in. userAt: the
 // record's at that moment (a later one: the user, or Alfred for them, came to
 // it). up: its terminal's start when a restart took it up again since. projects: those the wake started it for.
-export interface WokenBy { what: string, at: number, terminal: string, userAt?: number, up?: number, projects?: string[] }
+// idle: it was stopped after its hours idle, whose clock goes on.
+export interface WokenBy { what: string, at: number, terminal: string, userAt?: number, up?: number, projects?: string[], idle?: true }
 type Deps = CoreAdminDeps & { store: PmStore }
 type Coord = CoordinatorRecord
 const BY = 'engine'
@@ -56,17 +62,22 @@ const unmark = (store: PmStore, key: string, terminal: string, more: Partial<Coo
   const { wokenBy: _, ...rest } = f
   return { ...rest, ...more }
 })
+const saveVisit = (store: PmStore, key: string, terminal: string, at: number) =>
+  store.updateCoordinator(key, f => (f?.terminal === terminal && (f.visitedAt ?? 0) < at ? { ...f, visitedAt: at } : null))
 // The user came to `terminal`: saved at once, since pmTalk.ts forgets it at a restart.
-export async function visitedWoken(store: PmStore, terminal: string) {
-  for (const c of await store.coordinators()) if (c.wokenBy?.terminal === terminal) await unmark(store, c.project, terminal)
+export async function visitedCoordinator(store: PmStore, terminal: string, at = Date.now()) {
+  for (const c of await store.coordinators()) {
+    if (c.autopilot?.idleStop && c.terminal === terminal) await saveVisit(store, c.project, terminal, at)
+    if (c.wokenBy?.terminal === terminal) await unmark(store, c.project, terminal)
+  }
 }
 
 // herdr-core no longer knows the terminal.
 export const isGone = (e: unknown) => /not.?found|unknown terminal/i.test(`${(e as { kind?: string }).kind} ${(e as Error).message}`)
 
-// `terminal` ended at `at`: kept on its coordinator's record, the first time known (it replaces a guessed one).
+// `terminal` ended at `at`: kept on its coordinator's record, the first time known (it replaces a guessed one, or a stop for idleness).
 const noteEnd = (store: PmStore, key: string, { guessed, ...end }: NonNullable<Coord['rested']>) =>
-  store.updateCoordinator(key, f => (f?.terminal === end.terminal && (f.rested?.terminal !== end.terminal || (f.rested.guessed && !guessed)) ? { ...f, rested: { ...end, ...(guessed ? { guessed } : {}) } } : null))
+  store.updateCoordinator(key, f => (f?.terminal === end.terminal && (f.rested?.terminal !== end.terminal || ((f.rested.guessed || f.rested.idle) && !guessed)) ? { ...f, rested: { ...end, ...(guessed ? { guessed } : {}) } } : null))
 // The user's Stop in wherdr, once its terminal is ended: saved at once, before herdr-core may forget it.
 export async function coordinatorStopped(store: PmStore, terminal: string, at = Date.now()) {
   for (const c of await store.coordinators()) if (c.terminal === terminal) await noteEnd(store, c.project, { terminal, at })
@@ -105,6 +116,27 @@ export async function noteStopped(deps: Deps, now: number) {
   }))
 }
 
+// Its conversation, for a start that brings a message: taken up again rather than a new one, unless the user chose another program since.
+export const takenUp = (c: Coord | null | undefined) =>
+  c?.terminal && c.ran && canResume(c.ran.program) && (!c.agent || c.agent.program === c.ran.program) ? { resume: true } : undefined
+
+// Types `text` into the coordinator while it runs; false: it does not, nothing was typed. A start or a stop under way is
+// waited for, and one that ends while the text waits its turn is looked at again. before: run just before each try.
+export async function sendToRunning(deps: Deps, key: string, text: string, before?: () => Promise<unknown>): Promise<boolean> {
+  for (;;) {
+    await launchSettled(key)
+    const terminal = (await deps.store.coordinator(key))?.terminal
+    // A shell kept across a herdr-core restart is no coordinator.
+    const runs = async () => !!terminal && await deps.call<CoreTerminal>('terminal.get', { terminal }, 3000).then(programRuns, () => false)
+    if (!(await runs())) return false
+    try {
+      await before?.()
+      await deps.call('terminal.send', { terminal, text }, 30000)
+      return true
+    } catch (e) { if (mayHaveReached(e) || await runs()) throw e }
+  }
+}
+
 // A start that failed dropped its record's stopped conversation (issueToken): put back, to resume it later.
 export const keepStopped = (store: PmStore, was: Coord) => store.updateCoordinator(was.project, f => (f && !f.terminal && was.terminal ? { ...f, terminal: was.terminal, ran: was.ran } : null))
 
@@ -128,7 +160,9 @@ export async function startForWake(deps: Deps, c: Coord, now: number): Promise<b
   // When it stopped is not known yet (noteStopped): nothing starts it.
   if (isStarting(c.project) || (c.terminal && c.rested?.terminal !== c.terminal)) return false
   const raw = await setting(), projects = await store.projects()
-  const waiting = async (r: Coord) => startingWake(await store.wakes(), c.project, now, r.rested?.at ?? 0, k => eligible(r, projects, raw, [k]))
+  // Stopped for idleness: any wake starts it, whatever is chosen for one the user stopped.
+  const idle = (r: Coord) => r.project !== MAIN && !!r.rested?.idle && r.rested.terminal === r.terminal
+  const waiting = async (r: Coord) => startingWake(await store.wakes(), c.project, now, r.rested?.at ?? 0, k => idle(r) || eligible(r, projects, raw, [k]))
   if (!(await waiting(c))) return false
   return launchAlone(c.project, async () => {
     // The user may have started it while this waited.
@@ -139,7 +173,7 @@ export async function startForWake(deps: Deps, c: Coord, now: number): Promise<b
     const w = s.wake
     try {
       const agent = cur.ran ? { resume: true } : await shownAgent(deps, cur.agent)
-      await launchCoordinator(deps, c.project, agent, coordinatorUrls(new URL(`http://127.0.0.1:${serverPort()}`)), [], { what: `wake ${w.id}`, at: now, projects: s.projects })
+      await launchCoordinator(deps, c.project, agent, coordinatorUrls(new URL(`http://127.0.0.1:${serverPort()}`)), [], { what: `wake ${w.id}`, at: now, projects: s.projects, ...(idle(cur) ? { idle: true as const } : {}) })
       await store.logProject(c.project, { by: BY, text: `started the ${cur.terminal ? 'stopped ' : ''}coordinator for wake ${w.id}` }).catch(() => {})
       return true
     } catch (e) {
@@ -170,48 +204,125 @@ export function leftOpen(items: ChatItem[], since: number, elsewhere: readonly E
 // On its screen: at rest, nothing it asks, runs or waits for.
 const quiet = (p: Pane | undefined) => !!p && (p.status === 'idle' || p.status === 'done')
   && !p.prompt && !p.pendingPrompt && !p.menu && !p.wait && !p.background && !p.queued?.length && !p.sending && !p.draft && !p.usageLimit && !p.restart
-const calm = (deps: Deps, c: Coord) => !typingInto(c.terminal!) && !isStarting(c.project) && !c.undelivered?.queued && !c.proposal
-  && quiet(deps.panes().find(p => p.coreAddress === c.terminal))
+const calm = (deps: Deps, c: Coord) => !c.undelivered?.queued && !c.proposal && quiet(deps.panes().find(p => p.coreAddress === c.terminal))
 // Its wakes are over and it proposes nothing.
 const settled = async ({ store }: Deps, key: string) => wakesSettled(await store.wakes(), key) && !(await store.automations(key)).proposals?.some(p => !p.outcome)
 
 // Terminal → since when it is seen at rest. In memory: a restart starts it again.
 const restSince = new Map<string, number>()
+const HOUR_MS = 3_600_000
+// One kept up past its hours by something in its conversation is read again this much later.
+const IDLE_AGAIN_MS = 10 * 60_000
 
-// Every tick, after the wakes went: those started by a wake and at rest for 2 min stop, as Stop the coordinator does.
+// The last message to it that wherdr knows of; the turn of a wake's own start is none.
+const messageAt = (c: Coord) => Math.max((stillWoken(c) ? 0 : c.userAt) ?? 0, c.heardAt ?? 0)
+// What its hours idle count from: that message, a visit, or its start by the user.
+const activeAt = (c: Coord) => Math.max(messageAt(c), c.wroteAt ?? 0, c.visitedAt ?? 0, (c.wokenBy ? 0 : c.since) ?? 0)
+// When each message to it since `from` came, its wakes apart: the user's, or another agent's (`hc send`, or omp's own mail).
+const heardIn = (items: ChatItem[], from: number) => items
+  .filter(i => isAgentMessage(i) || (i.role === 'notice' && i.name === 'irc:incoming') || (i.role === 'user' && (!i.text || splitWakes(i.text).some(p => !p.wake))))
+  .map(i => Date.parse(i.ts ?? '')).filter(at => at >= from)
+
+// from: what was read of its conversation, `items`, starts there. still: does its record still allow the stop?
+interface Ending { terminal: string, pane: Pane, from: number, items: ChatItem[], idle: boolean, still: (c: Coord) => boolean, log: string }
+
+// Ends it, as Stop the coordinator does. No start of it runs meanwhile, and wherdr's own messages wait their turn: sent
+// before, they keep it up; after, they go to the conversation taken up again (sendToRunning). 'late': a message from
+// outside wherdr came between the last look and the end.
+const endAtRest = (deps: Deps, key: string, { terminal, pane, from, items, idle, still, log }: Ending) => launchAlone(key, async (): Promise<'no' | 'ended' | 'late'> => {
+  const { store } = deps, at = Date.now()
+  const get = () => deps.call<CoreTerminal>('terminal.get', { terminal }, 3000)
+  const ended = await inTurn(terminal, async () => {
+    // A new wake may have come during the reads; one that comes from here on finds it stopped, and starts it again.
+    if (!(await settled(deps, key))) return false
+    const t = await get().catch(() => null), status = typeof t?.status === 'string' ? t.status : t?.status?.state
+    if (!programRuns(t) || (status !== 'idle' && status !== 'done')) return false
+    // Said before the end, so that a restart of wherdr in between does not read it as the user's Stop. A pass that finds it running drops it.
+    const last = idle
+      ? await store.updateCoordinator(key, f => (f && still(f) ? { ...f, rested: { terminal, at, idle: true } } : null))
+      : await store.coordinator(key)
+    // The user may have come too: looked at last, nothing awaited between this and the stop.
+    if (!last || !still(last) || !calm(deps, last) || !lastInTurn(terminal)) return false
+    return deps.call('terminal.kill', { terminal }, 15000).then(() => true, () => false)
+  }, 0)
+  if (!ended) return 'no'
+  await store.updateCoordinator(key, (f) => {
+    if (f?.terminal !== terminal) return null
+    const { wokenBy: _, ...rest } = f
+    return { ...rest, rested: { terminal, at, ...(idle ? { idle: true as const } : {}) } }
+  })
+  await store.logProject(key, { by: BY, text: log }).catch(() => {})
+  // All it took in is written once its program is gone.
+  for (let i = 0; i < 20 && programRuns(await get().catch(() => null)); i++) await new Promise(r => setTimeout(r, deps.pollMs ?? 500))
+  const after = await Promise.resolve(deps.chat?.(pane, from)).catch(() => null)
+  // Not readable: as if one had come, rather than a message left unanswered.
+  const came = after ? heardIn(after, from) : [Date.now()]
+  if (after && came.length <= heardIn(items, from).length) return 'ended'
+  await store.updateCoordinator(key, f => (f?.terminal === terminal ? { ...f, heardAt: Math.max(...came) } : null))
+  return 'late'
+})
+const LATE = 'A message may have come in just as wherdr stopped you: if the last one above has no answer yet, answer it now.'
+
+// Every tick, after the wakes went: those started by a wake and at rest for 2 min stop, and those past their hours idle.
 export async function restCoordinators(deps: Deps, now: number): Promise<string[]> {
   const { store } = deps, stopped: string[] = []
-  const woken = (await store.coordinators()).filter(c => c.wokenBy)
-  if (!woken.length) return stopped
+  const some = (await store.coordinators()).filter(c => c.project !== MAIN && c.terminal && (c.wokenBy || c.autopilot?.idleStop || c.rested?.idle))
+  if (!some.length) return stopped
   const raw = await setting(), projects = await store.projects()
-  for (const c of woken) {
-    const by = c.wokenBy!, terminal = by.terminal
-    if (!stillWoken(c)) { restSince.delete(terminal); await unmark(store, c.project, terminal); continue }
+  for (let c of some) {
+    const key = c.project, terminal = c.terminal!
+    if (typingInto(terminal) || isStarting(key)) { restSince.delete(terminal); continue }
+    // Marked as stopped but its end failed: it runs.
+    if (c.rested?.idle && c.rested.terminal === terminal) {
+      if (!programRuns(await deps.call<CoreTerminal>('terminal.get', { terminal }, 3000).catch(() => null))) continue
+      c = await store.updateCoordinator(key, (f) => { if (!f?.rested?.idle || f.rested.terminal !== terminal) return null; const { rested: _, ...rest } = f; return rest }) ?? c
+    }
+    if (c.wokenBy && !stillWoken(c)) c = await unmark(store, key, c.wokenBy.terminal) ?? c
+    const by = c.wokenBy, hours = canResume(c.ran?.program ?? 'claude') ? c.autopilot?.idleStop : undefined
+    // After a wake that did not find it stopped for idleness: wherdr's setting, or the project's choice.
+    const woken = by && !(by.idle && hours) && eligible(c, projects, raw, by.projects) ? by : undefined
+    const due = (r: Coord) => now - activeAt(r) >= hours! * HOUR_MS
+    if (!woken && hours && talkOf([terminal], now).open && now - (c.visitedAt ?? 0) >= VISIT_EVERY_MS) c = await saveVisit(store, key, terminal, now) ?? c
     // Also when its terminal is gone (no pane): a restart may take it up again.
-    if (!eligible(c, projects, raw, by.projects) || !calm(deps, c) || !(await settled(deps, c.project))) { restSince.delete(terminal); continue }
+    if (!(woken || hours) || !calm(deps, c) || !(await settled(deps, key))) { restSince.delete(terminal); continue }
     const since = restSince.get(terminal)
     if (since === undefined) { restSince.set(terminal, now); continue }
-    if (now - since < WAKE.IDLE_MS) continue
-    // Its conversation, read only now: something open there is looked at again in 2 min.
+    if (now - since < WAKE.IDLE_MS || !(woken || due(c))) continue
+    // Its conversation, read only now: something open there is looked at again later.
     const pane = deps.panes().find(p => p.coreAddress === terminal)
     if (!pane) continue
+    // No message known yet: its whole conversation, once.
+    let from = woken ? woken.at : messageAt(c)
+    const up = woken ? woken.up ?? woken.at : c.since ?? 0
     const [items, jobs] = await Promise.all([
-      Promise.resolve(deps.chat?.(pane, by.at)).catch(() => null),
-      Promise.resolve(deps.openJobs?.(pane, by.up ?? by.at)).catch(() => null),
+      Promise.resolve(deps.chat?.(pane, from)).catch(() => null),
+      Promise.resolve(deps.openJobs?.(pane, up)).catch(() => null),
     ])
-    restSince.set(terminal, now)
-    if (!items || jobs !== 0 || leftOpen(items, by.at, c.elsewhere)) continue
-    // A new wake may have come during that read; one that comes from here on finds it stopped, and starts it again.
-    const at = Date.now()
-    if (!(await settled(deps, c.project))) continue
-    // So may the user: looked at last, nothing awaited between this and the stop.
-    const last = await store.coordinator(c.project)
-    if (!last || !stillWoken(last) || !calm(deps, last)) continue
-    try { await deps.call('terminal.kill', { terminal }, 15000) } catch { continue }
+    restSince.set(terminal, woken ? now : now + IDLE_AGAIN_MS - WAKE.IDLE_MS)
+    if (!items || jobs !== 0) continue
+    if (!woken) {
+      // One that came outside wherdr restarts the clock, and what was asked before it is answered.
+      const heard = Math.max(0, ...heardIn(items, from))
+      if (heard > from) {
+        from = heard
+        c = await store.updateCoordinator(key, f => (f?.terminal === terminal ? { ...f, heardAt: heard } : null)) ?? c
+        if (!due(c)) continue
+      }
+    }
+    if (leftOpen(items, from, c.elsewhere)) continue
+    const still = woken
+      ? stillWoken
+      : (r: Coord) => r.terminal === terminal && r.autopilot?.idleStop === hours && due(r) && !talkOf([terminal]).open
+    const end = await endAtRest(deps, key, { terminal, pane, from, items, idle: !woken, still, log: woken ? `stopped again after ${woken.what}: nothing to coordinate` : `stopped after ${hours} h idle` })
+    if (end === 'no') continue
     restSince.delete(terminal)
-    await unmark(store, c.project, terminal, { rested: { terminal, at } })
-    await store.logProject(c.project, { by: BY, text: `stopped again after ${by.what}: nothing to coordinate` }).catch(() => {})
-    stopped.push(c.project)
+    if (end === 'late') {
+      const at = Date.now()
+      await store.saveWakes([enqueue(await store.wakes(), key, [LATE], at, randomUUID().slice(0, 8), false, { kind: 'engine', projects: woken?.projects })])
+      const cur = await store.coordinator(key)
+      if (cur && await startForWake(deps, cur, at)) continue
+    }
+    stopped.push(key)
   }
   return stopped
 }

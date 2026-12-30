@@ -2,7 +2,7 @@
 // The COORDINATORS section under Alfred (AlfredRow, which coordinates all projects) at
 // the top of the agent list. All shows running, stopped and never started (Start)
 // conversations; a machine or group only shows those running there. One tap opens a conversation,
-// or asks whether to resume the stopped one or start a new one. Its menu (right click, or long
+// or asks whether to resume the stopped one or start a new one (one stopped for being idle resumes at once). Its menu (right click, or long
 // press on a touch screen) opens its board, its settings or autopilot tab,
 // renames it inline, mutes it, restarts it with another agent (which becomes
 // its default) or stops it. Hidden while project management is off.
@@ -91,7 +91,11 @@ const showError = (c: CoordinatorView, e: unknown) => {
 }
 function open(c: CoordinatorView) {
   if (busy.value || rowMenu.swallowClick() || dnd.swallowClick()) return
-  if (coordinatorStopped(c)) { stopped.value = c; return }
+  if (coordinatorStopped(c)) {
+    if (c.idleStopped && c.ran?.program !== 'agy') startStopped(c, 'resume')
+    else stopped.value = c
+    return
+  }
   // Running, it only opens: nothing starts, so no row changes under the click.
   if (coordinatorPane(c)) { error.value = ''; void openCoordinator(c).catch(e => showError(c, e)); return }
   void run(c, () => openCoordinator(c))
@@ -104,6 +108,9 @@ function restartStopped(how: 'resume' | 'new') {
   const c = stopped.value
   if (!c || busy.value || (how === 'resume' && c.ran?.program === 'agy')) return
   stopped.value = null
+  startStopped(c, how)
+}
+function startStopped(c: CoordinatorView, how: 'resume' | 'new') {
   void run(c, async () => {
     const p = await launchCoordinator(c.project, how === 'resume' ? 'resume' : coordinatorAgent(c))
     if (p) await navigateTo(panePath(p.id))
@@ -121,7 +128,7 @@ const sub = (c: CoordinatorView) => {
   if (p && paneOfflineLabel(p)) return paneOfflineLabel(p)
   if (c.undelivered) return tl('First message not delivered: Send again in its menu')
   if (p) return `${program} · ${statusLabel(p)}`
-  if (coordinatorStopped(c)) return `${program} · ${tl('Stopped')}`
+  if (coordinatorStopped(c)) return `${program} · ${c.idleStopped ? tl('Stopped while idle') : tl('Stopped')}`
   return `${program} · ${tl('Not started')}`
 }
 const state = (c: CoordinatorView) => (busy.value === c.project ? tl('Starting…', 'Lancement…') : sub(c))

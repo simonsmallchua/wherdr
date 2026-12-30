@@ -113,6 +113,8 @@ export interface CoordinatorView {
   project: string, machines?: string[], paused?: string[], busy?: string[], name: string, coordinatorName?: string, label?: string, color?: ProjectColor, main?: boolean, git?: false, agent?: CoordinatorAgent, template?: string, ran?: CoordinatorAgent, terminal?: string
   // Never started, but a wake may start it (pmCoordinatorRest.ts).
   startable?: boolean
+  // Stopped by its "Stop after … hours idle": a tap takes its conversation up again.
+  idleStopped?: true
   // undelivered: its first message never reached its session, and why (Send again).
   undelivered?: { why: string, at: number }
   // proposal: the change waiting for the user, as a person reads it too (template: the

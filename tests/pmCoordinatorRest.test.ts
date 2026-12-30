@@ -6,14 +6,15 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPmStore } from '../server/utils/pmStore'
 import { runNow, wakeTick, type WakeDeps } from '../server/utils/pmWakes'
-import { coordinatorStopped, leftOpen, stopTerminal, visitedWoken } from '../server/utils/pmCoordinatorRest'
+import { coordinatorStopped, leftOpen, restCoordinators, stopTerminal, visitedCoordinator } from '../server/utils/pmCoordinatorRest'
 import { resumeCoordinators } from '../server/utils/pmCoordinatorResume'
 import { wakeIncidents } from '../server/utils/pmRecovery'
 import { askCoordinator } from '../server/utils/pmReport'
 import { noteTurn, startCoordinator } from '../server/utils/pmCoordinator'
 import { userRepliedTo } from '../server/utils/pmReply'
-import { chatPolled, forgetTalk, onFirstVisit, userWrote } from '../server/utils/pmTalk'
+import { chatPolled, forgetTalk, onVisit, userWrote } from '../server/utils/pmTalk'
 import { HerdrError } from '../server/utils/herdr'
+import { takingTurns } from '../server/utils/terminalTurns'
 import { DEFAULT_AUTOPILOT } from '../shared/pm/autopilot'
 import { MAIN } from '../shared/pm/coordinator'
 import { ackWakes, enqueue, startingWake } from '../shared/pm/wakes'
@@ -93,9 +94,9 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   vi.restoreAllMocks()
-  onFirstVisit(() => {})
+  onVisit(() => {})
   for (const t of ['host/t1', 'host/t11', 'host/t12', 'host/t13']) forgetTalk(t)
-  await fs.rm(dir, { recursive: true, force: true })
+  await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 })
 })
 
 describe('a wake of a stopped coordinator', () => {
@@ -509,7 +510,7 @@ describe('it is not stopped', () => {
   it('the user opened it before wherdr restarted', async () => {
     await handled(now)
     let saved: Promise<unknown> | undefined
-    onFirstVisit((t) => { saved = visitedWoken(store, t) })
+    onVisit((t) => { saved = visitedCoordinator(store, t) })
     chatPolled('host/t11')
     await saved
     forgetTalk('host/t11') // what a restart forgets
@@ -637,6 +638,207 @@ describe('its other starts', () => {
     expect(await rec()).toMatchObject({ terminal: 'host/t13' })
     expect(await rec()).not.toHaveProperty('wokenBy')
   })
+})
+
+describe('stop after its hours idle', () => {
+  const now = Date.now(), H = 60 * MIN
+  const agentWrote = (at: number): ChatItem => ({ role: 'notice', name: 'hc', from: 't7 review', text: 'Done.', ts: new Date(at).toISOString() })
+  // The store alone sets when it took its terminal, and keeps what it saved of a visit: written to its file.
+  const patch = async (over: Record<string, unknown>) => fs.writeFile(path.join(store.files.coordinators, 'CO.json'), JSON.stringify({ ...(await rec()), ...over }))
+  const idle = (over: Record<string, unknown> = {}) => patch({ terminal: T, since: now - 9 * H, userAt: now - 3 * H, autopilot: { ...DEFAULT_AUTOPILOT, idleStop: 2 }, ...over })
+  // Its own terminal in each test: how long one is at rest is kept in memory.
+  let T = '', n = 0
+  beforeEach(async () => {
+    T = `host/i${++n}`
+    settings.value = {}
+    terminals = { [T]: { state: 'live' } }
+    items = [{ role: 'user', text: 'Fix it', ts: new Date(now - 3 * H).toISOString() }, said('Done.', now - 3 * H + MIN)]
+    await idle()
+  })
+
+  it('stops one the user started, that long after the last message, and says so', async () => {
+    await idle({ userAt: now - 2 * H + 5 * MIN })
+    items = [said('Done.', now - H)]
+    await rest(now)
+    expect(killed).toEqual([])
+    await wakeTick(deps(), now + 6 * MIN)
+    expect(killed).toEqual([T])
+    expect((await rec()).rested).toMatchObject({ terminal: T, idle: true })
+    expect(await log()).toEqual(['stopped after 2 h idle'])
+    expect(runs).toEqual([])
+  })
+
+  it('off (the default) stops nothing', async () => {
+    await idle({ autopilot: DEFAULT_AUTOPILOT })
+    await rest(now)
+    await rest(now + 48 * H)
+    expect(killed).toEqual([])
+  })
+
+  const keeps: [string, () => unknown][] = [
+    ['a turn runs', () => { pane = { status: 'working' } }],
+    ['wherdr types a message into it', () => { pane = { sending: true } as Partial<Pane> }],
+    ['a message waits to be typed', () => { pane = { queued: [{ id: 'q' }] } as unknown as Partial<Pane> }],
+    ['a wake is open', () => store.saveWakes([{ id: 'w9', coordinator: 'CO', reasons: ['x'], createdAt: now, tries: 0, after: now + H }])],
+    ['a background job runs', () => { jobs = 1 }],
+    ['its jobs or PR watches are not known', () => { jobs = null }],
+    ['its screen shows a job', () => { pane = { background: '1 shell' } }],
+    ['its conversation cannot be read', () => { items = null }],
+    ['a question waits for the user', () => { items!.push(said('Which one goes first?', now - 2 * H)) }],
+    ['a card waits for the user', () => { items!.push(said('```wherdr\nchoices Yes | No\n```', now - 2 * H), said('Noted.', now - H)) }],
+    ['the last message has no answer', () => { items = items!.slice(0, 1) }],
+    ['a workflow proposal waits', () => idle({ proposal: { workflow: company, at: now } })],
+    ['text waits in its field', () => { pane = { draft: 'half a sen' } as Partial<Pane> }],
+    ['a permission prompt waits', () => { pane = { prompt: { question: 'Run?', cursor: 0, options: [] } } }],
+    ['the user visited it since', () => idle({ visitedAt: now - H })],
+    ['the user wrote to it since', () => idle({ userAt: now - H })],
+    ['the user started it since', () => idle({ since: now - H })],
+    ['its program cannot take its conversation up again', () => idle({ ran: { program: 'agy', model: 'm' } })],
+  ]
+  it.each(keeps)('not while %s', async (_, change) => {
+    await change()
+    await rest(now)
+    await wakeTick(deps(), now + 12 * MIN)
+    expect(killed).toEqual([])
+  })
+
+  it('not while its conversation or its terminal is open, however long: its hours count from when it closes', async () => {
+    for (const at of [now, now + 2 * MIN, now + 3 * H, now + 3 * H + 2 * MIN]) { chatPolled(T, at); await wakeTick(deps(), at) }
+    expect(killed).toEqual([])
+    forgetTalk(T) // closed
+    await rest(now + 5 * H - 2 * MIN)
+    expect(killed).toEqual([])
+    await wakeTick(deps(), now + 5 * H + 2 * MIN)
+    expect(killed).toEqual([T])
+    expect(await rec()).toMatchObject({ visitedAt: now + 3 * H + 2 * MIN })
+  })
+
+  it('a visit counts across a restart of wherdr', async () => {
+    let saved: Promise<unknown> | undefined
+    onVisit((t, at) => { saved = visitedCoordinator(store, t, at) })
+    chatPolled(T, now - H)
+    await saved
+    forgetTalk(T) // what a restart forgets
+    // Nor does an older copy of its record, saved late, lose it.
+    await store.saveCoordinator({ ...(await rec()), visitedAt: undefined })
+    await rest(now)
+    expect(killed).toEqual([])
+    await rest(now + H)
+    expect(killed).toEqual([T])
+  })
+
+  it('a message from outside wherdr counts, and answers what was asked before it', async () => {
+    items!.push(said('Which one goes first?', now - 2.5 * H), agentWrote(now - H), said('Thanks, done.', now - H + MIN))
+    await rest(now)
+    expect(killed).toEqual([])
+    expect(await rec()).toMatchObject({ heardAt: now - H })
+    await rest(now + H + MIN)
+    expect(killed).toEqual([T])
+  })
+
+  it('a wake does not count: it stops again once that is handled, and any later wake starts it, whatever is chosen for one the user stopped', async () => {
+    await member(false)
+    await choose(false)
+    await idle({ autopilot: { ...DEFAULT_AUTOPILOT, idleStop: 2, stopWoken: false } })
+    await rest(now)
+    expect(killed).toEqual([T])
+    const at = Date.now()
+    terminals[T] = { state: 'finished', reason: 'killed', finished_ms: at }
+    await store.saveWakes([enqueue([], 'CO', ['API-1 (Fix): done'], at + SEC, 'w1', false, { projects: ['API'] })])
+    await wakeTick(deps(), at + 2 * SEC)
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toContain('--continue')
+    await wakeTick(deps(), at + 30 * SEC)
+    expect(sent).toEqual([expect.stringContaining('wake w1')])
+    items!.push({ role: 'user', text: sent[0]!, ts: new Date(at + 30 * SEC).toISOString() }, said('Noted.', at + 40 * SEC))
+    await ack('w1', at + 40 * SEC)
+    await rest(at + MIN)
+    expect(killed).toEqual([T, 'host/t11'])
+  })
+
+  it('one the user stopped stays stopped', async () => {
+    await stopTerminal(store, T, async () => { terminals[T] = { state: 'finished', reason: 'killed', finished_ms: now } })
+    await rest(now)
+    await wake('w1', now + 3 * MIN)
+    await wakeTick(deps(), now + 4 * MIN)
+    expect(runs).toEqual([])
+    expect((await rec()).rested).not.toHaveProperty('idle')
+  })
+
+  it('a restart of wherdr between the note and the end leaves it running and free to stop later', async () => {
+    await idle({ rested: { terminal: T, at: now, idle: true }, visitedAt: now })
+    await rest(now)
+    expect(await rec()).not.toHaveProperty('rested')
+    await rest(now + 2 * H)
+    expect(killed).toEqual([T])
+  })
+
+  it('your message about a task goes to the same conversation', async () => {
+    await rest(now)
+    const task = await store.addTask({ project: 'CO', title: 'Fix', type: 'feature' })
+    await store.saveTask({ ...task, state: 'working', step: { at: company.taskTypes.feature!.steps.findIndex(s => s.holder === 'coordinator'), started: true, since: 1, proofs: {}, rounds: {}, yourTurn: { reason: 'timeout', badge: 'over 90m' } } })
+    await askCoordinator(deps(), task.id, urls)
+    expect(runs).toEqual([expect.stringContaining('--continue')])
+    await vi.waitFor(() => expect(sent).toEqual([expect.stringMatching(/^Check where CO-1/)]))
+  })
+
+  // The conversation file outlives the program; a send to an ended terminal is refused and types nothing.
+  it('200 stops with a message at the same moment: each one is in the conversation once, and read', async () => {
+    const pause = (ms: number) => ms < 0.5 ? Promise.resolve() : new Promise(r => setTimeout(r, ms))
+    const seen = { stopped: 0, kept: 0, late: 0, refused: 0 }
+    const d = deps(), call = d.call as (m: string, p: Record<string, unknown>, ms?: number) => Promise<unknown>
+    const type = (terminal: string, item: ChatItem) => {
+      if (terminals[terminal]?.state !== 'live') throw new HerdrError('not_found', 'not found')
+      items!.push(item)
+    }
+    const turns = takingTurns((async (method: string, p: Record<string, unknown>) => {
+      if (method === 'terminal.kill') await pause(Math.random() * 3)
+      if (method !== 'terminal.send') return call(method, p)
+      const live = terminals[p.terminal as string]?.state === 'live'
+      await pause(Math.random() * 2)
+      // Ended while it was typed: nobody can say whether it reached the agent.
+      if (live && terminals[p.terminal as string]?.state !== 'live') throw new HerdrError('timeout', 'ended while typing')
+      type(p.terminal as string, { role: 'user', text: String(p.text), ts: new Date().toISOString() })
+      pane = { status: 'working' }
+      return {}
+    }) as never, 2)
+    d.call = turns as typeof d.call
+    d.chat = async () => { await pause(Math.random() * 2); return structuredClone(items) }
+    const task = await store.addTask({ project: 'CO', title: 'Fix', type: 'feature' })
+    const step = { at: company.taskTypes.feature!.steps.findIndex(s => s.holder === 'coordinator'), started: true, since: 1, proofs: {}, rounds: {}, yourTurn: { reason: 'timeout', badge: 'over 90m' } }
+    for (let n = 0; n < 200; n++) {
+      const t = Date.now()
+      const terminal = `host/r${n}`
+      terminals = { [terminal]: { state: 'live' } }
+      runs = []; killed = []; pane = {}
+      items = [{ role: 'user', text: 'Fix it', ts: new Date(t - 3 * H).toISOString() }, said('Done.', t - 3 * H + MIN)]
+      await store.saveWakes((await store.wakes()).map(w => ({ ...w, deliveredAt: 1, ackedAt: 1, endedAt: 1, ended: 'ack' as const })))
+      await patch({ terminal, since: 1, userAt: t - 3 * H, wroteAt: undefined, heardAt: undefined, rested: undefined, wokenBy: undefined, undelivered: undefined, autopilot: { ...DEFAULT_AUTOPILOT, idleStop: 2 } })
+      await store.saveTask({ ...(await store.task(task.id))!, state: 'working', step: step as never })
+      await restCoordinators(d, t)
+      const outside = n % 2 === 1
+      let refused = false
+      const write = async () => {
+        await pause(Math.random() * 12)
+        if (!outside) return askCoordinator(d, task.id, urls)
+        try { type(terminal, agentWrote(Date.now())) } catch { refused = true; return }
+        await pause(Math.random() * 3)
+        if (terminals[terminal]?.state === 'live') pane = { status: 'working' }
+      }
+      await Promise.all([restCoordinators(d, t + 2 * MIN), write()])
+      const mine = () => items!.filter(i => i.from || i.text?.startsWith('Check where CO-1')).length
+      await vi.waitFor(() => expect(mine(), `round ${n}`).toBe(refused ? 0 : 1), { timeout: 3000, interval: 2 })
+      const stopped = killed.includes(terminal), up = d.panes().length > 0
+      // Never two at once, and never a message left with nobody to read it.
+      expect(d.panes().length, `round ${n}`).toBeLessThan(2)
+      if (!refused) expect(up, `round ${n}`).toBe(true)
+      if (stopped && outside && !refused) { seen.late++; expect((await store.wakes()).filter(w => w.endedAt === undefined), `round ${n}`).toHaveLength(1) }
+      if (refused) seen.refused++
+      stopped ? seen.stopped++ : seen.kept++
+    }
+    // Both sides of the race were met.
+    for (const side of ['stopped', 'kept', 'late'] as const) expect(seen[side], JSON.stringify(seen)).toBeGreaterThan(0)
+  }, 120_000)
 })
 
 it('leftOpen: no answer yet, or a question', () => {

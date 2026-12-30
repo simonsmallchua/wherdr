@@ -580,3 +580,16 @@ it('a Show active switch left on, or the older On, becomes Active', () => {
     expect(readCoordinatorsShow()).toBe('working')
   } finally { localStorage.removeItem('coordinatorsShow') }
 })
+
+it('resumes a coordinator stopped while idle in one tap, without the Resume / New sheet', async () => {
+  herdrState.value = { ok: true, workspaces: [], panes: [] }
+  views = [view('IDLE', { terminal: 'host/t1', ran: { program: 'codex' }, idleStopped: true })]
+  w = await mountSuspended(CoordinatorsSection, { attachTo: document.body })
+  await vi.waitFor(() => expect(w!.findAll('[data-testid="coordinator-row"]')).toHaveLength(1))
+  const row = w.find('[data-testid="coordinator-row"]')
+  expect(row.text()).toContain('Codex · Stopped while idle')
+  await row.trigger('click')
+  await vi.waitFor(() => expect(posts).toEqual([{ project: 'IDLE', resume: true }]))
+  await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/a/w%3Ap9'))
+  expect(document.querySelector('[data-testid="coordinator-stopped"]')).toBeNull()
+})

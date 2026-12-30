@@ -79,6 +79,8 @@ export interface CoordinatorRecord {
   // userAt: the user's last message. seen: each task's status at the last tick; ranAt: the last interval wake.
   // wroteAt: when the user's own last message reached it (userWroteTo); relayedAt: a relay's or a card's. pushed: what was told of its turns (pmFinish.ts).
   wroteAt?: number, relayedAt?: number, pushed?: Pushed
+  // For "Stop after … hours idle" (pmCoordinatorRest.ts). visitedAt: when the user last had its conversation open, or set those hours; heardAt: the last message read in it that wherdr did not send.
+  visitedAt?: number, heardAt?: number
   userAt?: number, autopilot?: Autopilot, seen?: Record<string, TaskStatus>, ranAt?: number
   atRan?: number // before routines: the last wake at autopilot.at, read as routine 'at''s
   routineRan?: Record<string, number> // each routine's last slot (run or skipped), or when its time was set
@@ -99,7 +101,7 @@ export interface CoordinatorRecord {
   openTab?: string // Alfred's: the home tab the user had open at their last message (a note scope: all, *group:…, machine:…)
   briefs?: Record<string, number> // Alfred's: when it last ran `brief` for each scope
   wokenBy?: WokenBy // started by a wake while stopped: stops again once at rest (pmCoordinatorRest.ts)
-  rested?: { terminal: string, at: number, guessed?: true } // its terminal ended (the user's Stop, or stopped again after a wake): only a wake that came since `at` starts it again. guessed: only seen ended (noteStopped), when is not known
+  rested?: { terminal: string, at: number, guessed?: true, idle?: true } // its terminal ended (the user's Stop, or stopped again after a wake): only a wake that came since `at` starts it again. guessed: only seen ended (noteStopped), when is not known. idle: stopped after its hours idle, any later wake starts it
   restartResumed?: string // the terminal address whose restart the engine already took the conversation up after (pmCoordinatorResume.ts): never twice for one
 }
 
@@ -876,7 +878,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     // Alfred (the main coordinator) also runs with projects off: its record is saved then too.
     saveCoordinator: (c: CoordinatorRecord) => (c.project === MAIN ? serial : write)(async () => {
       const now = await readCoordinator(c.project)
-      await writeJson(coordinatorFile(c.project), keepPast(keepRested(keepRenameProposalState({ ...c, pushed: now?.pushed, wroteAt: now?.wroteAt }, now), now), now))
+      await writeJson(coordinatorFile(c.project), keepPast(keepRested(keepRenameProposalState({ ...c, pushed: now?.pushed, wroteAt: now?.wroteAt, visitedAt: now?.visitedAt, heardAt: now?.heardAt }, now), now), now))
     }),
     // A change of a coordinator's record as it is on disk, in the store's queue: two changes at once both stay.
     // It gets null for a project with no record yet. null back: nothing is saved.

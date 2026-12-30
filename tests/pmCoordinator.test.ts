@@ -883,7 +883,9 @@ describe('role files', () => {
     await store.saveTask({ ...task, state: 'working', step: state(5, { since: 1, yourTurn: { reason: 'timeout', badge: 'Check deploy: over 90m' } }) })
     await askCoordinator({ ...deps, call } as typeof deps, task.id, urls)
     expect(runs.map(r => r.method)).toEqual(['terminal.run', 'terminal.kill'])
-    expect(runs[0]!.line).toMatch(/exec 'claude' .*'Check where CO-1 \(Fix\) stands at its deploy step/)
+    // The same conversation, the message typed once it is ready.
+    expect(runs[0]!.line).toMatch(/exec 'claude' .*'--continue'/)
+    expect((await store.coordinator('CO'))!.undelivered!.texts).toEqual([expect.stringMatching(/^Check where CO-1 \(Fix\) stands at its deploy step/)])
     expect(runs[1]).toMatchObject({ terminal: 'host/t2' })
   })
 

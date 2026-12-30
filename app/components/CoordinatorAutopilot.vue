@@ -3,16 +3,16 @@
 // (nothing to do: its scheduled wakes are skipped), above the tabs; today's
 // counters against the limits, the day's timeline (AutopilotTimeline) and
 // "wake now", then its settings, saved by the user only: goal, when it wakes,
-// limits, hours.
+// limits, hours. When it wakes also sets when the server stops it for being idle.
 // In the coordinator window and the project sheet's Autopilot tab. Two tabs:
 // Settings, first and the default, whose Save bar is pinned at the bottom of the
 // scroll, and Activity (counters, wake now, timeline, wake log). The tab is
-// remembered per viewer; a link to `project.autopilot` opens Settings. Leaving Settings, or closing the window
+// remembered per viewer; a link to `project.autopilot` or `project.stop-idle` opens Settings. Leaving Settings, or closing the window
 // (`leave`, CoordinatorButton), with unsaved changes asks once.
 // Slots: `activity` and `settings`, the coordinator window's parts at the top of each tab.
 // `withAgent` (the coordinator window): the answering agent heads Settings, saved
 // and discarded with the rest.
-import { DEFAULT_AUTOPILOT, LOOK_PER_DAY, MAX_PER_DAY, MAX_ROUTINES, oldDefaults, routinesOf, type Autopilot, type AutopilotEvent, type Routine } from '#shared/pm/autopilot'
+import { DEFAULT_AUTOPILOT, IDLE_STOP_HOURS, LOOK_PER_DAY, MAX_PER_DAY, MAX_ROUTINES, oldDefaults, routinesOf, type Autopilot, type AutopilotEvent, type Routine } from '#shared/pm/autopilot'
 import type { CoordinatorProgram, CoordinatorView } from '#shared/pm/coordinator'
 import { uiTarget } from '#shared/uiTargets'
 
@@ -23,9 +23,9 @@ const error = ref('')
 const sent = ref(false)
 // The form's fields, from a saved autopilot. Empty: Tasks / day has no limit, At once is Auto.
 type StopWoken = 'default' | 'on' | 'off'
-type Form = { goal: string, every: string, routines: Routine[], events: AutopilotEvent[], perDay: string, atOnce: string, lookForWork: boolean, lookPerDay: number, keepBusy: boolean, stopWoken: StopWoken, from: string, to: string }
+type Form = { goal: string, every: string, routines: Routine[], events: AutopilotEvent[], perDay: string, atOnce: string, lookForWork: boolean, lookPerDay: number, keepBusy: boolean, stopWoken: StopWoken, idleStop: string, from: string, to: string }
 const text = (n: number | null) => (n === null ? '' : String(n))
-const formOf = (a: Autopilot): Form => ({ goal: a.goal, every: a.every ?? '', routines: routinesOf(a).map(x => ({ ...x })), events: [...a.events], perDay: text(a.perDay), atOnce: text(a.atOnce), lookForWork: !!a.lookForWork, lookPerDay: a.lookPerDay ?? LOOK_PER_DAY, keepBusy: a.keepBusy !== false, stopWoken: a.stopWoken === undefined ? 'default' : a.stopWoken ? 'on' : 'off', from: text(a.hours?.from ?? null), to: text(a.hours?.to ?? null) })
+const formOf = (a: Autopilot): Form => ({ goal: a.goal, every: a.every ?? '', routines: routinesOf(a).map(x => ({ ...x })), events: [...a.events], perDay: text(a.perDay), atOnce: text(a.atOnce), lookForWork: !!a.lookForWork, lookPerDay: a.lookPerDay ?? LOOK_PER_DAY, keepBusy: a.keepBusy !== false, stopWoken: a.stopWoken === undefined ? 'default' : a.stopWoken ? 'on' : 'off', idleStop: a.idleStop ? String(a.idleStop) : 'off', from: text(a.hours?.from ?? null), to: text(a.hours?.to ?? null) })
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 // A field as it would be saved: numbers as numbers (empty: null), times trimmed.
 const orNull = (v: unknown) => (v === '' || v === null || v === undefined ? null : Number(v))
@@ -66,11 +66,20 @@ const STOP_WOKEN = computed(() => [
   { value: 'on' as const, label: tl('On'), description: tl('A wake starts it, then it stops again once there is nothing to coordinate, unless you opened it. Each start uses tokens to read its conversation again.') },
   { value: 'off' as const, label: tl('Off'), description: tl('Its wakes do not start it.') },
 ])
+// Stopped by the server after this long idle; 'off' saves nothing.
+const IDLE_STOP = computed(() => [
+  { value: 'off', label: tl('Off') },
+  ...IDLE_STOP_HOURS.map(h => ({ value: String(h), label: tl(h === 1 ? '1 hour' : h === 2 ? '2 hours (suggested)' : `${h} hours`) })),
+])
 type Tab = 'activity' | 'settings'
 const TABS: [Tab, string][] = [['settings', 'Settings'], ['activity', 'Activity']]
 const TAB_KEY = 'wherdr.autopilotTab'
 const storedTab = (): Tab => { try { return localStorage.getItem(TAB_KEY) === 'activity' ? 'activity' : 'settings' } catch { return 'settings' } }
-const tab = ref<Tab>(uiTarget(useRoute().query.target) === 'project.autopilot' ? 'settings' : storedTab())
+const route = useRoute()
+const linked = () => ['project.autopilot', 'project.stop-idle'].includes(uiTarget(route.query.target) ?? '')
+const tab = ref<Tab>(linked() ? 'settings' : storedTab())
+// Followed while open too: only the tab changes, unsaved edits stay.
+watch(() => route.query.target, () => { if (linked()) tab.value = 'settings' })
 // Back to the saved values.
 const discard = () => { Object.assign(form, { ...base.value, events: [...base.value.events], routines: base.value.routines.map(x => ({ ...x })) }); opened.value = ''; program.value = savedProgram.value; saveError.value = '' }
 // Unsaved changes: asks once whether to drop them; false keeps them (and the tab, the window).
@@ -104,7 +113,7 @@ async function act(fn: () => Promise<unknown>) {
   finally { busy.value = false }
 }
 // The server's refusal names its field ("every: a duration like 30m or 2h"): shown under it.
-const FIELD: Record<string, keyof Form> = { goal: 'goal', every: 'every', routines: 'routines', events: 'events', perDay: 'perDay', atOnce: 'atOnce', lookPerDay: 'lookPerDay', hours: 'from' }
+const FIELD: Record<string, keyof Form> = { goal: 'goal', every: 'every', routines: 'routines', events: 'events', perDay: 'perDay', atOnce: 'atOnce', lookPerDay: 'lookPerDay', idleStop: 'idleStop', hours: 'from' }
 const saveError = ref('')
 const errorField = computed(() => FIELD[/^(\w+)/.exec(saveError.value)?.[1] ?? ''])
 const fieldError = (k: keyof Form) => (errorField.value === k ? saveError.value : '')
@@ -112,14 +121,14 @@ const fieldError = (k: keyof Form) => (errorField.value === k ? saveError.value 
 async function save() {
   saveError.value = ''
   await act(async () => {
-    const { lookForWork: _, lookPerDay: __, keepBusy: ___, hours: ____, at: _____, stopWoken: ______, ...kept } = ap.value
+    const { lookForWork: _, lookPerDay: __, keepBusy: ___, hours: ____, at: _____, stopWoken: ______, idleStop: _______, ...kept } = ap.value
     if (agentEdited.value) await api('/api/pm/coordinator-agent', { project: props.c.project, program: program.value })
     if (!KEYS.some(edited)) { saved.value = true; return }
     const hours = String(form.from).trim() !== '' && String(form.to).trim() !== '' ? { hours: { from: Number(form.from), to: Number(form.to) } } : {}
     try {
       const r = await api<{ autopilot: Autopilot }>('/api/pm/autopilot', {
         project: props.c.project,
-        autopilot: { ...kept, goal: form.goal, every: form.every.trim(), routines: form.routines, events: form.events, perDay: orNull(form.perDay), atOnce: orNull(form.atOnce), ...(form.lookForWork ? { lookForWork: true, lookPerDay: Number(form.lookPerDay) } : {}), ...(form.keepBusy ? {} : { keepBusy: false }), ...(form.stopWoken === 'default' ? {} : { stopWoken: form.stopWoken === 'on' }), ...hours },
+        autopilot: { ...kept, goal: form.goal, every: form.every.trim(), routines: form.routines, events: form.events, perDay: orNull(form.perDay), atOnce: orNull(form.atOnce), ...(form.lookForWork ? { lookForWork: true, lookPerDay: Number(form.lookPerDay) } : {}), ...(form.keepBusy ? {} : { keepBusy: false }), ...(form.stopWoken === 'default' ? {} : { stopWoken: form.stopWoken === 'on' }), ...(form.idleStop === 'off' ? {} : { idleStop: Number(form.idleStop) }), ...hours },
       })
       // The form takes the saved values (the goal trimmed…).
       if (r?.autopilot) { base.value = formOf(r.autopilot); Object.assign(form, formOf(r.autopilot)) }
@@ -218,6 +227,12 @@ const counters = computed(() => props.c.limits
         <p v-if="fieldError('events')" class="error" role="alert" data-testid="autopilot-error-events">{{ fieldError('events') }}</p>
         <span class="field-label">{{ tl('When it is stopped, wake it') }}</span>
         <SettingsChoice v-model="form.stopWoken" :items="STOP_WOKEN" :label="tl('When it is stopped, wake it')" data-testid="autopilot-stop-woken" />
+        <div class="ap-target" data-ui-target="project.stop-idle">
+          <label class="field-label" :for="`ap-idle-stop-${c.project}`">{{ tl('Stop after … hours idle') }}</label>
+          <USelect :id="`ap-idle-stop-${c.project}`" v-model="form.idleStop" :items="IDLE_STOP" size="lg" class="w-full" data-testid="autopilot-idle-stop" />
+          <p class="muted" data-testid="autopilot-idle-stop-hint">{{ tl('Counts from the last message to it, or the last time its conversation was open. Wakes do not count. A wake, a report, Ask the coordinator or a tap on it brings back the same conversation, in about 30 seconds.') }}</p>
+          <p v-if="fieldError('idleStop')" class="error" role="alert" data-testid="autopilot-error-idleStop">{{ fieldError('idleStop') }}</p>
+        </div>
         <USwitch v-model="form.lookForWork" size="lg" :label="tl('Look for new work', 'Chercher du travail')" data-testid="autopilot-look-for-work"
           :description="tl('Keep the scheduled wakes when there is nothing to do, for a goal that adds its own tasks.', 'Garder les réveils programmés quand il n’y a rien à faire, pour un objectif qui crée ses propres tâches.')" />
         <div v-if="form.lookForWork" class="ap-grid">
@@ -291,6 +306,8 @@ const counters = computed(() => props.c.limits
 .ap-agent { display: grid; gap: 4px; min-width: 0; max-width: 420px; }
 /* Pinned at the bottom of the sheet's scroll, its last element: it carries the
    sheet's end padding (main.css drops the body's in the coordinator window). */
+/* A link scrolls it clear of the bar. */
+.ap-target { scroll-margin-bottom: 120px; }
 .ap-bar { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0 var(--sheet-end, 12px); background: var(--sheet-bg, var(--bg-2)); border-top: 1px solid var(--line-soft); }
 .ap-bar .mono-label { flex: 1 1 120px; min-width: 0; color: var(--muted); }
 .ap-bar .ap-unsaved { color: var(--ochre); }

@@ -21,6 +21,15 @@ it('an async result, a wait that lists it ended and its own later state close it
     result(14, { async: { state: 'completed', jobId: 'c' } })])).toBe(1)
 })
 
+it('the record of its end closes a job a minute later: the agent\'s turn on it is still to come', () => {
+  const ended = (s: number, state: string, async: object) => line(s, { type: 'custom', customType: 'job_result', data: { toolCallId: 'c', toolName: 'bash', result: { details: { async: { state, type: 'bash', ...async } } } } })
+  const jobs = [started(11, 'a'), started(11, 'b'), started(11, 'c', 'd')]
+  expect(open([...jobs, ended(12, 'completed', { jobId: 'a' }), ended(12, 'cancelled', { jobId: 'b' })])).toBe(2)
+  expect(open([...jobs, ended(12, 'failed', { jobId: 'c', jobIds: ['c', 'd'] }), ended(12, 'running', { jobId: 'a' })])).toBe(2)
+  const now = Date.now() / 1000
+  expect([10, 90].map(ago => open([started(11, 'a'), ended(now - ago, 'completed', { jobId: 'a' })]))).toEqual([1, 0])
+})
+
 it('is not known when the text read starts after then', () => {
   expect(open(['tail of a cut line', started(12, 'a')], true)).toBeNull()
   expect(open(['tail of a cut line', line(9, {}), started(12, 'a')], true)).toBe(1)

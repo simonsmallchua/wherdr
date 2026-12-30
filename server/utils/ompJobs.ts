@@ -1,7 +1,7 @@
 // What an omp conversation still waits for, read from its session file.
 // Background jobs: a tool result whose `details.async` runs opens them (one job,
-// or a batch), the `async-result` message, a later state of the same call or a
-// `wait` that lists them ended closes them.
+// or a batch), the `async-result` message, a later state of the same call, a
+// `wait` that lists them ended or the `job_result` record omp keeps of its end closes them.
 // PR watches (the pr_monitor plugin, which runs inside the program): its report
 // messages open and close them, and so does what a monitor call prints: the
 // plugin's tool, a shell command or eval code that runs it, also delivered later
@@ -14,12 +14,14 @@ import { LATE_MS, NEAR_MS, lineDate } from './lineDate'
 type Json = Record<string, unknown>
 interface Part { type?: string, id?: string, text?: string, name?: string, arguments?: { command?: unknown, code?: unknown, action?: unknown, pr?: unknown } }
 interface Job { id?: string, jobId?: string, status?: string, resultText?: string, errorText?: string }
-interface Entry { type?: string, timestamp?: string, customType?: string, content?: string | Part[], details?: Json, message?: { role?: string, toolName?: string, toolCallId?: string, content?: string | Part[], details?: Json } }
+interface Entry { type?: string, timestamp?: string, customType?: string, data?: { result?: { details?: Json } }, content?: string | Part[], details?: Json, message?: { role?: string, toolName?: string, toolCallId?: string, content?: string | Part[], details?: Json } }
 
 // How much of the file's end is read at a time for them.
 export const OMP_JOBS_BYTES = 8 * 1024 * 1024
 // How a job ends. Any other state leaves it open.
 const ENDED = new Set(['completed', 'failed', 'cancelled'])
+// A `job_result` is written before its output is given to the agent, whose turn on it is still to come.
+const HANDOVER_MS = 60_000
 
 // The tools whose own output can be the plugin's. Any other only shows text, such as a file that
 // quotes these sentences.
@@ -232,7 +234,9 @@ export function openOmpJobs(text: string, since: number, cut: boolean): number |
     const m = e.message
     let details: Json | undefined
     let monitor: boolean | undefined
-    if (e.type === 'custom_message') {
+    if (e.type === 'custom' && e.customType === 'job_result') {
+      if (Date.now() - at >= HANDOVER_MS) details = e.data?.result?.details
+    } else if (e.type === 'custom_message') {
       if (e.customType === 'pr-monitor') said(watched, textOf(e.content), true)
       else if (e.customType === 'async-result') {
         details = e.details

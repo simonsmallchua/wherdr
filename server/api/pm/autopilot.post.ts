@@ -23,5 +23,7 @@ export default defineApi(async (_event, body) => {
   const routineRan = Object.fromEntries(routinesOf(r.autopilot).map(x => [x.id, (old.some(o => o.id === x.id && o.when === x.when) && ran[x.id]) || Date.now()]))
   // Saved by the user: already one schedule, never migrated again (Every off stays off).
   await store.saveCoordinator({ project: key, tokenHash: '', ...c, autopilot: r.autopilot, oneWake: true, routineRan, atRan: undefined })
+  // Stop after … hours idle counts from when it is set, at the earliest: visits before it were not kept.
+  if (r.autopilot.idleStop !== c?.autopilot?.idleStop) await store.updateCoordinator(key, f => f && { ...f, visitedAt: Date.now() })
   return r
 })

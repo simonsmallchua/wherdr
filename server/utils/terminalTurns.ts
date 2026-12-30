@@ -10,17 +10,26 @@
 type Call = <T>(method: string, params: object, timeout: number) => Promise<T>
 
 const tails = new Map<string, Promise<unknown>>()
+const writers = new Map<string, number>()
 export const SETTLE_MS = 1500
 
 /** Someone is typing into this terminal now (or waits to). */
 export const typingInto = (terminal: string) => tails.has(terminal)
+
+/** In its turn: nobody waits behind it for this terminal. */
+export const lastInTurn = (terminal: string) => writers.get(terminal) === 1
 
 /** Runs `fn` once the earlier writers of `terminal` are done. */
 export function inTurn<T>(terminal: string, fn: () => Promise<T>, settleMs = SETTLE_MS): Promise<T> {
   const run = (tails.get(terminal) ?? Promise.resolve()).catch(() => {}).then(fn)
   const tail = run.catch(() => {}).then(() => new Promise(r => setTimeout(r, settleMs)))
   tails.set(terminal, tail)
-  void tail.then(() => { if (tails.get(terminal) === tail) tails.delete(terminal) })
+  writers.set(terminal, (writers.get(terminal) ?? 0) + 1)
+  void tail.then(() => {
+    const left = writers.get(terminal)! - 1
+    left ? writers.set(terminal, left) : writers.delete(terminal)
+    if (tails.get(terminal) === tail) tails.delete(terminal)
+  })
   return run
 }
 
