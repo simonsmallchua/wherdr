@@ -121,8 +121,8 @@ export function createCoreAlerts(deps: CoreAlertDeps) {
 
       const pending = timers.get(address)
       if (event.type === 'turn') {
-        // Core can report the completed turn just after its idle/done status.
-        if (pending?.awaitingTurn && before && finished(after) && before.turn === pending.occurrence.turn &&
+        // Core can raise the turn just after the status that ends or blocks it.
+        if (pending?.awaitingTurn && before && stateOf(before) === stateOf(after) && before.turn === pending.occurrence.turn &&
           before.created_ms === pending.occurrence.created_ms && before.status_ms === pending.occurrence.status_ms &&
           after.turn === (before.turn ?? 0) + 1) {
           pending.occurrence = after
@@ -163,7 +163,7 @@ export function createCoreAlerts(deps: CoreAlertDeps) {
         if (run && prompt) { run.known.add(prompt); run.prompt = prompt }
         deps.send(address, kind, since, source?.kind === 'question' && run && prompt ? { ...source, prompt } : source)
       }, deps.settleMs)
-      const alert = { timer, occurrence: after, awaitingTurn: kind === 'finished' }
+      const alert = { timer, occurrence: after, awaitingTurn: true }
       timer.unref?.()
       timers.set(address, alert)
     },

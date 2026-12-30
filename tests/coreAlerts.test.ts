@@ -190,3 +190,64 @@ it('can witness the end of work already in progress in the opening snapshot', ()
   expect(a.finishedWindow(current)).toEqual({ created: 10, turn: 3, startedAt: 200, finishedAt: 500 })
   a.stop()
 })
+
+// Core raises the turn just after it reports the question, and stamps it again.
+const asking = () => {
+  const address = 'host-a/t1', send = vi.fn()
+  let current: CoreTerminal
+  const a = createCoreAlerts({ settleMs: 10, current: () => current, send })
+  const enter = (type: string, next: Partial<CoreTerminal>) => {
+    const before = current
+    current = { ...before, ...next }
+    a.onEvent({ type, terminal: address }, before, current)
+  }
+  const start = (turn: number) => {
+    current = { address, cwd: '/demo', state: 'live', status: { state: 'idle' }, turn, status_ms: 50, created_ms: 10 }
+    enter('status', { status: { state: 'working' }, status_ms: 100 })
+  }
+  const question = (turn: number, stamp: number) => ({ kind: 'question', key: address, turn, stamp, created: 10 })
+  return { address, send, enter, start, question }
+}
+
+it.each([0, 305])('alerts once for a question whose turn rises from %i as it is asked', async (turn) => {
+  vi.useFakeTimers()
+  try {
+    const { address, send, enter, start, question } = asking()
+    start(turn)
+    enter('status', { status: { state: 'blocked' }, status_ms: 200 })
+    enter('turn', { turn: turn + 1, status_ms: 201 })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(send).toHaveBeenCalledExactlyOnceWith(address, 'needs-you', expect.any(Number), question(turn + 1, 201))
+  } finally { vi.useRealTimers() }
+})
+
+it('sends nothing for a question answered before the settle, whether or not its turn rose', async () => {
+  vi.useFakeTimers()
+  try {
+    for (const rises of [true, false]) {
+      const { send, enter, start } = asking()
+      start(4)
+      enter('status', { status: { state: 'blocked' }, status_ms: 200 })
+      if (rises) enter('turn', { turn: 5, status_ms: 201 })
+      enter('status', { status: { state: 'working' }, status_ms: 205 })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(send).not.toHaveBeenCalled()
+    }
+  } finally { vi.useRealTimers() }
+})
+
+it('alerts only for the newer question when the first one is replaced before the settle', async () => {
+  vi.useFakeTimers()
+  try {
+    const { address, send, enter, start, question } = asking()
+    start(4)
+    enter('status', { status: { state: 'blocked' }, status_ms: 200 })
+    enter('turn', { turn: 5, status_ms: 201 })
+    await vi.advanceTimersByTimeAsync(5)
+    enter('status', { status: { state: 'working' }, status_ms: 210 })
+    enter('status', { status: { state: 'blocked' }, status_ms: 220 })
+    enter('turn', { turn: 6, status_ms: 221 })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(send).toHaveBeenCalledExactlyOnceWith(address, 'needs-you', expect.any(Number), question(6, 221))
+  } finally { vi.useRealTimers() }
+})
