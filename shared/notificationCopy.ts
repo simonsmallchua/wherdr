@@ -16,12 +16,19 @@ function displayLine(text?: string | null) {
   return ''
 }
 
+// Tells a credential from the word that follows in a sentence ("Which token: the API one?").
+const secretLike = (value: string) => /^[A-Za-z0-9+=]{20,}$/.test(value)
+  || (value.length >= 6 && !/^\d+-[a-z]+$/i.test(value) && (/[\d$#@^&*+=]/.test(value) || /[a-z][A-Z].*[a-z][A-Z]/.test(value)))
+
+// Ordinary "and/or", "yes/no" or "12/31" is not a path: one starts at a root (/, ~/, ./, ../,
+// a drive) or has a dotted name in it (src/app.ts, .config/demo, example.com/demo).
 const withoutSensitiveDetails = (text: string) => text
   .replace(/(["'`])(?:[a-z]:\\|\\\\|(?:~|\.{1,2})?\/)[^"'`]+\1/gi, '[path]')
   .replace(/(?:\b[a-z][a-z0-9+.-]*:\/\/|\bwww\.)[^\s<>"'`()[\]]*[^\s<>"'`()[\].?!,:;]/gi, '[link]')
-  .replace(/(?<![\w/])(?:[a-z]:\\|\\\\|(?:~|\.{1,2})?\/)[^\s<>"'`()[\]]*[^\s<>"'`()[\].?!,:;]|\b[\w.-]+(?:\/[\w.@%+~-]+)+/gi, '[path]')
-  .replace(/\b(?:bearer|basic)\s+[A-Za-z0-9_.~+/=-]+/gi, '[credential]')
-  .replace(/\b(?:[\w-]*[_-])?(?:api[_ -]?key|access[_ -]?token|token|password|passwd|secret)\s*(?:[:=]\s*|["']\s*:\s*)(?:"[^"]*"|'[^']*'|[^\s,;?!]+)/gi, '[credential]')
+  .replace(/(?<![\p{L}\p{M}\p{N}\p{Sc}_%*)\]/])(?:[a-z]:\\|\\\\|(?:~|\.{1,2})?\/)[^\s<>"'`()[\]]*[^\s<>"'`()[\].?!,:;]/giu, '[path]')
+  .replace(/(?<![\p{L}\p{M}\p{N}_.@%+~/-])[\p{L}\p{M}\p{N}_.@%+~-]+(?:\/[\p{L}\p{M}\p{N}_.@%+~-]+)+(?<!\.)/gu, words => /\.\p{L}/u.test(words) ? '[path]' : words)
+  .replace(/\b(authorization["']?\s*[:=]\s*["']?)?(?:bearer|basic)\s+([A-Za-z0-9_.~+/=-]+)/gi, (all, header: string | undefined, value: string) => header || secretLike(value) ? `${header ?? ''}[credential]` : all)
+  .replace(/\b(?:[\w-]*[_-])?(?:api[_ -]?key|access[_ -]?token|token|password|passwd|secret)(\s*=\s*|["']\s*:\s*|\s*:\s*)("[^"]*"|'[^']*'|[^\s,;?!]+)/gi, (all, sign: string, value: string) => sign.trim() !== ':' || secretLike(value.replace(/^(["'])(.*)\1$/, '$2')) ? '[credential]' : all)
   .replace(/\b(?:sk[-_][\w-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[\w]+|AKIA[A-Z0-9]{16})\b/g, '[credential]')
 
 const limit = (text: string, n: number) => text.length <= n ? text : `${text.slice(0, n - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…`

@@ -64,6 +64,15 @@ it('a woken coordinator that ends with a question asks it, once while it stays o
   expect(await ends(card(PORT))).toMatchObject({ event: 'ask', or: 'finished' })
 })
 
+it('another question with the same options is told; the same one said again is not', async () => {
+  const asks = (question: string) => ends(`${question}\n\n\`\`\`wherdr\nchoices "Yes" | "No"\n\`\`\`\n`)
+  await noteTurn(store, 'GH', 'wake')
+  expect(await asks('Merge PR #1 now?')).toMatchObject({ event: 'ask', or: 'scheduled' })
+  await noteTurn(store, 'GH', 'wake')
+  expect(await asks('Delete the production branch?')).toMatchObject({ event: 'ask', or: 'scheduled' })
+  expect(await asks('Merge  PR #1\nnow?')).toBeNull()
+})
+
 it('tells a task\'s agent, an automation\'s and the user\'s own apart', async () => {
   const task = await store.addTask({ project: 'GH', title: 'Fix it', type: 'simple' })
   const of = (id?: string) => finishOf(store, 't9', id ? { 'wherdr.task': id } : {}, async () => '')
