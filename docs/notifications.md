@@ -128,6 +128,8 @@ requests you have not viewed stay in the tray.
 New decisions stay separate. Badge count updates do not sound another alert or bring back a
 dismissed one. A grouped notice already in the tray from an older version can still shrink
 silently or clear as its decisions are viewed or resolved; it does not absorb new alerts.
+A decision held back for now, of a type switched off or of a muted project is still open: its
+alert stays. While projects are switched off, no decision alert clears.
 Older alerts that wherdr cannot safely match to your current device and the exact update
 are left alone.
 

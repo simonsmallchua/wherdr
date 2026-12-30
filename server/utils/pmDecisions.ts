@@ -62,18 +62,22 @@ async function allowedDecisions(items: Decision[], allow: Allow) {
   return shown
 }
 
-export async function trayDecisions(store: PmTrayReads) {
+// Every decision not settled yet. The delivery gate and holds affect whether to
+// send, not whether a delivered occurrence is still waiting for the user.
+// Projects switched off: which are open is not known, never none.
+async function openDecisions(store: PmTrayReads) {
   const snapshot = await waiting(store)
-  if (!snapshot) return []
-  const shown = await allowedDecisions(decisionsOf(snapshot.input), (project, event) => projectNotificationAllowed(project, event, true))
-  return displayed(shown, snapshot.projects)
+  if (!snapshot) throw new Error('Projects are switched off')
+  return { projects: snapshot.projects, items: decisionsOf(snapshot.input, true) }
 }
 
-// The delivery gate and holds affect whether to send, not whether a delivered
-// occurrence is still waiting for the user.
+export async function trayDecisions(store: PmTrayReads) {
+  const { projects, items } = await openDecisions(store)
+  return displayed(items, projects)
+}
+
 export async function trayDecisionOccurrences(store: PmTrayReads) {
-  const snapshot = await waiting(store)
-  return new Set(snapshot ? decisionsOf(snapshot.input, true).map(decisionOccurrence) : [])
+  return new Set((await openDecisions(store)).items.map(decisionOccurrence))
 }
 
 // What was pushed already; null until the first tick, which only notes what

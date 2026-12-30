@@ -306,13 +306,17 @@ export function createNotificationTray(reg: TrayRegistration, origin: string, na
       const subset = current.data.summarySubset
       const wasFull = current.data.summaryFull || !subset
       if (subset && !status.members && !status.private) continue
+      // Delivered while its decisions could not be read, and they changed since:
+      // only its own batch tells which ones it counts.
+      const unlisted = !subset && !!status.members && (current.data.summary?.revision ?? current.data.summaryRevision) !== status.revision
+      if (unlisted && !status.batchMembers) continue
       // An older verified batch can extend a still-visible partial notice
       // without becoming the delivery that owns that notice.
       const batch = older?.tag === current.tag && older.status.revision === status.revision ? older.status.batchMembers : undefined
       // Retain only this legacy group's already shown members or members of
       // another authenticated legacy delivery. New individual alerts stay separate.
       const surviving = status.members
-        && eligibleMembers(status, current.tag, alert.scope, evidence, current.data, batch ?? false).members
+        && eligibleMembers(status, current.tag, alert.scope, evidence, unlisted ? { ...current.data, summarySubset: status.batchMembers } : current.data, batch ?? false).members
       const full = wasFull || surviving?.length === status.count
       const count = surviving?.length ?? subset?.length ?? Math.min(status.count, current.data.summary?.count ?? status.count)
       if (!count) {

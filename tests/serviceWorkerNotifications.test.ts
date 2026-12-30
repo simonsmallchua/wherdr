@@ -512,6 +512,27 @@ describe('service worker notification tray', () => {
     expect(h.shown.has(tag)).toBe(false)
   })
 
+  it('keeps a summary delivered while its decisions could not be read until those are settled', async () => {
+    const h = harness()
+    const w = await h.start()
+    h.reply(unknown)
+    await w.push(message(20, { url: review, title: '2 decisions wait for you', summary: summary(2, 'sent') }))
+    // Another decision counts now: the revision is not the one sent.
+    const members = [occurrenceA, occurrenceB, occurrenceC]
+    h.reply({ ...summary(3, 'now'), members })
+    await w.reconcile()
+    expect(h.shown.get(tag)?.title).toBe('2 decisions wait for you')
+    h.reply({ ...summary(3, 'now'), members, batchMembers: [occurrenceA, occurrenceB] })
+    await w.reconcile()
+    expect(h.shown.get(tag)?.title).toBe('2 decisions wait for you')
+    h.reply({ ...summary(2, 'later'), members: [occurrenceB, occurrenceC], batchMembers: [occurrenceB] })
+    await w.reconcile()
+    expect(h.shown.get(tag)?.title).toBe('1 decision waits for you')
+    h.reply({ ...summary(1, 'last'), members: [occurrenceC], batchMembers: [] })
+    await w.reconcile()
+    expect(h.shown.has(tag)).toBe(false)
+  })
+
   it('clears even opted-in preview text when the count stays the same but its revision changes', async () => {
     const h = harness()
     const w = await h.start()
