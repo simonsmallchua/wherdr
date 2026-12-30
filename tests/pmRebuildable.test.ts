@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { REBUILDABLE_REMOVE_SCRIPT } from '../server/utils/pmRebuildable'
+import { prepareWorktree } from '../server/utils/pmDeps'
+import { REBUILDABLE_REMOVE_SCRIPT, REBUILDABLE_REMOVING } from '../server/utils/pmRebuildable'
 
 interface Fixture {
   root: string
@@ -175,6 +176,95 @@ describe('rebuildable folder cleanup in a real worktree', () => {
     expect(fs.existsSync(build)).toBe(false)
     expect(fs.existsSync(path.join(tree, 'node_modules'))).toBe(false)
   }))
+
+  describe('the next start after a removal cut short', () => {
+    const start = ({ repo, tree }: Fixture, worktree: object) => prepareWorktree({
+      call: async (_m: string, p: { argv: string[] }) => {
+        const r = spawnSync(p.argv[0]!, p.argv.slice(1))
+        return { code: r.status, stdout: r.stdout.toString('base64'), stderr: r.stderr.toString('base64') }
+      },
+    } as never, undefined, repo, tree, { id: 'x', taskTypes: { a: { steps: [{ id: 'w' }] } }, worktree } as never)
+    const cutShort = (f: Fixture, how: string) => {
+      const rm = f.put('bin/rm', `#!/bin/sh\nfor arg do [ "$arg" = ./node_modules ] && { /bin/rm -rf "$arg/pkg"; ${how}; }; done\nexec /bin/rm "$@"\n`, f.root)
+      fs.chmodSync(rm, 0o755)
+      f.cleanup(['./node_modules/'], undefined, undefined, { ...process.env, PATH: `${path.dirname(rm)}:${process.env.PATH}` })
+      expect(fs.existsSync(path.join(f.tree, 'node_modules/pkg'))).toBe(false)
+      expect(fs.existsSync(path.join(f.tree, 'node_modules/other'))).toBe(true)
+    }
+    const partial = (f: Fixture, how = 'exit 1') => {
+      f.put('package-lock.json', '{}'); f.put('package-lock.json', '{}', f.repo)
+      f.put('node_modules/pkg/file'); f.put('node_modules/other', 'partial')
+      cutShort(f, how)
+    }
+    const command = 'echo ran >> cmd-ran; mkdir -p node_modules/pkg; echo built > node_modules/pkg/file'
+    const listed = (f: Fixture) => fs.existsSync(path.join(path.dirname(f.marker), REBUILDABLE_REMOVING))
+
+    // The whole script killed, as a time limit or a stopped machine does, or only its rm failing.
+    it.each(['exit 1', 'kill -KILL "$PPID" "$$"'])('discards the rest and shares the folder again (%s)', how => fixture(async (f) => {
+      partial(f, how)
+      f.put('node_modules/pkg/file', 'clone', f.repo)
+      const r = await start(f, { share: ['node_modules'], command })
+      expect(r.log).toBe('worktree setup: shared node_modules from the clone')
+      expect(fs.readFileSync(path.join(f.tree, 'node_modules/pkg/file'), 'utf8')).toBe('clone')
+      expect(fs.existsSync(path.join(f.tree, 'node_modules/other'))).toBe(false)
+      // Rebuilt: a later start keeps it, with what the worker changed.
+      f.put('node_modules/mine')
+      expect((await start(f, { share: ['node_modules'], command })).log).toBe('')
+      expect(fs.existsSync(path.join(f.tree, 'node_modules/mine'))).toBe(true)
+    })())
+
+    it('runs the setup command when the clone has none to share, once', fixture(async (f) => {
+      partial(f)
+      for (let n = 0; n < 2; n++) expect((await start(f, { share: ['node_modules'], command })).failed).toBeUndefined()
+      expect(fs.readFileSync(path.join(f.tree, 'cmd-ran'), 'utf8')).toBe('ran\n')
+      expect(fs.readFileSync(path.join(f.tree, 'node_modules/pkg/file'), 'utf8')).toBe('built\n')
+      expect(fs.existsSync(path.join(f.tree, 'node_modules/other'))).toBe(false)
+    }))
+
+    it('forgets the interruption once a later sweep finished the removal', fixture(async (f) => {
+      partial(f)
+      removed(f.cleanup(['node_modules']), 'node_modules')
+      expect(listed(f)).toBe(false)
+      partial(f)
+      fs.rmSync(path.join(f.tree, 'node_modules'), { recursive: true })
+      expect(f.cleanup(['node_modules']).status).toBe(0)
+      expect(listed(f)).toBe(false)
+    }))
+
+    it.skipIf(process.getuid?.() === 0)('never calls a rest it cannot delete ready: runs the command, or tells the worker', fixture(async (f) => {
+      partial(f)
+      f.put('node_modules/pkg/file', 'clone', f.repo)
+      f.put('node_modules/stuck/file')
+      const stuck = path.join(f.tree, 'node_modules/stuck')
+      fs.chmodSync(stuck, 0o555)
+      try {
+        for (let n = 0; n < 2; n++) {
+          const told = await start(f, { share: ['./node_modules'] })
+          expect(told.note).toContain('Not prepared: ./node_modules (an unfinished cleanup left part of it): run npm ci first')
+          expect(told.note).not.toContain('Do not reinstall')
+          expect(told.install).toBeUndefined()
+        }
+        expect((await start(f, { share: ['node_modules'], command: 'exit 4' })).failed).toContain('exited with code 4')
+        expect((await start(f, { share: ['node_modules'], command })).note).toContain('ran')
+        expect(listed(f)).toBe(false)
+      } finally { fs.chmodSync(stuck, 0o755) }
+    }))
+
+    it('leaves alone what someone put in its place', fixture(async (f) => {
+      partial(f)
+      const outside = f.put('outside/file', 'outside', f.root), folder = path.join(f.tree, 'node_modules')
+      fs.rmSync(folder, { recursive: true })
+      fs.symlinkSync(path.dirname(outside), folder)
+      await start(f, { share: ['node_modules'] })
+      expect(fs.readlinkSync(folder)).toBe(path.dirname(outside))
+      fs.unlinkSync(folder)
+      partial(f)
+      const own = f.put('node_modules/own')
+      f.git(f.tree, 'add', '-f', 'node_modules/own')
+      expect((await start(f, { share: ['node_modules'] })).note).toContain('Not prepared')
+      for (const file of [outside, own]) expect(fs.existsSync(file)).toBe(true)
+    }))
+  })
 
   it.skipIf(process.platform !== 'linux')('detects a process using a bind-mounted alias of the worktree', async ({ skip }) => {
     await fixture(({ root, repo, tree, marker, put }) => {

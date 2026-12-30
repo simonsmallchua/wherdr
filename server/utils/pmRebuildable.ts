@@ -1,5 +1,9 @@
 import { PATH_USERS } from '../../shared/pm/procs'
 
+// In the worktree's git folder: the folders whose removal has begun and not
+// ended, one per line. SETUP_SCRIPT (pmDeps.ts) discards what is left of them.
+export const REBUILDABLE_REMOVING = 'wherdr-removing'
+
 // argv: the clone, its kept worktree, and the configured rebuildable folders.
 // Output: one log line per removal or refusal, no output for missing folders.
 // A nonzero result (including halfway through) leaves the sweep able to retry.
@@ -88,10 +92,17 @@ verify_folder() {
   [ -z "$tracked" ] || keep "$f contains tracked files"
   git -C "$dir" check-ignore -q -- "./$f/" || keep "$f is not ignored by Git (or could not be checked)"
 }
+# The folder is gone: nothing of it is left for the next setup to discard.
+finished() {
+  [ -f "$admin/${REBUILDABLE_REMOVING}" ] || return 0
+  grep -Fxv -- "$f" "$admin/${REBUILDABLE_REMOVING}" > "$admin/${REBUILDABLE_REMOVING}.new"
+  if [ -s "$admin/${REBUILDABLE_REMOVING}.new" ]; then mv -f -- "$admin/${REBUILDABLE_REMOVING}.new" "$admin/${REBUILDABLE_REMOVING}"
+  else rm -f -- "$admin/${REBUILDABLE_REMOVING}" "$admin/${REBUILDABLE_REMOVING}.new"; fi
+}
 remove_folder() (
   f=$(relative_folder "$1") || keep 'invalid rebuildable folder path'
   target=$dir/$f
-  verify_folder "$target" || exit 0
+  verify_folder "$target" || { finished; exit 0; }
   estimate=$(timer=$(command -v timeout || command -v gtimeout) &&
     size=$("$timer" 30 du -skx "$target" 2>/dev/null) &&
     printf '%s\n' "$size" | awk '$1 ~ /^[0-9]+$/ { print "estimated " $1 " KiB"; exit }')
@@ -100,10 +111,13 @@ remove_folder() (
   parent=${'$'}{target%/*} leaf=./${'$'}{target##*/}
   cd -P "$parent" && [ "$(pwd -P)" = "$parent" ] || keep "$f has an unsafe parent"
   verify_folder "$leaf" && [ ! -L "$leaf" ] && [ -d "$leaf" ] || keep "$f changed during cleanup"
-  # The next launch must be able to run setup again, including after interruption.
+  # The next launch must be able to run setup again, including after interruption:
+  # the setup marker goes first, so a folder listed as unfinished is always rebuilt.
   rm -f -- "$admin/wherdr-setup" 2>/dev/null || keep 'could not reset the worktree setup marker'
+  grep -Fxq -- "$f" "$admin/${REBUILDABLE_REMOVING}" 2>/dev/null || printf '%s\n' "$f" >> "$admin/${REBUILDABLE_REMOVING}" || keep 'could not record the removal'
   if [ "$platform" = Linux ]; then rm -rf --one-file-system -- "$leaf"; else rm -rf -- "$leaf"; fi 2>/dev/null || keep "could not finish removing $f"
   [ ! -e "$leaf" ] && [ ! -L "$leaf" ] || keep "could not finish removing $f"
+  finished
   printf 'Removed rebuildable folder: %s (%s)\n' "$f" "${'$'}{estimate:-size unavailable}"
 )
 rc=0

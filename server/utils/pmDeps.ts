@@ -14,13 +14,15 @@ import type { SetupFallbackReason, SetupOutcome } from '../../shared/pm/setupFal
 import { PATH_SETUP, type CoreAdminDeps } from './coreCreate'
 import { STORE_LIB, claim, keep, madeBy, makingNow, storedOf, sweepStores, unkeptOf, within, type Made, type Store } from './pmInstalls'
 import { exec, outOfReach } from './pmLaunch'
+import { REBUILDABLE_REMOVING } from './pmRebuildable'
 
 // Arguments: clone, worktree, lockfile, then the files to copy and the
 // folders to share, each list one path per line. Prints one line per path,
 // `copy ok|kept|tracked|missing|nested|failed <path>` (nested: in or holding
 // another git repository, such as a workspace member under its root's own) and `share own|ok|kept <path>`
 // (own: from the store, all the folders or none) or
-// `share no <path> nolock|differs|absent|nested|stale|linked|failed|part`, then `need` when the
+// `share no <path> nolock|differs|absent|nested|stale|linked|failed|part|unfinished` (unfinished: what a
+// cleanup cut short left of it could not be discarded), then `need` when the
 // setup command is due: a folder was not shared, or none is listed, and the
 // command has not succeeded in this worktree yet (a marker in its git folder).
 // Then, with a store ($6, madeBy $7, the base $8) and an origin: `lock <its hash>`, and
@@ -51,6 +53,21 @@ undo() {
   rm -f "$journal" || exit 1
 }
 undo
+# What a cleanup cut short (REBUILDABLE_REMOVE_SCRIPT) left of a folder: discarded, so that it is
+# prepared again, never kept. Only a folder git ignores whole; a file or link put there since is not ours.
+one=; [ "$(uname -s)" = Linux ] && one=--one-file-system
+discard() { [ -d "$dir/$1" ] && [ ! -L "$dir/$1" ] || return 0
+  git -C "$dir" check-ignore -q -- "./$1/" && tracked=$(git -C "$dir" ls-files -- ":(literal)$1") && [ -z "$tracked" ] || return 1
+  [ -z "$(find "$dir/$1" -name .git -print -quit 2>/dev/null)" ] || return 1
+  rm -rf $one -- "$dir/$1" 2>/dev/null; [ ! -e "$dir/$1" ]; }
+left=
+if [ -f "$g/${REBUILDABLE_REMOVING}" ]; then
+  while IFS= read -r f; do discard "$f" || left="$left$f
+"; done < "$g/${REBUILDABLE_REMOVING}"
+  if [ -n "$left" ]; then printf %s "$left" > "$g/${REBUILDABLE_REMOVING}"; else rm -f "$g/${REBUILDABLE_REMOVING}"; fi
+fi
+# $1 is still one of them, however its path is written.
+unfinished() { for l in $left; do [ "$dir/$1" -ef "$dir/$l" ] && return 0; done; return 1; }
 for f in $copy; do
   src=$repo/$f
   if git -C "$dir" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then echo "copy tracked $f"
@@ -107,6 +124,7 @@ fi
 give= lack=
 for f in $share; do
   if [ -n "$own" ]; then echo "share own $f"; continue; fi
+  if [ -e "$dir/$f" ] && unfinished "$f"; then echo "share no $f unfinished"; lack=1; continue; fi
   if [ -d "$dir/$f" ]; then echo "share kept $f"; continue; fi
   if [ -e "$dir/$f" ]; then echo "share no $f failed"; lack=1; continue; fi
   # Only the folders left to the clone may be replaced after a successful command.
@@ -179,6 +197,7 @@ if [ "$code" = 0 ]; then
   lack= wait=
   for f in $3; do [ -d "$dir/$f" ] && continue; echo "missing $f"; wait="$wait$f
 "; for x in $4; do [ "$x" = "$f" ] && continue 2; done; lack=1; done
+  [ -n "$lack" ] || rm -f "$g/${REBUILDABLE_REMOVING}" || exit 1
   if [ -n "$lack" ]; then :; elif [ -n "$wait" ]; then printf %s "$wait" > "$g/wherdr-setup.pending" || exit 1
   else mv "$g/wherdr-setup.failed" "$g/wherdr-setup" || exit 1; fi
 else tail -n 20 "$g/wherdr-setup.log" | sed 's/^/out /'; fi
@@ -206,7 +225,7 @@ const REASON: Record<string, SetupFallbackReason> = { 'store-copy-failed': 'copy
 export function setupOf(out: string, w: WorktreeSetup): SetupResult {
   const r: SetupResult = { copied: [], skipped: [], shared: [], notShared: [], need: false }
   const lock = lockOf(w)
-  const WHY: Record<string, string> = { nolock: `no ${lock}`, differs: `${lock} differs from the clone's`, absent: 'not in the clone', stale: `not installed for its ${lock} in the clone`, failed: FAILED, tracked: 'tracked by git', missing: 'not in the clone', nested: 'another git repository', linked: 'behind a link in the worktree', part: PART, lost: LOST }
+  const WHY: Record<string, string> = { nolock: `no ${lock}`, differs: `${lock} differs from the clone's`, absent: 'not in the clone', stale: `not installed for its ${lock} in the clone`, failed: FAILED, tracked: 'tracked by git', missing: 'not in the clone', nested: 'another git repository', linked: 'behind a link in the worktree', part: PART, lost: LOST, unfinished: 'an unfinished cleanup left part of it' }
   const because = (reason?: SetupFallbackReason) => { if (reason && (!r.reason || REASONS.indexOf(reason) < REASONS.indexOf(r.reason))) r.reason = reason }
   for (const line of out.split('\n')) {
     const [kind, how, ...rest] = line.trim().split(' ')
@@ -225,7 +244,7 @@ export function setupOf(out: string, w: WorktreeSetup): SetupResult {
       if (how === 'no') {
         const why = rest.at(-1)!
         r.notShared.push({ path: rest.slice(0, -1).join(' '), why: WHY[why] ?? why })
-        because(REASON[why] ?? 'missing')
+        if (why !== 'unfinished') because(REASON[why] ?? 'missing') // the worktree's doing, not the clone's
       } else r.shared.push({ path: rest.join(' '), kept: how === 'kept', ...(how === 'own' ? { own: true as const } : {}) })
     }
   }

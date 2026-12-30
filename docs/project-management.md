@@ -2474,7 +2474,9 @@ or overlapping mounts alone. A process the system does not let wherdr
 inspect does not hold the folders back. The task's log records what was kept
 and why, or what was removed with an estimate of its size when available. The
 worktree, branch, and other files stay. A later start runs the usual worktree
-setup to restore the missing folders.
+setup to restore the missing folders. When a removal was cut short, that start
+deletes what is left of the folder and restores it whole; if it cannot, the
+setup command runs, or the worker is told the folder is not ready.
 
 ### Processes an agent leaves behind
 
