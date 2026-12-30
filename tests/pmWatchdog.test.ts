@@ -91,8 +91,33 @@ describe('released agents start again', () => {
     expect(t.tags).toEqual(Array.from({ length: reads }, (_, i) => `read ${i + 1}`))
   })
 
-  // The workflow is saved, or the worker replaced, while the mechanic reads the worker's terminal.
-  it.each(['workflow', 'run'] as const)('a timeout stays when the task\'s %s changes while its terminal is read, and goes at the next pass with its own time limit', async (change) => {
+  // Idle for long enough to stall: the stall is saved on the task as it is after the read.
+  it.each(['idle', 'unread', 'logged'] as const)('a stall noted after an unchanged reading keeps what was written meanwhile (%s)', async (kind) => {
+    const { store, deps } = await setup()
+    const now = Date.now(), since = now - 6 * 60_000
+    await store.updateTask('WH-1', t => ({ ...t, idle: since, step: { ...t.step!, since, told: since } }))
+    let following = false, wrote = false
+    const call = async (method: string, p: Record<string, unknown>) => {
+      if (method !== 'terminal.get') return (deps.call as (m: string, p: unknown) => Promise<unknown>)(method, p)
+      if (following && !wrote) {
+        wrote = true
+        await store.updateTask('WH-1', t => ({ ...t, tags: ['new'] }), kind === 'logged' ? { by: 'user', text: 'tagged' } : undefined)
+        if (kind === 'unread') throw new Error('timeout')
+      }
+      return { state: 'running', status: { state: 'idle' } }
+    }
+    await mechanicTick({ ...deps, call } as unknown as PmLaunchDeps, now, (what) => { following = what === 'the tasks\' moves' })
+    const t = (await store.task('WH-1'))!
+    expect(wrote).toBe(true)
+    expect(t.tags).toEqual(['new'])
+    // Something logged meanwhile: the next pass follows it.
+    if (kind === 'logged') expect(t.stall).toBeUndefined()
+    else expect(t.stall?.cause).toMatch(/^idle:/)
+  })
+
+  // The workflow is saved, or the worker replaced, while the mechanic reads the worker's terminal,
+  // or the worker replaced just after it read the runs (its new one missing there, or without a terminal yet).
+  it.each(['workflow', 'run', 'run, missing in the runs read before,', 'run, starting in the runs read before,'] as const)('a timeout stays when the task\'s %s changes while its terminal is read, and goes at the next pass with its own time limit', async (change) => {
     const { store, deps } = await setup()
     const steps = flow.taskTypes!.simple!.steps.map(s => (s.id === 'work' ? { ...s, timeout: '3h' } : s.id === 'review' ? { ...s, timeout: '45m' } : s))
     await store.saveWorkflow('WH', { ...flow, taskTypes: { simple: { steps } } })
@@ -101,20 +126,31 @@ describe('released agents start again', () => {
     await store.updateTask('WH-1', t => ({ ...t, step: { ...t.step!, told: t.step!.since, ...late } }))
     const before = (await store.task('WH-1'))!
     let following = false, moved = false
+    const replace = async () => {
+      moved = true
+      const run = (await store.runs())[0]!
+      await store.saveRun({ ...run, id: 'r-new' })
+      await store.updateTask('WH-1', t => ({ ...t, run: 'r-new' }))
+      return { ...run, id: 'r-new', terminal: undefined, state: 'starting' as const }
+    }
+    const runs = async () => {
+      const read = await store.runs()
+      if (!following || moved || !change.startsWith('run,')) return read
+      const starting = await replace()
+      return change.includes('starting') ? [...read, starting] : read
+    }
     const call = async (method: string, p: Record<string, unknown>) => {
       if (method !== 'terminal.get') return (deps.call as (m: string, p: unknown) => Promise<unknown>)(method, p)
       if (following && !moved) {
-        moved = true
-        if (change === 'workflow') await store.saveWorkflow('WH', { ...flow, taskTypes: { simple: { steps: [steps[0]!, { id: 'setup', column: 'Working', holder: 'worker', ends: 'report' }, ...steps.slice(1)] } } })
+        if (change === 'run') await replace()
         else {
-          const run = (await store.runs())[0]!
-          await store.saveRun({ ...run, id: 'r-new' })
-          await store.updateTask('WH-1', t => ({ ...t, run: 'r-new' }))
+          moved = true
+          await store.saveWorkflow('WH', { ...flow, taskTypes: { simple: { steps: [steps[0]!, { id: 'setup', column: 'Working', holder: 'worker', ends: 'report' }, ...steps.slice(1)] } } })
         }
       }
       return { state: 'running', status: { state: 'working' } }
     }
-    const tick = () => mechanicTick({ ...deps, call } as unknown as PmLaunchDeps, now, (what) => { following = what === 'the tasks\' moves' })
+    const tick = () => mechanicTick({ ...deps, store: { ...store, runs }, call } as unknown as PmLaunchDeps, now, (what) => { following = what === 'the tasks\' moves' })
     await tick()
     const kept = (await store.task('WH-1'))!
     expect(moved).toBe(true)
