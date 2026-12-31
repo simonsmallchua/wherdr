@@ -16,19 +16,21 @@ import { userWroteTo } from './pmFinish'
 import type { PmStore } from './pmStore'
 
 export type FirstDeps = CoreAdminDeps & { store: FirstStore, startGapMs?: number, dialogWatchMs?: number }
-export interface Undelivered { texts: string[], why: string, at: number, queued?: true, user?: true }
+// texts: never typed, so the next start gives them again. unsure: maybe typed (herdr-core did not confirm), so only Send again types them once more.
+export interface Undelivered { texts: string[], why: string, at: number, queued?: true, user?: true, unsure?: string[] }
 export type FirstStore = Pick<PmStore, 'coordinator' | 'coordinators' | 'saveCoordinator' | 'updateCoordinator' | 'logProject'>
 
 const BY = 'wherdr'
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 const log = (deps: FirstDeps, key: string, text: string) => deps.store.logProject(key, { by: BY, text }).catch(() => {})
 
-// The record of this conversation only: a later start replaced it otherwise.
+// The record of this conversation only: a later start replaced it otherwise. What an earlier send left unsure stays.
 async function mark(deps: FirstDeps, key: string, address: string, undelivered?: Undelivered) {
   await deps.store.updateCoordinator(key, (rec) => {
     if (rec?.terminal !== address || (!undelivered && !rec.undelivered)) return null
-    const { undelivered: _old, ...rest } = rec
-    return { ...rest, ...(undelivered ? { undelivered } : {}) }
+    const { undelivered: old, ...rest } = rec
+    const now = withUnsure(undelivered, [...(old?.unsure ?? []), ...(undelivered?.unsure ?? [])], old)
+    return { ...rest, ...(now ? { undelivered: now } : {}) }
   })
 }
 
@@ -41,6 +43,16 @@ async function left(deps: FirstDeps, key: string, address: string, texts: string
 export const queuedFirst = (texts: string[], user = false, at = Date.now()): Undelivered => ({ texts, why: 'not typed yet', at, queued: true, ...(user ? { user } : {}) })
 
 const UNSURE = 'herdr-core did not confirm it was typed: check the conversation before sending it again'
+// `u` with the unsure messages `unsure`, kept from `old`; none of either: nothing is undelivered.
+export function withUnsure(u: Undelivered | undefined, unsure: string[], old?: Undelivered): Undelivered | undefined {
+  if (!unsure.length) return u
+  return { ...(u ?? { texts: [], why: UNSURE, at: old?.at ?? Date.now(), ...(old?.user ? { user: true as const } : {}) }), unsure }
+}
+// A record's, one saved before `unsure` existed included: its first message is the one not confirmed.
+export const undeliveredOf = (rec?: { undelivered?: Undelivered } | null): Undelivered | undefined => {
+  const u = rec?.undelivered
+  return u?.why === UNSURE && !u.unsure ? { ...u, texts: u.texts.slice(1), unsure: u.texts.slice(0, 1) } : u
+}
 const WHY = { dialog: 'a dialog waits for an answer', installing: 'it is installing an update', skipped: 'not ready yet', unreachable: 'its machine does not answer' }
 const statusOf = (t: { status?: string | { state?: string } | null }) => (typeof t.status === 'string' ? t.status : t.status?.state)
 
@@ -97,7 +109,8 @@ export async function deliverFirst(deps: FirstDeps, key: string, address: string
   }
   if (!texts.length) return 'failed'
   await log(deps, key, `first message not delivered: ${why}`)
-  await mark(deps, key, address, { texts: inArgv ? texts : texts.slice(i), why, at: Date.now(), ...(user ? { user } : {}) })
+  const unsure = why === UNSURE ? [texts[i]!] : []
+  await mark(deps, key, address, withUnsure({ texts: inArgv ? texts : texts.slice(i + unsure.length), why, at: Date.now(), ...(user ? { user } : {}) }, unsure))
   return 'failed'
 }
 
@@ -129,15 +142,25 @@ export async function coordinatorRuns(deps: Pick<CoreAdminDeps, 'call'>, termina
 
 // Send again: the messages not delivered, queued again to its running conversation; its
 // session ended (or never came up): `restart` starts a new one, which takes them
-// (startCoordinator replays a record's undelivered messages at any start).
+// (startCoordinator replays a record's undelivered messages at any start). The unsure ones are
+// the user's to send again: they go too, first as they were.
 export async function resendFirst(deps: FirstDeps, key: string, restart: () => Promise<unknown>) {
-  const rec = await deps.store.coordinator(key)
-  if (!rec?.undelivered || rec.undelivered.queued) throw new HerdrError('not_found', 'No first message waits to be sent again')
-  if (!rec.terminal || !(await coordinatorRuns(deps, rec.terminal))) return restart().then(() => ({ restarted: true, queued: rec.undelivered!.texts.length }))
-  const { undelivered, ...rest } = rec
-  await deps.store.saveCoordinator({ ...rest, undelivered: queuedFirst(undelivered.texts, undelivered.user) })
-  void deliverFirst(deps, key, rec.terminal!, undelivered.texts, undefined, false, undelivered.user)
-  return { queued: undelivered.texts.length }
+  const rec = await deps.store.coordinator(key), was = undeliveredOf(rec)
+  if (!rec || !was || was.queued) throw new HerdrError('not_found', 'No first message waits to be sent again')
+  const { unsure, ...known } = was, texts = [...(unsure ?? []), ...was.texts]
+  if (!rec.terminal || !(await coordinatorRuns(deps, rec.terminal))) {
+    const set = (undelivered: Undelivered) => deps.store.updateCoordinator(key, f => (f?.undelivered && !f.undelivered.queued ? { ...f, undelivered } : null))
+    if (unsure) await set({ ...known, texts, why: 'sent again, not typed yet' })
+    try { await restart() }
+    catch (e) {
+      if (unsure) await set(was).catch(() => {})
+      throw e
+    }
+    return { restarted: true, queued: texts.length }
+  }
+  await deps.store.saveCoordinator({ ...rec, undelivered: queuedFirst(texts, was.user) })
+  void deliverFirst(deps, key, rec.terminal, texts, undefined, false, was.user)
+  return { queued: texts.length }
 }
 
 // After a wherdr restart: first messages still queued are typed into their running

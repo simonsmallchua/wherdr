@@ -111,7 +111,7 @@ it('shows a coordinator whose terminal ended as stopped, and resumes its convers
   await row.trigger('click')
   await vi.waitFor(() => expect(document.querySelector('[data-testid="coordinator-stopped-new"]')).not.toBeNull())
   ;(document.querySelector('[data-testid="coordinator-stopped-resume"]') as HTMLElement).click()
-  await vi.waitFor(() => expect(posts).toEqual([{ project: 'CO', resume: true }]))
+  await vi.waitFor(() => expect(posts).toEqual([{ project: 'CO', resume: true, ifStopped: true }]))
   await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/a/w%3Ap9'))
 })
 
@@ -590,7 +590,7 @@ it('resumes a coordinator stopped while idle in one tap, without the Resume / Ne
   const row = w.find('[data-testid="coordinator-row"]')
   expect(row.text()).toContain('Codex · Stopped while idle')
   await row.trigger('click')
-  await vi.waitFor(() => expect(posts).toEqual([{ project: 'IDLE', resume: true }]))
+  await vi.waitFor(() => expect(posts).toEqual([{ project: 'IDLE', resume: true, ifStopped: true }]))
   await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/a/w%3Ap9'))
   expect(document.querySelector('[data-testid="coordinator-stopped"]')).toBeNull()
 })

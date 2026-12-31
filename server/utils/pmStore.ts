@@ -97,11 +97,11 @@ export interface CoordinatorRecord {
   cardNotes?: string[] // what the user did with its cards while it did not run, said at its next start (cardOutcome.ts)
   elsewhere?: Elsewhere[] // the step buttons and Mark done the user used on its tasks themselves, for ELSEWHERE_MAX_AGE: the cards that ask about those tasks read as answered (answeredElsewhere)
   visits?: { at: number, by: string, what: string }[] // what other coordinators did on its project since its last wake (reach.ts)
-  undelivered?: { texts: string[], why: string, at: number, queued?: true, user?: true } // first messages its session never got; queued: still being typed; user: the user's own among them (coordinatorFirst.ts)
+  undelivered?: { texts: string[], why: string, at: number, queued?: true, user?: true, unsure?: string[] } // first messages its session never got; queued: still being typed; user: the user's own among them; unsure: maybe typed, only Send again types them once more (coordinatorFirst.ts)
   openTab?: string // Alfred's: the home tab the user had open at their last message (a note scope: all, *group:…, machine:…)
   briefs?: Record<string, number> // Alfred's: when it last ran `brief` for each scope
   wokenBy?: WokenBy // started by a wake while stopped: stops again once at rest (pmCoordinatorRest.ts)
-  rested?: { terminal: string, at: number, guessed?: true, idle?: true } // its terminal ended (the user's Stop, or stopped again after a wake): only a wake that came since `at` starts it again. guessed: only seen ended (noteStopped), when is not known. idle: stopped after its hours idle, any later wake starts it
+  rested?: { terminal: string, at: number, guessed?: true, idle?: true, unread?: true } // its terminal ended (the user's Stop, or stopped again after a wake): only a wake that came since `at` starts it again. guessed: only seen ended (noteStopped), when is not known. idle: stopped after its hours idle, any later wake starts it. unread: wherdr is stopping it, its end or its last messages not seen yet
   restartResumed?: string // the terminal address whose restart the engine already took the conversation up after (pmCoordinatorResume.ts): never twice for one
 }
 

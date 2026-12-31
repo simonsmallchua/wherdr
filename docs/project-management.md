@@ -128,8 +128,9 @@ not delivered* (a stopped one too), its menu offers *Send again* (a new
 conversation when its session ended), and Alfred tells you
 (`wherdr alfred coordinator resend <KEY>`). Its next start, whichever, gives
 it the message again. When herdr-core does not confirm the message was typed
-(it did not answer in time), it is never typed a second time on its own: it
-shows as not delivered, so check the conversation before *Send again*.
+(it did not answer in time), it is never typed a second time on its own, a
+later start included: it shows as not delivered, so check the conversation
+before *Send again*.
 
 Along the way, the coordinator (and Alfred) may suggest a setting you may like,
 or one that solves a problem you mention: once, highlighted with
@@ -1211,7 +1212,8 @@ coordinator for wake* and *stopped again after wake … : nothing to coordinate*
 It stays up once you open its conversation or write to it (through Alfred
 too), and one you started is never stopped, by your report or
 *Ask the coordinator* included, unless [*Stop after … hours idle*](#stop-an-idle-coordinator)
-is set. One a restart ended
+is set. With those hours set, one that another agent writes to after the wake
+follows them, counted from that message. One a restart ended
 in between resumes first. A start that fails is logged and not tried again
 until something new wakes it. Not covered: Alfred, and Antigravity,
 which cannot resume its conversation.

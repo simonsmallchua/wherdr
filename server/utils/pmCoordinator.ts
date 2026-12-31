@@ -38,7 +38,8 @@ import { cardNoteOf } from '../../shared/uiActions'
 import { answeredTask, clearQuestion } from './pmAnswer'
 import { PATH_SETUP, homeOf, launchFailure, machineOn, type CoreAdminDeps } from './coreCreate'
 import { startFailure } from './coreInput'
-import { deliverFirst, queuedFirst, startTurn } from './coordinatorFirst'
+import { deliverFirst, queuedFirst, startTurn, undeliveredOf, withUnsure } from './coordinatorFirst'
+import { settleEnd } from './pmCoordinatorRest'
 import { CREATE_SCRIPT, WRITE_SCRIPT, exec, launched, startTask } from './pmLaunch'
 import { agyModelCheck, agyTrustKeys } from './agyLaunch'
 import { actionShell } from './pmActions'
@@ -1173,9 +1174,21 @@ export async function launchAlone<T>(key: unknown, run: () => Promise<T>): Promi
   finally { if (launching.get(key) === mine) launching.delete(key) }
 }
 
-// In launchAlone only.
+// In launchAlone only. A start that fails before its terminal is on the record leaves the conversation
+// before it as it was (issueToken dropped it): the next try takes it up again.
 export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAgent, urls: CoordinatorUrls, first: string[], woken?: Woken, user = false) {
   if (typeof key !== 'string') throw new HerdrError('not_found', 'Unknown project')
+  // Its stop's last read, still to do, would go with the record this start replaces.
+  if (agent.resume === true) await settleEnd(deps, key)
+  const was = await deps.store.coordinator(key)
+  try { return await launch(deps, key, agent, urls, first, woken, user) }
+  catch (e) {
+    if (was?.terminal) await deps.store.updateCoordinator(key, f => (f && !f.terminal ? { ...f, terminal: was.terminal, ran: was.ran, tokenHash: was.tokenHash, turn: f.turn ?? was.turn } : null)).catch(() => {})
+    throw e
+  }
+}
+
+async function launch(deps: Deps, key: string, agent: StartAgent, urls: CoordinatorUrls, first: string[], woken?: Woken, user = false) {
   const projects = await deps.store.projects()
   const ws = coordinatorKey(key, projects)
   if (ws !== key) throw new HerdrError('refused', `${key} is a member of workspace ${ws}, whose coordinator handles its tasks: it has none of its own`)
@@ -1212,10 +1225,13 @@ export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAg
     : git && fresh && isDefaultWorkflow(await deps.store.workflow(key)) ? [FIRST_REPLY] : []
   // First messages its last session never got (coordinatorFirst.ts): given again, once.
   // Alfred's start prompt is made anew at each start: an old one is not given again.
-  const pending = c.prompt.length ? [] : (before?.undelivered?.texts ?? []).filter(x => !c.prompt.includes(x) && !first.includes(x) && !proposes.includes(x))
+  // One it may have got stays on the record, for Send again alone.
+  const lost = undeliveredOf(before), notGiven = (x: string) => !first.includes(x) && !proposes.includes(x)
+  const pending = c.prompt.length ? [] : (lost?.texts ?? []).filter(notGiven)
+  const unsure = c.prompt.length ? [] : (lost?.unsure ?? []).filter(notGiven)
   const prompt = [...c.prompt, ...first, ...proposes, ...pending, ...notes]
   const startProposal = (x: string) => x === FIRST_REPLY || x === WORKSPACE_FIRST
-  const fromUser = user || [...proposes, ...pending].some(startProposal) || (pending.length > 0 && !!before?.undelivered?.user)
+  const fromUser = user || [...proposes, ...pending].some(startProposal) || (pending.length > 0 && !!lost?.user)
   // A resumed Codex reads a word after `resume --last` as a session: its messages are typed.
   const asArg = promptAsArg(program, key) && !resume
   // Codex takes one [PROMPT] argument: its messages go as one.
@@ -1240,6 +1256,7 @@ export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAg
   // Alfred and Antigravity keep the agent the user picked on a successful start.
   // version: what this session knows (takeUpdateNotice tells it of an update).
   // Typed messages stay queued on its record until each is sent (a restart delivers the rest).
+  const undelivered = withUnsure(!asArg && prompt.length ? queuedFirst(prompt, fromUser) : undefined, unsure, lost)
   await deps.store.updateCoordinator(key, (current) => {
     const { told: _told, cardNotes, undelivered: _lost, wokenBy: _woken, rested: _rested, ...rec } = current ?? { project: key, tokenHash: '' } as CoordinatorRecord
     // Noted since this start read them: said later (tellKeptNotes).
@@ -1248,7 +1265,7 @@ export async function launchCoordinator(deps: Deps, key: unknown, agent: StartAg
       ...rec, terminal: address, ran: a, version: wherdrVersion(), ...(kept?.length ? { cardNotes: kept } : {}),
       ...(agy ? { tokenHash: sha(c.env.WHERDR_PM_TOKEN).toString('hex'), turn: undefined } : {}),
       ...(key === MAIN || agy ? { agent: a } : {}),
-      ...(!asArg && prompt.length ? { undelivered: queuedFirst(prompt, fromUser) } : {}),
+      ...(undelivered ? { undelivered } : {}),
       // userAt as before this start: the user who wrote meanwhile keeps it up.
       ...(woken ? { wokenBy: { ...woken, terminal: address, ...(before?.userAt !== undefined ? { userAt: before.userAt } : {}) } } : {}),
     }

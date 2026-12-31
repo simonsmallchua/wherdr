@@ -6,7 +6,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPmStore } from '../server/utils/pmStore'
 import { runNow, wakeTick, type WakeDeps } from '../server/utils/pmWakes'
-import { coordinatorStopped, leftOpen, restCoordinators, stopTerminal, visitedCoordinator } from '../server/utils/pmCoordinatorRest'
+import { coordinatorStopped, leftOpen, restCoordinators, resumeStopped, stopTerminal, visitedCoordinator } from '../server/utils/pmCoordinatorRest'
 import { resumeCoordinators } from '../server/utils/pmCoordinatorResume'
 import { wakeIncidents } from '../server/utils/pmRecovery'
 import { askCoordinator } from '../server/utils/pmReport'
@@ -635,6 +635,44 @@ describe('its other starts', () => {
     await vi.waitFor(() => expect(sent).toHaveLength(1))
   })
 
+  it('a tap on a stopped one that a message just started opens that one: no second start, the message once', async () => {
+    const [, tapped] = await Promise.all([asked(), resumeStopped(deps(), 'CO', urls)])
+    expect(tapped).toMatchObject({ terminal: 'host/t11' })
+    expect(runs).toHaveLength(1)
+    expect(killed).toEqual([])
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    // The user's own restart of a running one still replaces it.
+    await startCoordinator(deps(), 'CO', { resume: true }, urls)
+    expect(killed).toEqual(['host/t11'])
+  })
+
+  it('a tap with no answer from herdr-core starts nothing', async () => {
+    await expect(resumeStopped(silent(deps()), 'CO', urls)).rejects.toMatchObject({ code: 'unreachable' })
+    expect(runs).toEqual([])
+  })
+
+  it.each([
+    ['a tap', () => resumeStopped(deps(), 'CO', urls)],
+    ['Resume', () => startCoordinator(deps(), 'CO', { resume: true }, urls)],
+    ['New conversation', () => startCoordinator(deps(), 'CO', { program: 'claude' }, urls)],
+  ])('%s whose start fails keeps the conversation and its token: the next tap resumes it', async (_, start) => {
+    const before = await rec()
+    runError = new HerdrError('offline', 'offline')
+    await expect(start()).rejects.toMatchObject({ code: 'offline' })
+    expect(await rec()).toMatchObject({ terminal: 'host/t1', ran: before.ran, tokenHash: before.tokenHash })
+    runError = null
+    await resumeStopped(deps(), 'CO', urls)
+    expect(runs).toEqual([expect.stringContaining('--continue')])
+  })
+
+  it('a start never types again what may have been typed: it stays for Send again', async () => {
+    await store.saveCoordinator({ ...(await rec()), undelivered: { texts: ['surely not typed'], unsure: ['maybe typed'], why: 'x', at: 1 } })
+    await resumeStopped(deps(), 'CO', urls)
+    await vi.waitFor(async () => expect((await rec()).undelivered).toMatchObject({ texts: [], unsure: ['maybe typed'] }))
+    expect((await rec()).undelivered).not.toHaveProperty('queued')
+    expect(sent).toEqual(['surely not typed'])
+  })
+
   // Alfred's own command, as he runs it.
   const tells = async (texts: string[], key: string, d = deps()) => {
     await store.saveCoordinator({ project: MAIN, tokenHash: 'm', terminal: 'host/m', ran: { program: 'claude' } })
@@ -876,6 +914,108 @@ describe('stop after its hours idle', () => {
     expect(await rec()).not.toHaveProperty('rested')
     await rest(now + 2 * H)
     expect(killed).toEqual([T])
+  })
+
+  // terminal.kill does not answer in time; `ends`: whether it ended the terminal all the same. silentFor: how many reads of its state fail then.
+  const slowKill = (ends: boolean, silentFor = 0): WakeDeps => {
+    const d = deps()
+    let asked = false, silent = silentFor
+    return { ...d, chat: async () => structuredClone(items), call: (async (m: string, p: { terminal?: string }, ms: number) => {
+      if (m === 'terminal.kill') {
+        asked = true
+        items!.push(agentWrote(Date.now()))
+        if (ends) terminals[p.terminal!] = { state: 'finished', reason: 'killed', finished_ms: Date.now() }
+        throw new HerdrError('timeout', 'no answer')
+      }
+      if (m === 'terminal.get' && asked && p.terminal === T && silent-- > 0) throw new HerdrError('timeout', 'no answer')
+      return d.call(m, p, ms)
+    }) as WakeDeps['call'] }
+  }
+  it('a stop herdr-core did not confirm, but made: its last messages are read, and one that came starts it again', async () => {
+    const d = slowKill(true)
+    await wakeTick(d, now)
+    await wakeTick(d, now + 2 * MIN)
+    expect(await log()).toEqual(['stopped after 2 h idle', expect.stringContaining('started the stopped coordinator for wake')])
+    expect(runs).toEqual([expect.stringContaining('--continue')])
+  })
+
+  it.each([['', false], [', wherdr restarted in between', true]])('its end known only at a later tick: read then%s', async (_, restarted) => {
+    const d = slowKill(true, 1e6)
+    await wakeTick(d, now)
+    await wakeTick(d, now + 2 * MIN)
+    expect((await rec()).rested).toMatchObject({ terminal: T, unread: true })
+    // Nothing starts one that may still run.
+    await wake('w1', Date.now())
+    await wakeTick(d, now + 3 * MIN)
+    expect(runs).toEqual([])
+    if (!restarted) await wakeTick(deps(), now + 4 * MIN)
+    else {
+      // A new copy of the module: what it keeps in memory is gone, as after a restart.
+      vi.resetModules()
+      const fresh = await import('../server/utils/pmCoordinatorRest')
+      await fresh.restCoordinators(deps(), now + 4 * MIN)
+    }
+    expect(runs).toEqual([expect.stringContaining('--continue')])
+    expect((await store.wakes()).some(w => w.reasons.some(r => r.includes('just as wherdr stopped you')))).toBe(true)
+  })
+
+  const report = async () => {
+    const task = await store.addTask({ project: 'CO', title: 'Fix', type: 'feature' })
+    await store.saveTask({ ...task, state: 'working', step: { at: company.taskTypes.feature!.steps.findIndex(s => s.holder === 'coordinator'), started: true, since: 1, proofs: {}, rounds: {}, yourTurn: { reason: 'timeout', badge: 'over 90m' } } })
+    return askCoordinator({ ...deps(), chat: undefined }, task.id, urls)
+  }
+  // The tap's and the report's own deps cannot read a conversation: the read is the stop's.
+  const starts: [string, () => Promise<unknown>][] = [
+    ['a tap', () => resumeStopped({ ...deps(), chat: undefined }, 'CO', urls)],
+    ['Resume', () => startCoordinator({ ...deps(), chat: undefined }, 'CO', { resume: true }, urls)],
+    ['your message about a task', report],
+  ]
+  it.each(starts.flatMap(([what, start]) => [[what, 'came', start], [what, 'did not come', start]] as const))('%s before that later tick: the last read is done first, a message %s during the stop', async (_, came, start) => {
+    const d = slowKill(true, 1e6), before = structuredClone(items!)
+    await wakeTick(d, now)
+    await wakeTick(d, now + 2 * MIN)
+    expect((await rec()).rested).toMatchObject({ terminal: T, unread: true })
+    if (came === 'did not come') items = before
+    await start()
+    expect(runs).toEqual([expect.stringContaining('--continue')])
+    const late = () => sent.filter(s => s.includes('just as wherdr stopped you'))
+    await vi.waitFor(async () => expect((await rec()).undelivered?.queued).toBeUndefined())
+    await wakeTick(deps(), Date.now() + MIN)
+    expect(late()).toHaveLength(came === 'came' ? 1 : 0)
+    expect(runs).toHaveLength(1)
+    expect(killed).toEqual([])
+  })
+
+  it('a tap while herdr-core does not say whether it ended starts nothing and keeps the read to do', async () => {
+    const d = slowKill(true, 1e6)
+    await wakeTick(d, now)
+    await wakeTick(d, now + 2 * MIN)
+    await expect(resumeStopped(d, 'CO', urls)).rejects.toMatchObject({ code: 'unreachable' })
+    expect(runs).toEqual([])
+    expect((await rec()).rested).toMatchObject({ terminal: T, unread: true })
+  })
+
+  it('a stop that did not end it leaves it running, unmarked', async () => {
+    const d = slowKill(false)
+    await wakeTick(d, now)
+    await wakeTick(d, now + 2 * MIN)
+    await wakeTick(d, now + 3 * MIN)
+    expect(terminals[T]).toEqual({ state: 'live' })
+    expect(await rec()).not.toHaveProperty('rested')
+    expect(runs).toEqual([])
+    expect(await log()).toEqual([])
+  })
+
+  it.each([['answered', true], ['not answered yet', false]])('another agent\'s message since the wake that started it, %s: its hours count from it', async (_, answered) => {
+    const at = now - 5 * MIN
+    await idle({ autopilot: { ...DEFAULT_AUTOPILOT, idleStop: 2, stopWoken: true }, userAt: 1, wokenBy: { what: 'wake w1', at, terminal: T, userAt: 1 } })
+    items = [said('Handled the wake.', at + MIN), agentWrote(at + 2 * MIN), ...(answered ? [said('Noted.', at + 3 * MIN)] : [])]
+    await rest(now)
+    await rest(now + 20 * MIN)
+    expect(killed).toEqual([])
+    expect(await rec()).toMatchObject({ heardAt: at + 2 * MIN })
+    await rest(now + 2 * H)
+    expect(killed).toEqual(answered ? [T] : [])
   })
 
   it('your message about a task goes to the same conversation', async () => {

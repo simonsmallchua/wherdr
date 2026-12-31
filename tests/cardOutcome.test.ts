@@ -3,7 +3,8 @@ import { MAIN } from '../shared/pm/coordinator'
 import type { UiCard } from '../shared/uiActions'
 
 const { actOnCard, addChangeCard } = await import('../server/utils/uiActions')
-const { cardNotesMessage } = await import('../server/utils/cardOutcome')
+const { cardNotesMessage, tellCardOutcome, tellKeptNotes } = await import('../server/utils/cardOutcome')
+const { HerdrError } = await import('../server/utils/herdr')
 
 const change = { argv: ['project', 'guards', 'WEB'], lines: ['guards: merge → user'], project: 'WEB' }
 
@@ -52,6 +53,33 @@ describe('a card\'s outcome told to its agent', () => {
       'From the card: Not applied: Project WEB › Guards: this changed since, nothing was applied',
       'From the card: Not applied: Project WEB › Guards: Not a git repository',
     ])
+  })
+
+  it.each([
+    ['may have arrived', new HerdrError('timeout', 'no answer'), undefined],
+    ['was refused', new HerdrError('blocked', 'a dialog'), ['Applied: one']],
+  ])('one whose send %s is kept only when it surely did not arrive', async (_, error, kept) => {
+    const { rec, store } = setup(true)
+    const call = async (method: string) => { if (method === 'terminal.send') throw error; return { state: 'running' } }
+    await tellCardOutcome({ store, call } as never, MAIN, 'Applied: one')
+    expect(rec.cardNotes).toEqual(kept)
+  })
+
+  it('one that arrived is not said again when its turn cannot be saved', async () => {
+    const { rec, store, sent } = setup(true)
+    const update = store.updateCoordinator
+    const call = async (method: string, p: { text?: string }) => {
+      if (method !== 'terminal.send') return { state: 'running', status: 'idle' }
+      sent.push(p.text!)
+      // The next save, its turn's, fails.
+      store.updateCoordinator = async () => { store.updateCoordinator = update; throw new Error('disk full') }
+      return {}
+    }
+    await tellCardOutcome({ store, call } as never, MAIN, 'Applied: one')
+    store.updateCoordinator = update
+    await tellKeptNotes({ store, call } as never)
+    expect(sent).toHaveLength(1)
+    expect(rec.cardNotes).toBeUndefined()
   })
 
   it('sends nothing while the agent does not run: its next start says it', async () => {

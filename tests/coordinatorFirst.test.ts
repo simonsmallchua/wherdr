@@ -89,8 +89,30 @@ describe('first messages of coordinators', () => {
     }) as never
     expect(await deliverFirst(f.deps, 'E', 'E', ['prompt', 'propose'])).toBe('failed')
     expect(tries).toBe(1)
-    expect(f.recs.get('E')!.undelivered).toMatchObject({ texts: ['prompt', 'propose'], why: expect.stringContaining('did not confirm') })
+    expect(f.recs.get('E')!.undelivered).toMatchObject({ texts: ['propose'], unsure: ['prompt'], why: expect.stringContaining('did not confirm') })
     expect(f.recs.get('E')!.undelivered!.queued).toBeUndefined()
+    // Another message that gets there leaves the unsure one to Send again.
+    f.deps.call = call
+    f.sent.length = 0
+    expect(await deliverFirst(f.deps, 'E', 'E', ['propose'])).toBe('sent')
+    expect(f.recs.get('E')!.undelivered).toMatchObject({ texts: [], unsure: ['prompt'], why: expect.stringContaining('did not confirm') })
+    f.sent.length = 0
+    expect(await resendFirst(f.deps, 'E', async () => {})).toEqual({ queued: 1 })
+    await expect.poll(() => f.sent).toEqual([['E', 'prompt']])
+    await expect.poll(() => f.recs.get('E')!.undelivered).toBeUndefined()
+  })
+
+  it.each([
+    ['', { texts: ['propose'], unsure: ['prompt'], why: 'x', at: 1 }],
+    [', saved by an older wherdr', { texts: ['prompt', 'propose'], why: 'herdr-core did not confirm it was typed: check the conversation before sending it again', at: 1 }],
+  ])('Send again to an ended session gives its start the unsure message too, and keeps it unsure when that start fails%s', async (_, undelivered) => {
+    const f = fake({}, ['D'])
+    f.recs.get('D')!.undelivered = undelivered
+    let given: unknown
+    await expect(resendFirst(f.deps, 'D', async () => { given = f.recs.get('D')!.undelivered; throw new Error('offline') })).rejects.toThrow('offline')
+    expect(given).toMatchObject({ texts: ['prompt', 'propose'] })
+    expect(given).not.toHaveProperty('unsure')
+    expect(f.recs.get('D')!.undelivered).toMatchObject({ texts: ['propose'], unsure: ['prompt'] })
   })
 
   it('a fresh start with its messages on its command line: watched until up, a failed status query retried', async () => {

@@ -17,15 +17,13 @@ export async function tellCardOutcome(deps: Pick<CoreAdminDeps, 'call'> & { stor
   if (!c) return
   const text = cardNote(outcome)
   const live = !!c.terminal && await deps.call<CoreTerminal>('terminal.get', { terminal: c.terminal }, 3000).then(programRuns, () => false)
-  if (live) {
-    try {
-      await deps.call('terminal.send', { terminal: c.terminal, text }, 30000)
-      // Its turn now follows the user's click: it may propose the next card, never
-      // act on the user's yes (a Cancel is no yes; Apply already made the change).
-      await noteTurn(deps.store, key, 'card', text)
-      return
-    }
-    catch {}
+  // One that may have arrived is not said again.
+  if (live && await deps.call('terminal.send', { terminal: c.terminal, text }, 30000).then(() => true, mayHaveReached)) {
+    // Its turn now follows the user's click: it may propose the next card, never
+    // act on the user's yes (a Cancel is no yes; Apply already made the change).
+    // Not saved: the outcome was told all the same.
+    await noteTurn(deps.store, key, 'card', text).catch(() => {})
+    return
   }
   await deps.store.updateCoordinator(key, f => f && { ...f, cardNotes: [...(f.cardNotes ?? []), outcome].slice(-CARD_NOTES_KEPT) })
 }
@@ -46,7 +44,7 @@ export async function tellKeptNotes(deps: Pick<CoreAdminDeps, 'call'> & { store:
       const { cardNotes: now, ...rest } = f, left = now?.filter(x => !cardNotes.includes(x))
       return { ...rest, ...(left?.length ? { cardNotes: left } : {}) }
     })
-    await noteTurn(deps.store, key, 'card', text)
+    await noteTurn(deps.store, key, 'card', text).catch(() => {})
   }
 }
 
