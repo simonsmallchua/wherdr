@@ -326,7 +326,7 @@ async function discardUnfinished(deps: Pick<CoreAdminDeps, 'call'>, on: string |
 // with the command's last output (the task then waits for the user). outcome: whether
 // this start shared its folders or ran the command instead, the decisions numbered in order.
 // inUse: why a terminal keeps the worktree in use, asked only before a removal.
-export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: string | undefined, repo: string, worktree: string, t: Template, own?: Store, inUse?: () => Promise<string | undefined>): Promise<{ log: string, note?: string, failed?: string } & ({ outcome: SetupOutcome, decided: number } | { outcome?: undefined })> {
+export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: string | undefined, repo: string, worktree: string, t: Template, own?: Store, inUse?: () => Promise<string | undefined>): Promise<{ log: string, note?: string, warn?: string, failed?: string } & ({ outcome: SetupOutcome, decided: number } | { outcome?: undefined })> {
   let outcome: SetupOutcome | undefined, decided = 0, theirs: SetupFallbackReason | undefined // theirs: why the install waited for was not kept
   const w = t.worktree ?? {}, command = w.command?.trim() ? w.command : undefined, folders = shareOf(w), share = folders.join('\n')
   const store = command && share && !overlaps(w) ? own : undefined
@@ -454,6 +454,9 @@ export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: str
     : lacking ? `The worktree setup command \`${w.command}\` did not make ${lacking}, and the clone cannot give it. Have the command make it, or take it off the folders to share`
       : stop ? `The worktree setup did not finish${left() <= 0 ? ` in its ${limit} limit` : ''}: ${stop}. Try again` : undefined
   shares()
-  const said = { log: setupLog(r, w), note: setupNote(r, w), ...(failed ? { failed } : {}) }
+  const note = setupNote(r, w)
+  // Left partly there: said to a conversation taken up again too (warned, pmLaunch.ts).
+  const warn = !r.ran && (r.held || unfinished().length) ? note : undefined
+  const said = { log: setupLog(r, w), note, ...(warn ? { warn } : {}), ...(failed ? { failed } : {}) }
   return outcome ? { ...said, outcome, decided } : said
 }

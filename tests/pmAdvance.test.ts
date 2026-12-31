@@ -17,7 +17,9 @@ import { KIND_PROBE_SCRIPT } from '../server/utils/agentAvailability'
 import { actionsSettled } from '../server/utils/pmBoard'
 import { CoreError } from '../server/utils/core'
 import { reconcileRuns, startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
-import { reviveParkedWorker, reviveWorker } from '../server/utils/pmRelease'
+import { SETUP_SCRIPT } from '../server/utils/pmDeps'
+import { REBUILDABLE_REMOVE_SCRIPT } from '../server/utils/pmRebuildable'
+import { reviveParkedWorker, reviveWorker, wakeReleased } from '../server/utils/pmRelease'
 import { mechanicTick } from '../server/utils/pmMechanic'
 import { endAgents, resumeTask, stopTask } from '../server/utils/pmStop'
 import { watchAgents } from '../server/utils/pmWatchdog'
@@ -1010,6 +1012,20 @@ describe('automatic correction model at advanceTick', () => {
       expect((await h.store.runs()).filter(r => r.session === run.session)).toHaveLength(1)
     }
     expect(line).toContain(`defect-${round} [major] Defect ${round}`)
+  }))
+
+  it('opening a released correction worker over a folder a cleanup left partly there tells the conversation itself', () => withCorrectionFixture(async h => {
+    await finishBaselineRounds(h)
+    await h.sendBack(3)
+    await endAgents(h.deps, await h.task(), 'released')
+    const call = async (method: string, p: Record<string, unknown>) => {
+      const script = method === 'machine.exec' ? (p.argv as string[])[2] : undefined
+      if (script === SETUP_SCRIPT) return { code: 0, stdout: Buffer.from('share no node_modules unfinished\ndone').toString('base64') }
+      if (script === REBUILDABLE_REMOVE_SCRIPT) return { code: null, timedOut: true, stdout: '' }
+      return h.deps.call(method, p as never)
+    }
+    await wakeReleased({ ...h.deps, call } as unknown as PmLaunchDeps, 'CO-1')
+    expect(h.launches.at(-1)!.line).toContain(`'--resume' '${BASELINE_SESSION}' 'Not prepared: node_modules (an unfinished cleanup left part of it, kept: `)
   }))
 
   it('starts a released correction worker again in the same round, model and conversation', () => withCorrectionFixture(async h => {

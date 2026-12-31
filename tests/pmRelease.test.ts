@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createPmStore } from '../server/utils/pmStore'
 import { startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
 import { releaseIdle, reviveWorker, wakeReleased } from '../server/utils/pmRelease'
+import { SETUP_SCRIPT } from '../server/utils/pmDeps'
+import { REBUILDABLE_KEPT, REBUILDABLE_REMOVE_SCRIPT } from '../server/utils/pmRebuildable'
 import { chatPolled, forgetTalk, userWrote } from '../server/utils/pmTalk'
 import { advanceTick, SIGNAL_READ_SCRIPT } from '../server/utils/pmAdvance'
 import { cardById, userSendBack, userStep } from '../server/utils/pmBoard'
@@ -259,6 +261,26 @@ describe('release and restart on the server', () => {
     const line = String(calls.filter(c => c[0] === 'terminal.run')[1]![1].line)
     expect(line.endsWith(`'--resume' '${ended.session}'`)).toBe(true)
     expect(t.log!.at(-1)!.text).toBe('started the worker again in its worktree: the user opened its conversation')
+  })
+
+  it.each([
+    ['its removal ran out of time', { code: null, timedOut: true, stdout: '' }],
+    ['it must stay', { code: 3, stdout: Buffer.from(`${REBUILDABLE_KEPT}the worktree is locked`).toString('base64') }],
+  ])('opening a released worker over a folder a cleanup left partly there tells the conversation itself: %s', async (_, removal) => {
+    const { store, calls, files, deps } = await setupWaiting()
+    await releaseIdle(deps, 0)
+    expect(await releaseIdle(deps, RELEASE_IDLE_MS)).toEqual(['WH-1'])
+    const { session } = (await store.runs())[0]!
+    const call = async (method: string, p: Record<string, unknown>) => {
+      const script = method === 'machine.exec' ? (p.argv as string[])[2] : undefined
+      if (script === SETUP_SCRIPT) return { code: 0, stdout: Buffer.from('share no node_modules unfinished\ndone').toString('base64') }
+      if (script === REBUILDABLE_REMOVE_SCRIPT) return removal
+      return deps.call(method, p as never)
+    }
+    expect(await wakeReleased({ ...deps, call } as unknown as PmLaunchDeps, 'WH-1')).toMatchObject({ state: 'working' })
+    const line = String(calls.filter(c => c[0] === 'terminal.run')[1]![1].line)
+    expect(line).toContain(`'--resume' '${session}' 'Not prepared: node_modules (an unfinished cleanup left part of it, kept: `)
+    expect(files['/home/u/.wherdr/pm/tasks/WH-1/instructions.md']).toContain('Not prepared: node_modules')
   })
 
   it('a step timeout in Your turn goes once its agent is seen working, even if it was never seen idle', async () => {

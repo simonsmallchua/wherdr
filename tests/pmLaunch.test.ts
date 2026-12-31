@@ -460,6 +460,27 @@ describe('startTask', () => {
     expect(runs).toHaveLength(1)
   })
 
+  it.each([['the user\'s first', true], ['the engine\'s first', false]])('two starts at the same moment, %s: one worker, and the user\'s start never fails', async (_, userFirst) => {
+    const { store, deps, runs } = await setup()
+    const user = () => startTask(deps, 'WEB-1', { by: 'user' }), engine = () => startTask(deps, 'WEB-1')
+    const [a, b] = await Promise.allSettled(userFirst ? [user(), engine()] : [engine(), user()])
+    expect(userFirst ? a : b).toMatchObject({ status: 'fulfilled', value: { state: 'working', run: (await store.task('WEB-1'))!.run } })
+    expect(userFirst ? b : a).toMatchObject(userFirst ? { status: 'rejected', reason: { code: 'busy' } } : { status: 'fulfilled' })
+    // Pressed just after it, on a card not up to date yet.
+    expect(await user()).toMatchObject({ state: 'working' })
+    await expect(engine()).rejects.toMatchObject({ code: 'busy' })
+    expect(runs).toHaveLength(1)
+  })
+
+  it('the user\'s start, asked for during an engine start that then fails, starts the worker itself', async () => {
+    const { store, deps, runs } = await setup({ exits: [1, 1] })
+    const [engine, user] = await Promise.all([startTask(deps, 'WEB-1'), startTask(deps, 'WEB-1', { by: 'user' })])
+    expect(engine).toMatchObject({ state: 'waiting' })
+    expect(user).toMatchObject({ state: 'working' })
+    expect(runs).toHaveLength(3)
+    expect((await store.runs()).filter(r => r.state !== 'ended')).toHaveLength(1)
+  })
+
   it('a waiting task whose worker still runs gets no second one, even revived; once it ended, it starts', async () => {
     const { store, deps, runs } = await setup()
     const t = await startTask(deps, 'WEB-1')

@@ -467,11 +467,33 @@ async function machineHold(deps: PmLaunchDeps, task: Task, machine: string, now 
 // current: still the turn this start is for, checked in the write that claims it (an automatic one: never over a stop).
 type StartOpts = { asked?: string, current?: (task: Task) => boolean, handover?: string, revive?: true, moving?: true, on?: string, startOn?: string, by?: string, anyway?: true, resume?: { session: string, text?: string, program?: string, agent?: string, model?: string, only?: true }, correction?: CorrectionRound, handoff?: string | true }
 export const AGENT_CHANGED = 'the task\'s agent or model was changed'
+// A conversation taken up again does not read the instructions file: it is told itself.
+const warned = <T extends { text?: string }>(resume: T | undefined, warn?: string): T | undefined =>
+  resume && warn ? { ...resume, text: [resume.text, warn].filter(Boolean).join('\n\n') } : resume
+// Start pressed by the user, not a resume, a revive or a move.
+const plainUserStart = (o: StartOpts) => o.by === 'user' && !o.revive && !o.moving && o.resume === undefined && o.handover === undefined
+const launching = new Map<string, Promise<Task>>()
 export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts = {}): Promise<Task> {
-  const { store } = deps
-  const task = await store.task(id)
-  if (!task) throw new HerdrError('not_found', 'Unknown task')
-  return oneStart(task.id, 'worker', async () => {
+  const asked = String(id), running = starting.has(`${asked} worker`)
+  // The user's own start, asked for while another one runs: that one's worker is what they asked for.
+  const other = running && plainUserStart(opts) ? launching.get(asked) : undefined
+  if (other) {
+    await other.catch(() => {})
+    return startTask(deps, id, opts) // working: as it is; else it starts now, or says why it cannot
+  }
+  const mine = startHere(deps, asked, opts)
+  if (running) return mine // refused: the hold is another's
+  launching.set(asked, mine)
+  try { return await mine } finally { if (launching.get(asked) === mine) launching.delete(asked) }
+}
+
+function startHere(deps: PmLaunchDeps, id: string, opts: StartOpts): Promise<Task> {
+  return oneStart(id, 'worker', async () => {
+    const { store } = deps
+    const task = await store.task(id)
+    if (!task) throw new HerdrError('not_found', 'Unknown task')
+    // Asked for by another name: the start is held under the task's own id, the one the cleanup holds.
+    if (task.id !== id) return await startTask(deps, task.id, opts)
     return store.withWorkflowPlan(task.project, async () => {
       const before = await store.task(task.id)
       if (!before) throw new HerdrError('not_found', 'Unknown task')
@@ -488,12 +510,13 @@ export async function startTask(deps: PmLaunchDeps, id: unknown, opts: StartOpts
   })
 }
 
-async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, moving, on: asked, startOn, by = 'engine', anyway, resume, correction, handoff, asked: toDo, current: still }: StartOpts): Promise<Task> {
-  const { store } = deps
+async function startOnce(deps: PmLaunchDeps, asRead: Task, opts: StartOpts): Promise<Task> {
+  const { handover, revive, moving, on: asked, startOn, by = 'engine', anyway, resume, correction, handoff, asked: toDo, current: still } = opts, { store } = deps
   const busy = moving ? undefined : movingRefusal(asRead)
   if (busy) throw new HerdrError('busy', busy)
   if (asRead.kind === 'feature') throw new HerdrError('refused', `${asRead.id} is a feature: it runs no agent, start its sub-tasks`)
   let task = asRead.machine === undefined && !asRead.run && startOn !== undefined ? { ...asRead, startOn } : asRead
+  if (task.state === 'working' && plainUserStart(opts)) return task // the engine's start came first
   if (task.state === 'working' && !revive) throw new HerdrError('busy', 'This task is already working')
   const found = (await store.projects()).find(x => x.key === asRead.project)
   if (!found) throw new HerdrError('not_found', 'Unknown project')
@@ -615,7 +638,7 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   const changed = resume?.program === 'omp' && !sameAgent(resume, plan)
   if (resume?.only && (changed || resume.program !== plan.program)) return wait(store, task, `its conversation could not be taken up again (${AGENT_CHANGED})`)
   if (changed) task = await store.logTask(task, 'engine', `its conversation could not be taken up again (${AGENT_CHANGED}): a new agent reads a handover note`)
-  const taken = !changed && (resume?.program ?? 'claude') === plan.program && ['claude', 'codex', 'omp'].includes(plan.program) ? resume : undefined
+  const taken = !changed && (resume?.program ?? 'claude') === plan.program && ['claude', 'codex', 'omp'].includes(plan.program) ? warned(resume, ready.warn) : undefined
   const session = () => newConversation(plan.program, planned.some(s => s.correctionModel))
   const { command: _command, ...who } = plan
   const run: Run = { id: runId(), task: task.id, role: 'worker', ...who, machine, ...paths, attempt: 1, state: 'starting', startedAt: Date.now(), ...(toDo ? { asked: toDo } : {}), ...(taken ? { session: taken.session } : session()), ...(ready.folders.length ? { context: ready.folders } : {}) }
@@ -642,7 +665,7 @@ interface WorkerPlace {
 // folder, skills, setup, workspace instructions, context folders, then its
 // instructions file with the task's spec as it is now. failed: why it cannot start.
 async function prepareWorker(deps: PmLaunchDeps, task: Task, p: Project, t: Template, { on, home, machine, repo, paths, pinned, live, notes = [] }: WorkerPlace):
-Promise<{ task: Task, folders: ContextFolder[], failed?: string }> {
+Promise<{ task: Task, folders: ContextFolder[], warn?: string, failed?: string }> {
   const { store } = deps, folders: ContextFolder[] = pinned ?? []
   const tmpWhy = await prepareTmp(deps, on, paths.worktree)
   if (tmpWhy) return { task, folders, failed: tmpWhy }
@@ -675,7 +698,7 @@ Promise<{ task: Task, folders: ContextFolder[], failed?: string }> {
   const text = showIds([p], instructionsText(p, t, task, paths, shotToken ? { base: wherdrBase(machine, deps.origin), token: shotToken } : undefined, leakCheck, [...ws.lines, ...ctx.lines], planFile, at)
     + ['', ...filesSection(files.files, task.files), ...[setup.note, ...notes].flatMap(x => (x ? [x, ''] : [])), ...doneSection(files.note, noChange)].join('\n'))
   const failed = (await exec(deps, on, WRITE_SCRIPT, [paths.instructions], text)).code !== 0 ? 'Could not write the instructions file' : undefined
-  return { task, folders: ctx.folders, ...(failed ? { failed } : {}) }
+  return { task, folders: ctx.folders, ...(setup.warn ? { warn: setup.warn } : {}), ...(failed ? { failed } : {}) }
 }
 
 const runId = () => randomUUID().replace(/-/g, '').slice(0, 12)
@@ -962,7 +985,7 @@ async function startCorrection(deps: PmLaunchDeps, task: Task, p: Project, t: Te
       attempt: 1, state: 'starting', startedAt: Date.now(), ...(asked ? { asked } : {}), correction: round, ...(latest.parked ? { unparks: latest.parked.at } : {}), ...(session ? { session } : newConversation(baseline.program, true)) }
     const first = delivered && handoff === true ? undefined : `Read ${worker.instructions} and follow it.\n\n${text}`
     return await launchWorker(deps, latest, run, baseline, {
-      on, install, taken: session ? { session, text: first } : undefined, handover: session ? undefined : text, current: sameTurn,
+      on, install, taken: session ? warned({ session, text: first }, ready.warn) : undefined, handover: session ? undefined : text, current: sameTurn,
       started: async () => (await store.updateTask(task.id, now => now.run === run.id && now.state === 'working' && !now.stopped ? now : null,
         { by: 'engine', text: `Correction round ${round.round}: started the worker (${model})${session ? ' in its conversation' : ' in a fresh conversation'}` })) ?? (await store.task(task.id))!,
     })

@@ -211,6 +211,7 @@ async function revive(deps: PmLaunchDeps, id: string, ask?: ReviveRequest, onHol
 // again in its worktree, its conversation taken up again with no message (no
 // model turn until the user writes): Claude's pinned id, omp's recorded session,
 // Codex's found in its sessions; none known: a new one reads the handover.
+// Told only when its worktree could not be made whole (warned, pmLaunch.ts).
 // Refused with why when it cannot.
 export async function wakeReleased(deps: PmLaunchDeps, id: string): Promise<Task> {
   const task = await deps.store.task(id)
