@@ -2620,6 +2620,10 @@ with what it had been told. When that one has no model either, or cannot start,
 the task goes to *Your turn* with *Agent started but no model answered*, and its
 coordinator is woken once (its autopilot on). A model that is only slow to
 answer, a task still queued and a permission request are not concerned.
+While wherdr cannot confirm that such an agent ended (its terminal could not be
+closed, or its machine does not answer), no other agent starts in its place: the
+task's log says so, and **Continue** is refused with *Could not confirm that this
+task's worker ended* until its terminal is closed or its machine answers.
 
 When wherdr hands the worker work of its own (a catch-up with the base branch,
 a CI fix), the task leaves *Your turn* and its card says *the agent is

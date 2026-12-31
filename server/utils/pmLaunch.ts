@@ -40,7 +40,7 @@ import { LABEL, TMP_DIR, WS_FILES_SCRIPT, parseWsFiles, wsFilesSection, agentEnv
 import { ownLast, taskWorker } from '../../shared/pm/attempts'
 import { paceOf, placeFor } from './pmPlace'
 import { forgetMemory } from './pmMemory'
-import { killTerminal } from './pmProcs'
+import { killTerminal, terminalOver } from './pmProcs'
 import { noteSession } from './pmSession'
 import { isOpen, type Incident, type Recovery } from '../../shared/pm/incident'
 import { recordGone, type CoreList } from './pmIncidents'
@@ -372,9 +372,20 @@ export const holdStart = (task: string, role: Run['role'], what: string) => star
 export const worktreeBranch = (p: Project | undefined, task: Task) =>
   task.branch || (p && !task.run ? branchFor(p.branchName, { ...task, id: shownTaskId([p], task.id) }) : undefined)
 
+// Why no agent of that role may start for the task: the kill of one was sent (Run.ending, its run
+// ended since or not) and its end is still not certain. No answer proves nothing.
+async function unended(deps: PmLaunchDeps, id: string, role: Run['role']) {
+  for (const r of (await deps.store.runs()).filter(x => x.task === id && x.role === role && x.ending && x.terminal)) {
+    if (await terminalOver(deps, r.terminal!)) continue
+    let how = 'close its terminal, then try again'
+    try { machineOn(deps, r.machine) } catch (e) { how = `${(e as Error).message}. Try again once it answers, or archive the task if that machine is gone for good` }
+    return `Could not confirm that this task's ${role} ended (${r.program} ${r.model}): ${how}`
+  }
+}
+
 // A worker run of the task whose terminal still runs: a new one would share its worktree.
 async function liveWorker(deps: PmLaunchDeps, id: string) {
-  for (const r of (await deps.store.runs()).filter(x => x.task === id && x.role === 'worker' && (x.state !== 'ended' || x.ending) && x.terminal)) {
+  for (const r of (await deps.store.runs()).filter(x => x.task === id && x.role === 'worker' && x.state !== 'ended' && x.terminal)) {
     const st = await deps.call<{ state?: string }>('terminal.get', { terminal: r.terminal }, 3000).catch(() => null)
     if (st && st.state !== 'finished') return r
   }
@@ -522,6 +533,8 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
   const there = back ? taskWorker(runs, task) : undefined
   try { noTemporary(deps, [there?.machine ?? placed.machine]) } catch (e) { return hold((e as Error).message, active?.since) }
   if (back) {
+    const unsure = held.holder === 'reviewer' && await unended(deps, task.id, 'reviewer')
+    if (unsure) throw new HerdrError('busy', unsure)
     const { told: _told, ...step } = actAgain(steps!, s!, Date.now())
     const saved = await store.saveTask({ ...task, state: 'working', waiting: undefined, waitKind: undefined, stopped: undefined, held: undefined, sameFiles: undefined, machineWait: undefined, startWait: undefined, step })
     return noteBack(store, saved, taskPlan(t, saved, p), by, `started again by the ${by}`)
@@ -536,6 +549,8 @@ async function startOnce(deps: PmLaunchDeps, asRead: Task, { handover, revive, m
     return startCorrection(deps, task, p, t, steps!, named, plan, worker, active, !!correction, handoff ?? resume?.text, toDo)
   }
   // Only where a worker is launched: a running one would share its worktree.
+  const unsure = await unended(deps, task.id, 'worker')
+  if (unsure) throw new HerdrError('busy', unsure)
   const live = await liveWorker(deps, task.id)
   if (live) throw new HerdrError('busy', `This task's worker is still running (${live.program} ${live.model}): stop the task first`)
   const { machine } = placed

@@ -25,11 +25,12 @@ export const NO_MODEL_WHY = 'it started without a usable model, so nothing it wa
 // omp without a usable model (no such role, or no login for it) shows its error just above
 // its status line, and a message still unsent in the composer, the last one on the screen:
 // that message (a continuation line is indented). Not enough alone, a reply may quote the
-// error above a draft: its status line, just above the composer, must say it has no model;
+// error above a draft: the model field of its status line, just above the composer, must say it
+// has none (only icons stand before that field: a folder or a branch of that name is not it);
 // without a login that line names one, but no turn is counted below the error.
 export function noModelComposer(screen: string): string | undefined {
   const [, error, between, text] = /^\s*Error: No (model selected|API key found for \S+)\.[^\n]*\n((?:[^\n]*\n){1,14}?)\s*╰─ (?=\S)(?![^]*╰─)([^]*)/m.exec(screen) ?? []
-  if (!text || (error === 'model selected' ? !/\bno-model\b/.test(between!.trimEnd().split('\n').at(-1)!) : /\bthis turn\b/.test(between!))) return
+  if (!text || (error === 'model selected' ? !/^(?:\s*[^\sA-Za-z0-9](?=\s))*\s*no-model(?!\S)/u.test(between!.trimEnd().split('\n').at(-1)!) : /\bthis turn\b/.test(between!))) return
   return /^[^\n]*(?:\n(?:[^\S\n]{2,}\S[^\n]*|[^\S\n]*(?=\n|$)))*/.exec(text)![0].trimEnd()
 }
 // Is that the message its agent was started with? A long one shows only its last lines.

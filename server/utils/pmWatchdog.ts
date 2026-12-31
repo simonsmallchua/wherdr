@@ -78,11 +78,18 @@ async function noModels(deps: PmLaunchDeps, tasks: Task[], runs: Run[], terminal
   // The agent of that role started after this one.
   const since = (all: Run[], task: Task, dead: Run) => taskRun(all.filter(r => r.startedAt > dead.startedAt), task, dead.role)
   for (const run of runs) {
+    // Ended meanwhile (its task stopped), its kill still not confirmed: no start waits for it once it is.
+    if (run.ending && run.state === 'ended' && run.terminal && await terminalOver(deps, run.terminal)) await store.updateRun(run.id, r => ({ ...r, ending: undefined }))
     if (run.program !== 'omp' || run.state !== 'running' || now - run.startedAt < NO_MODEL_MS) continue
     const task = tasks.find(t => t.id === run.task), term = terminals.find(x => x.address === run.terminal)
+    // Said once in the task's log: nothing else shows why no agent starts in its place.
+    const unsure = async () => {
+      const text = `${NO_MODEL} (omp ${run.model}): could not confirm that this ${run.role} ended, so no other starts until then. Close its terminal, or stop the task`
+      if (task && !task.log?.some(e => e.text === text && e.at >= run.startedAt)) await store.updateTask(task.id, t => t, { by: 'engine', text })
+    }
     // Its kill was sent, its end not confirmed: gone on with once it is. Still there: judged again as it is now.
     const killed = !!run.ending && (!term || term.state === 'finished')
-    if (killed && !(await terminalOver(deps, run.terminal!))) continue
+    if (killed && !(await terminalOver(deps, run.terminal!))) { await unsure(); continue }
     const goesOn = () => store.updateRun(run.id, r => (r.ending ? { ...r, ending: undefined } : null))
     if (term && term.state !== 'finished' && inUse(term)) { if (run.ending) await goesOn(); continue }
     const over = () => store.updateRun(run.id, r => ({ ...r, ...(r.state === 'ended' ? {} : { state: 'ended', endedBy: 'exit' }), ending: undefined, noModel: true }))
@@ -112,7 +119,7 @@ async function noModels(deps: PmLaunchDeps, tasks: Task[], runs: Run[], terminal
       let used = false
       await killTerminal<AgentTerminal>(deps, run.terminal!, (x) => { used = hasModel(x); return used ? 'it has a model' : undefined }).catch(() => {})
       if (used) { await goesOn(); continue }
-      if (!(await terminalOver(deps, run.terminal!))) continue
+      if (!(await terminalOver(deps, run.terminal!))) { await unsure(); continue }
     }
     const before = taskRun(runs.filter(r => r.state === 'ended' && r.startedAt < run.startedAt), task, run.role)
     await over()

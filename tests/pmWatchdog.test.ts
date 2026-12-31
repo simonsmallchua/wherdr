@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPmStore, type PmStore } from '../server/utils/pmStore'
 import { reconcileRuns, startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
 import { releaseIdle, reviveWorker } from '../server/utils/pmRelease'
-import { stopTask } from '../server/utils/pmStop'
+import { resumeTask, stopTask } from '../server/utils/pmStop'
 import { advanceTick } from '../server/utils/pmAdvance'
 import { userDecide } from '../server/utils/pmBoard'
 import { MACHINE_OFFLINE, MACHINE_PAUSED, RELEASE_IDLE_MS } from '../shared/pm/release'
@@ -328,6 +328,11 @@ describe('released agents start again', () => {
     expect(reads(`${DEAD.trimEnd()}\nlangfuse ✓\n`)).toBe(true)
     // Its model is set, but there is no login for it.
     expect(reads(DEAD.replace('No model selected.', 'No API key found for anthropic.').replace('Then use /model to select a model.\n', '').replace('⬢ no-model', '◑ Opus'))).toBe(true)
+    // omp's own line, with its icons: its model field alone counts, never a folder or a branch of that name.
+    const own = (model: string) => `\u{e0b6} \u{f0d57} \u{e0b1} ${model} \u{e0b1} \u{f014} demo/no-model \u{e0b1} \u{f126} fix/no-model \u{e0b1} \u{e70f} 18K/? \u{f0068} \u{e0b0}──────`
+    expect(reads(DEAD.replace(status('⬢ no-model'), own('\u{ec19} no-model')))).toBe(true)
+    for (const line of [own('\u{f0aa1} Opus 5.6'), status('◑ Opus').replace('main', 'no-model'), status('◑ Opus').replace('~/demo', 'no-model')])
+      expect(reads(DEAD.replace(status('⬢ no-model'), line))).toBe(false)
     expect(reads(SLOW)).toBe(false)
     // An agent whose reply shows that screen: its own status line and empty composer follow.
     expect(reads(`${DEAD}\n${status('◑ Opus')}\n╰─`)).toBe(false)
@@ -346,6 +351,9 @@ describe('released agents start again', () => {
     for (const min of [3, 4, 20]) await pass(min)
     // Its first message recalled into the composer: its status line names its model.
     env.screen = DEAD.replace('⬢ no-model', '◑ Opus')
+    await pass(20)
+    // In a folder and on a branch named after it, too.
+    env.screen = DEAD.replace('⬢ no-model > ~/demo > main', '◑ Opus > ~/no-model > fix/no-model')
     await pass(20)
     // The error of a missing login names none either way: the turn counted below it, or its session file, says it answered.
     const login = env.screen.replace('No model selected.', 'No API key found for anthropic.')
@@ -500,6 +508,63 @@ describe('released agents start again', () => {
     await pass(13)
     expect(starts()).toBe(3)
     expect((await store.runs()).filter(r => r.asked === 'Go ahead with the activation' && r.state === 'running')).toHaveLength(1)
+  })
+
+  it('a worker whose end is not confirmed is never doubled by a start, whatever the lookup of its terminal answers', async () => {
+    const { store, deps, env, starts, pass } = await dead()
+    env.killError = new Error('rejected')
+    await pass(3)
+    await pass(4)
+    // Said once, whatever the passes.
+    expect((await store.task('WH-1'))!.log!.filter(e => e.text.includes('could not confirm that this worker ended'))).toHaveLength(1)
+    await stopTask(deps, 'WH-1', { who: 'user' }, 'enough', 'user')
+    expect((await store.runs()).map(r => [r.state, r.ending])).toEqual([['ended', true]])
+    const goOn = () => resumeTask(deps, 'WH-1', 'continue', { who: 'user' }, 'user')
+    for (const error of [undefined, new CoreError('timeout', 'no answer')]) {
+      env.getError = error
+      for (const start of [goOn, () => startTask(deps, 'WH-1', { revive: true }), () => reviveWorker(deps, 'WH-1', 'a message of the coordinator', 'Go on')])
+        await expect(start()).rejects.toThrow('Could not confirm that this task\'s worker ended (omp @default): close its terminal, then try again')
+      await pass(5)
+    }
+    // Its machine out of reach: said as such, with the way out when it never comes back.
+    env.online = false
+    await expect(goOn()).rejects.toThrow('ended (omp @default): m1 is unreachable. Try again once it answers, or archive the task if that machine is gone for good')
+    env.online = true
+    expect([starts(), env.live.size, (await store.runs()).map(r => r.ending)]).toEqual([1, 1, [true]])
+    // Its terminal closed by hand: the task goes on, with one worker, and nothing waits for the old one any more.
+    env.getError = undefined
+    env.live.clear()
+    expect(await goOn()).toMatchObject({ state: 'working' })
+    await pass(1)
+    expect([starts(), env.live.size, (await store.runs()).filter(r => r.ending)]).toEqual([2, 1, []])
+  })
+
+  it('a reviewer whose end was not confirmed, the task stopped: none beside it, and a new one once it is over', async () => {
+    const { store, deps, env, starts, pass } = await dead()
+    await store.updateTask('WH-1', t => ({ ...t, step: { ...t.step!, at: 2, since: Date.now(), told: undefined } }))
+    await store.saveRun({ ...(await store.runs())[0]!, state: 'ended', endedBy: 'exit' })
+    await advanceTick(deps)
+    env.killError = new Error('rejected')
+    await pass(3)
+    await stopTask(deps, 'WH-1', { who: 'user' }, 'enough', 'user')
+    expect((await store.runs()).filter(r => r.role === 'reviewer').map(r => [r.state, r.ending])).toEqual([['ended', true]])
+    const goOn = () => resumeTask(deps, 'WH-1', 'continue', { who: 'user' }, 'user')
+    for (const error of [undefined, new CoreError('timeout', 'no answer')]) {
+      env.getError = error
+      await expect(goOn()).rejects.toThrow('Could not confirm that this task\'s reviewer ended (omp @reviewer): close its terminal, then try again')
+      await pass(4)
+      await advanceTick(deps)
+    }
+    expect(starts()).toBe(2)
+    // Its terminal closed by hand: the review goes on with a new one, at the pass after the watchdog's.
+    env.getError = undefined
+    env.live.clear()
+    expect(await goOn()).toMatchObject({ state: 'working', stopped: undefined })
+    await advanceTick(deps)
+    expect(starts()).toBe(2)
+    await pass(4)
+    await advanceTick(deps)
+    expect([starts(), (await store.runs()).filter(r => r.ending)]).toEqual([3, []])
   })
 
   it('an end not confirmed: the run stays, nothing starts beside it, and it goes on once it is over', async () => {
