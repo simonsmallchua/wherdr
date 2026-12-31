@@ -659,6 +659,31 @@ describe('startTask', () => {
 })
 
 describe('reconcileRuns after a restart', () => {
+  it.each(['while its terminal is being made', 'between the terminal list and the runs'])('leaves a worker started right after the restart alone, %s', async (when) => {
+    const { store, deps, runs } = await setup()
+    const inFlight = when.startsWith('while')
+    const began = Promise.withResolvers<void>(), made = Promise.withResolvers<void>()
+    const core = deps.call as unknown as (m: string, p: unknown, ms?: number) => Promise<unknown>
+    const slow = { ...deps, call: async (m: string, p: unknown, ms?: number) => {
+      if (m === 'terminal.run' && inFlight) { began.resolve(); await made.promise }
+      return core(m, p, ms)
+    } } as unknown as PmLaunchDeps
+    let started: Promise<Task> | undefined
+    // herdr-core's list as it was before the worker's terminal was there.
+    const early = { ...deps, call: async () => {
+      if (!inFlight) await (started = startTask(slow, 'WEB-1', { by: 'user' }))
+      return { terminals: [] }
+    } } as unknown as PmLaunchDeps
+    if (inFlight) { started = startTask(slow, 'WEB-1', { by: 'user' }); await began.promise }
+    await reconcileRuns(early)
+    made.resolve()
+    expect(await started).toMatchObject({ state: 'working' })
+    expect(await store.task('WEB-1')).toMatchObject({ state: 'working' })
+    expect(await store.runs()).toMatchObject([{ state: 'running' }])
+    expect(await store.incidents()).toEqual([])
+    expect(runs).toHaveLength(1)
+  })
+
   it('keeps a run whose terminal is there, and puts a task whose terminal is gone in waiting', async () => {
     const { store, deps } = await setup()
     const t = await startTask(deps, 'WEB-1')

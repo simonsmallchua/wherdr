@@ -25,7 +25,9 @@ type Line = Pick<UsageLine, 'task' | 'role' | 'machine' | 'mb' | 'cores'> & { pr
 // processes' then; rings: each line's processor time (lineId).
 interface Look { at?: number, times?: LookTimes, rings?: Map<string, CpuSpan[]>, offline?: boolean, lines: Line[], apart: (UsageDetail['apart'][number] & { project: string })[] }
 const looks = new Map<string, Look>()
-export const forgetUsage = () => looks.clear()
+// Coordinators' terminals found ended while their machine answered: once it is offline, those are not running there.
+const ended = new Set<string>()
+export const forgetUsage = () => { looks.clear(); ended.clear() }
 
 const lineId = (l: Line) => `${l.project} ${l.task ?? ''} ${l.role ?? ''}`
 
@@ -68,6 +70,8 @@ export async function sampleUsage(deps: PmLaunchDeps, now = Date.now(), settings
     return t && t.state !== 'finished' ? t : undefined
   }
   const offline = (host: string) => !members(host).some(m => m.local || m.status === 'online')
+  // Online, but the list does not hold its terminals.
+  const cut = (host: string) => members(host).every(m => !m.local && list?.machines && !list.machines.some(x => x.name === m.label && x.state === 'connected'))
 
   // The project coordinators' stored terminals, on the machine their address names.
   const coordinators = records.flatMap((c) => {
@@ -76,8 +80,10 @@ export async function sampleUsage(deps: PmLaunchDeps, now = Date.now(), settings
     const prefix = c.terminal!.slice(0, Math.max(0, c.terminal!.lastIndexOf('/')))
     const key = machines.find(m => (m.local ? !prefix : m.label === prefix))?.key ?? p.machine
     const host = hostOf(key)
-    const known = liveTerm(c.terminal!) || (offline(host) && looks.get(host)?.lines.some(l => l.project === p.key && !l.task))
-    return known ? [{ host, terminal: c.terminal!, folder: liveTerm(c.terminal!)?.cwd ?? '', line: { project: p.key, machine: labelOf(key) } as Line }] : []
+    const running = !!liveTerm(c.terminal!)
+    if (running) ended.delete(c.terminal!)
+    else if (terms.has(c.terminal!) || (list && !offline(host) && !cut(host))) ended.add(c.terminal!)
+    return running || (offline(host) && !ended.has(c.terminal!) && c.rested?.terminal !== c.terminal) ? [{ host, terminal: c.terminal!, folder: liveTerm(c.terminal!)?.cwd ?? '', line: { project: p.key, machine: labelOf(key) } as Line }] : []
   })
   const agents = [...coordinators, ...live.flatMap((r) => {
     const task = taskBy.get(r.task)
@@ -105,8 +111,7 @@ export async function sampleUsage(deps: PmLaunchDeps, now = Date.now(), settings
     if (out !== null) await peaks(host, out)
     if (!list) return
     const procs = out === null ? [] : parseLook(out)
-    const cut = members(host).every(m => !m.local && list.machines && !list.machines.some(x => x.name === m.label && x.state === 'connected'))
-    if (!procs.length || cut) return carry()
+    if (!procs.length || cut(host)) return carry()
     const here = agents.filter(a => a.host === host && liveTerm(a.terminal))
     const trees = new Map<string, Task>()
     for (const r of runs) {

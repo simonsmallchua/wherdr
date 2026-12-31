@@ -147,14 +147,14 @@ installed and signed in. It starts a fresh conversation on every restart with An
 keeping the coordinator's folder and memory. See [Restarting with Antigravity](project-management.md#restarting-with-antigravity).
 
 A row says after its state how many of its project's tasks need you (*OMP · Stopped · 2 need you*), whatever
-that state, then, where there is room, how many are *working* (never a parked task: no agent works on it). *n need you* is a link: one task opens its sheet;
+that state, then how many are *working*, on a next line when it is short (never a parked task: no agent works on it). *n need you* is a link: one task opens its sheet;
 several open *Tasks to review* on the project's chip.
 
-After those, where there is room, a row shows the memory the coordinator and its active tasks
-take and the processor cores they use (*2.5 GB · 0.4 cores*); a workspace's covers its members'
+At its right, a row shows the memory the coordinator and its active tasks
+take and, under it, the processor cores they use (*2.5 GB*, *0.4 cores*); a workspace's covers its members'
 tasks. The CPU figure is the average of the last 5 minutes, so it shows a little after the memory.
-On a short line the cores go first, then the memory. When a machine is offline, it is left out of
-the figures and named (*1.6 GB + laptop offline*, or *laptop offline* alone); *–* means the figure
+On a very narrow list the cores are not shown. When a machine is offline, it is left out of
+the figures, and *offline* takes the cores' place, with its name where there is room; *–* means the figure
 cannot be read now. Tap a figure for one line per agent, with memory and CPU: the coordinator, then
 each task's worker, reviewer and what it left running, with its machine; an offline line says when
 it was last read. What an agent started that now runs on its own is listed apart, outside the

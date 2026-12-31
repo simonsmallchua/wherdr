@@ -142,7 +142,15 @@ const needs = (c: CoordinatorView) => { const { working, waiting } = live(c); re
 const usageOf = (c: CoordinatorView) => (coordinatorUsage.value ? c.usage : undefined)
 const lined = (c: CoordinatorView) => counted(c) || !!usageOf(c)
 const coresOf = (c: CoordinatorView) => { const cores = usageOf(c)?.cores; return cores === undefined ? '' : coresText(cores) }
-const figures = (c: CoordinatorView, between: string) => [usageText(usageOf(c)!), coresOf(c)].filter(Boolean).join(between)
+const figures = (c: CoordinatorView) => [usageText(usageOf(c)!), coresOf(c)].filter(Boolean).join(', ')
+// In two short lines: the memory, then the machines left out, else the cores.
+const figureLines = (c: CoordinatorView) => {
+  const { mb, offline } = usageOf(c)!, off = offline?.length ? offline.join(', ') : ''
+  return [
+    ...(mb !== undefined || !off ? [{ is: 'memory', text: usageText({ mb }) }] : []),
+    ...(off ? [{ is: 'offline', far: off, text: tl('offline') }] : coresOf(c) ? [{ is: 'cores', text: coresOf(c) }] : []),
+  ] as { is: string, far?: string, text: string }[]
+}
 const usageFor = ref('')
 const usageOpen = computed({ get: () => !!usageFor.value && coordinatorUsage.value, set: (v) => { if (!v) usageFor.value = '' } })
 watch(coordinatorUsage, (v) => { if (!v) usageFor.value = '' })
@@ -302,17 +310,23 @@ onUnmounted(() => clearInterval(timer))
               <UInput v-model="newName" autofocus size="lg" class="w-full" maxlength="80" :placeholder="c.name" :aria-label="t('Coordinator name')" @blur="rename(c)" @keydown.esc.prevent="renaming = ''" />
             </form>
             <button
-              v-else type="button" class="coord-row" :class="{ on: !!coordinatorPane(c) && !paneOfflineLabel(coordinatorPane(c)), sel: selected(c), aside: g.key === 'hidden', joined: hasStrip(c) }" :aria-current="selected(c) ? 'page' : undefined"
+              v-else type="button" class="coord-row" :class="{ on: !!coordinatorPane(c) && !paneOfflineLabel(coordinatorPane(c)), sel: selected(c), aside: g.key === 'hidden', joined: hasStrip(c), lined: lined(c) }" :aria-current="selected(c) ? 'page' : undefined"
               :disabled="!!busy" data-testid="coordinator-row" :title="c.main ? undefined : tl(`Coordinator of ${c.name}`)" v-on="rowMenu.on(menu(c), coordinatorName(c))" @click="open(c)"
             >
               <i class="coord-dot" aria-hidden="true" />
-              <span class="coord-text"><b v-if="c.main">{{ coordinatorName(c) }}</b><b v-else class="coord-name"><ProjectBadge :text="c.label ?? c.project" :color="c.color" /><span data-testid="coordinator-name">{{ coordinatorName(c) }}</span></b><small :class="{ failed: failed(c), under: lined(c) }" :title="coordinatorPane(c) ? undefined : startError(c)">{{ state(c) }}{{ counted(c) ? ` · ${needs(c)}` : '' }}<span v-if="failed(c) && usageOf(c)" aria-hidden="true"> · {{ figures(c, ' · ') }}</span></small></span>
+              <span class="coord-text"><b v-if="c.main">{{ coordinatorName(c) }}</b><b v-else class="coord-name"><ProjectBadge :text="c.label ?? c.project" :color="c.color" /><span data-testid="coordinator-name">{{ coordinatorName(c) }}</span></b><small :class="{ failed: failed(c), under: lined(c) }" :title="coordinatorPane(c) ? undefined : startError(c)">{{ state(c) }}{{ counted(c) ? ` · ${needs(c)}` : '' }}</small></span>
+              <span v-if="usageOf(c)" class="coord-usage" aria-hidden="true"><span v-for="l in figureLines(c)" :key="l.is" :class="l.is"><span v-if="l.far" class="far">{{ l.far }}&nbsp;</span>{{ l.text }}</span></span>
               <span v-if="coordinatorNotStarted(c)" class="coord-start" data-testid="coordinator-start"><UIcon name="i-lucide-play" />{{ startError(c) ? tl('Start again') : tl('Start') }}</span>
               <UIcon v-else :name="coordinatorPane(c) ? 'i-lucide-chevron-right' : 'i-lucide-play'" class="coord-go" />
             </button>
             </UContextMenu>
             <div v-if="lined(c) && renaming !== c.project" class="coord-over" :class="{ aside: g.key === 'hidden', joined: hasStrip(c), failed: failed(c) }" data-testid="coordinator-line">
-              <span class="coord-line"><span class="coord-state" aria-hidden="true">{{ state(c) }}</span><template v-if="live(c).waiting.length"><span class="coord-sep"> · </span><WorkspaceCounts :counts="countsOf(c)!" only="waiting" @open="ids => openWaiting(ids, c.project, !c.workspace)" /></template><span class="coord-tail"><span v-if="!c.workspace && live(c).working" class="coord-working"> · <WorkspaceCounts :counts="countsOf(c)!" only="working" /></span><span v-if="usageOf(c)" class="coord-usage"><span aria-hidden="true"> · </span><button type="button" class="coord-mem" data-testid="coordinator-usage" :aria-label="tl(`Show memory and CPU use of ${coordinatorName(c)}: ${figures(c, ', ')}`)" @pointerdown.stop @click="usageFor = c.project">{{ usageText(usageOf(c)!) }}</button></span><span v-if="coresOf(c)" class="coord-usage"><span aria-hidden="true"> · </span><button type="button" class="coord-mem" data-testid="coordinator-cores" tabindex="-1" aria-hidden="true" @pointerdown.stop @click="usageFor = c.project">{{ coresOf(c) }}</button></span></span></span>
+              <span class="coord-text"><b aria-hidden="true">&nbsp;</b><span class="coord-line">
+                <span class="coord-part"><span class="coord-state" aria-hidden="true">{{ state(c) }}</span><span v-if="counted(c)" class="coord-sep" aria-hidden="true"> · </span></span>
+                <span v-if="live(c).waiting.length" class="coord-part"><WorkspaceCounts :counts="countsOf(c)!" only="waiting" @open="ids => openWaiting(ids, c.project, !c.workspace)" /><span v-if="!c.workspace && live(c).working" class="coord-sep" aria-hidden="true"> · </span></span>
+                <span v-if="!c.workspace && live(c).working" class="coord-part"><WorkspaceCounts :counts="countsOf(c)!" only="working" /></span>
+              </span></span>
+              <button v-if="usageOf(c)" type="button" class="coord-usage" data-testid="coordinator-usage" :aria-label="tl(`Show memory and CPU use of ${coordinatorName(c)}: ${figures(c)}`)" @pointerdown.stop @click="usageFor = c.project"><span v-for="l in figureLines(c)" :key="l.is" :class="l.is"><span v-if="l.far" class="far">{{ l.far }}&nbsp;</span>{{ l.text }}</span></button>
               <span v-if="coordinatorNotStarted(c)" class="coord-start" aria-hidden="true"><UIcon name="i-lucide-play" />{{ startError(c) ? tl('Start again') : tl('Start') }}</span>
               <UIcon v-else name="i-lucide-play" class="coord-go" />
             </div>
@@ -414,37 +428,38 @@ onUnmounted(() => clearInterval(timer))
 .coord-dot { flex: none; width: 8px; height: 8px; background: var(--dim); }
 .coord-row.on .coord-dot { background: var(--green); }
 .coord-text { display: grid; flex: 1; min-width: 0; }
-.coord-text b { font: 600 14px/1.3 var(--display); }
+.coord-text b { min-height: 20px; font: 600 14px/1.3 var(--display); }
 .coord-name { display: flex; align-items: center; gap: var(--badge-gap); min-width: 0; }
 .coord-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .coord-text small { overflow: hidden; color: var(--muted); font: 12px/1.4 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .coord-text small.failed { color: var(--blocked); white-space: normal; overflow-wrap: anywhere; }
 .coord-text small.under { opacity: 0; }
-/* The state and its counts, over the row's own line: same box, same columns, only the link takes the pointer. */
-.coord-main { display: grid; grid-template-columns: minmax(0, 1fr); }
+/* The state and its counts, over the row's own line, and the figures: same box, same columns, only the
+   links take the pointer. What does not fit on the line goes to a next one, and the row grows. */
+.coord-main { display: grid; grid-template-columns: minmax(0, 1fr); container-type: inline-size; }
 .coord-main > * { grid-area: 1 / 1; }
-.coord-over { position: relative; display: flex; align-items: flex-end; gap: 10px; min-width: 0; padding: 8px 13px 9px 31px; pointer-events: none; }
-.coord-over.joined { --below: 2px; padding-bottom: 2px; }
+.coord-over { position: relative; --above: 8px; --below: 9px; display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: var(--above) 13px var(--below) 31px; pointer-events: none; }
+.coord-item:first-child .coord-over { --above: 9px; }
+.coord-over.joined { --below: 2px; }
+.coord-row.lined .coord-text { align-self: flex-start; }
 .coord-over.aside { opacity: .7; }
 .coord-over > .coord-start, .coord-over > .coord-go { visibility: hidden; }
 .coord-over :deep(button) { pointer-events: auto; }
-.coord-line { display: flex; flex: 1; min-width: 0; color: var(--muted); font: 12px/1.4 var(--mono); white-space: pre; }
+.coord-line { display: flex; flex-wrap: wrap; min-width: 0; color: var(--muted); font: 12px/1.4 var(--mono); white-space: pre; }
 .coord-state { overflow: hidden; text-overflow: ellipsis; }
 .coord-sep { flex: none; }
-/* What a short line drops, whole, last first: the cores, the memory, then "3 working" (they wrap out
-   of sight). The padding, taken back by the margins, keeps a figure's 44 px hit area inside the clip
-   and above the row's bottom edge (--below); the row gap keeps a dropped one's hit area out of it. */
-.coord-tail { --above: calc(28px - var(--below, 9px)); display: flex; flex: 1; flex-wrap: wrap; align-content: flex-start; row-gap: 28px; min-width: 0; height: calc(1lh + 28px); margin: calc(-1 * var(--above)) 0 calc(-1 * var(--below, 9px)); padding: var(--above) 0 var(--below, 9px); overflow: hidden; }
-.coord-tail::before { content: ''; height: 1lh; }
-.coord-working, .coord-usage { flex: none; height: 1lh; }
-.coord-mem { position: relative; min-width: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
-.coord-mem::after { content: ''; position: absolute; inset: calc(-1 * var(--above)) 0 calc(-1 * var(--below, 9px)); }
-.coord-mem:hover { color: var(--text); }
-.coord-mem:focus-visible { outline: 1px solid var(--mauve); outline-offset: 2px; }
-.coord-over.failed .coord-line { display: block; white-space: normal; overflow-wrap: anywhere; }
-.coord-over.failed .coord-state { color: var(--blocked); }
-.coord-over.failed .coord-tail { display: inline; height: auto; margin: 0; padding: 0; overflow: visible; }
-.coord-over.failed .coord-working { display: none; }
+.coord-part { display: flex; min-width: 0; max-width: 100%; }
+/* A column of its own, as high as the row: its hit area never covers the name. The cores go first. */
+.coord-usage { display: grid; flex: none; align-content: center; justify-items: end; min-width: 44px; color: var(--muted); font: 12px/1.4 var(--mono); white-space: nowrap; }
+button.coord-usage { align-self: stretch; margin: calc(-1 * var(--above)) 0 calc(-1 * var(--below)); padding: 0; border: 0; background: none; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
+.coord-row > .coord-usage { visibility: hidden; }
+.coord-usage .far { display: inline-block; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+@container (max-width: 419px) { .coord-usage .far { display: none; } }
+@container (max-width: 299px) { .coord-usage .cores { display: none; } }
+button.coord-usage:hover { color: var(--text); }
+button.coord-usage:focus-visible { outline: 1px solid var(--mauve); outline-offset: -2px; }
+.coord-over.failed .coord-part { flex-wrap: wrap; }
+.coord-over.failed .coord-state { color: var(--blocked); white-space: normal; overflow-wrap: anywhere; }
 .coord-go { flex: none; color: var(--dim); }
 .coord-start { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--text-2); font: 12px/1.4 var(--mono); }
 .coord-rename { cursor: default; }

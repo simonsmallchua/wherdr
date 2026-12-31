@@ -61,7 +61,7 @@ function world() {
     run('r5', 'LIB-1', { machine: 'laptop', terminal: 'laptop/t5' }),
   ]
   const w = {
-    runs, on: true, setting: {} as Record<string, string>, laptop: 'online', failing: false, scripts: [] as string[],
+    runs, on: true, setting: {} as Record<string, string>, laptop: 'online', far: undefined as string | undefined, failing: false, scripts: [] as string[],
     deps: undefined as unknown as PmLaunchDeps,
     look: async (now: number) => sampleUsage(w.deps, now, async () => w.setting),
   }
@@ -71,7 +71,7 @@ function world() {
     runs: async () => w.runs,
     tasks: async () => ['DEMO-1', 'DEMO-2', 'LIB-1', 'WEB-1'].map(id => ({ id, project: id.split('-')[0], title: `title ${id}` })),
     projects: async () => PROJECTS,
-    coordinators: async () => [{ project: 'DEMO', terminal: 't1' }, { project: '_main', terminal: 't8' }],
+    coordinators: async () => [{ project: 'DEMO', terminal: 't1' }, { project: '_main', terminal: 't8' }, ...(w.far ? [{ project: 'WS', terminal: 'laptop/t7', ...(w.far === 'stopped' ? { rested: { terminal: 'laptop/t7', at: 1 } } : {}) }] : [])],
     updateRun: async (id: string, change: (r: Run) => Run | null) => { w.runs = w.runs.map(r => (r.id === id ? change(r) ?? r : r)) },
   }
   const call = async (method: string, params: { argv?: string[], on?: string }) => {
@@ -79,6 +79,7 @@ function world() {
       return { terminals: [
         { address: 't1', pid: 20, state: 'running', cwd: boss('DEMO') }, { address: 't2', pid: 30, state: 'running' }, { address: 't3', pid: 40, state: 'running' },
         { address: 'laptop/t5', pid: 20, state: 'running' },
+        ...(w.far === 'running' && w.laptop === 'online' ? [{ address: 'laptop/t7', pid: 10, state: 'running', cwd: boss('WS') }] : []),
       ] }
     }
     const script = params.argv![2]!, mac = params.on === 'laptop'
@@ -149,6 +150,24 @@ describe('the sampler', () => {
     await w.look(241_000)
     expect(w.scripts).toEqual(['full@host-a'])
     expect(await detail(w, 'WS', 241_000)).toEqual({ total: { offline: ['laptop'] }, apart: [], lines: [{ task: 'LIB-1', title: 'title LIB-1', role: 'worker', machine: 'laptop', offline: true, seen: 1000 }] })
+  })
+
+  it('names a coordinator on a machine offline since the server started, not one seen ended there', async () => {
+    const w = world()
+    w.runs = []
+    w.far = 'running', w.laptop = 'offline'
+    await w.look(1000)
+    expect(await detail(w, 'WS', 1000)).toEqual({ total: { offline: ['laptop'] }, apart: [], lines: [{ machine: 'laptop', offline: true }] })
+    w.laptop = 'online', w.far = 'ended'
+    await w.look(61_000)
+    w.laptop = 'offline'
+    await w.look(121_000)
+    expect(await detail(w, 'WS', 121_000)).toEqual({ apart: [], lines: [] })
+    // Or stopped before the restart, as its record says.
+    forgetUsage()
+    w.far = 'stopped'
+    await w.look(181_000)
+    expect(await detail(w, 'WS', 181_000)).toEqual({ apart: [], lines: [] })
   })
 
   it('with the setting off, runs the old script where runs are and drops every figure', async () => {

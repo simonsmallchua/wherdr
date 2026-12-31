@@ -1040,8 +1040,10 @@ export async function reconcileRuns(deps: PmLaunchDeps) {
   const { store } = deps
   if (!(await store.enabled())) return []
   const install = await store.install()
+  // Read before the terminals, and without the agents being started now: a start since the restart is
+  // its own launch's to settle, and the list may be older than its terminal.
+  const live = (await store.runs()).filter(r => r.state !== 'ended' && !starting.has(`${r.task} ${r.role}`))
   const list = await deps.call<CoreList>('terminal.list', { all: true, labels: { [LABEL.install]: install } }, 8000)
-  const live = (await store.runs()).filter(r => r.state !== 'ended')
   const found = reconcile(ownLast(live, await store.tasks()), list.terminals, install)
   // Why each agent is gone, from facts: recorded as incidents, the task waits with it.
   const why = await recordGone(deps, found.filter(f => f.state !== 'running' && !f.run.ending).map(f => f.run), list).catch(() => new Map<string, Incident>())

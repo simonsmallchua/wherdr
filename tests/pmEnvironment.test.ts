@@ -176,7 +176,7 @@ it('stays open while list still shows it or its computer is away, counted, tried
 const restart = () => { era++; vi.resetModules(); return import('../server/utils/pmEnvironment') }
 const LATER = 3_600_000
 const wait = (f: string) => vi.waitFor(() => expect(fs.existsSync(path.join(dir, f))).toBe(true), 5000)
-const HOLD = 'touch "$HOME/started"; while [ ! -e "$HOME/go" ]; do sleep .05; done;'
+const HOLD = 'touch "$HOME/started"; while [ -d "$HOME" ] && [ ! -e "$HOME/go" ]; do sleep .05; done;'
 
 it.each([
   ['create', { create: `${HOLD} ${SCRIPTS.create}` }, 'wherdr restarted during the check'],
