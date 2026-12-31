@@ -8,6 +8,8 @@ import type { CoordinatorShow } from '#shared/pm/coordinatorActivity'
 import type { HomeGroupBy } from '~/utils/homeGrouping'
 import type { Pane } from '#shared/types'
 import { readKeys } from '#shared/pm/coordinatorOrder'
+import type { UsageTotal } from '#shared/pm/usageView'
+import { gb } from '#shared/pm/memory'
 import { flag, syncedRef } from './useSyncedSettings'
 
 export const coordinators = ref<CoordinatorView[]>([])
@@ -18,6 +20,12 @@ export const coordinatorOrder = syncedRef<string[]>('coordinatorOrder', readKeys
 // A wake starts a stopped coordinator, which stops again after it (Settings › Projects); a project may choose otherwise (stopsWoken).
 export const stopWokenCoordinators = syncedRef('stopWokenCoordinators', flag.read(false), flag.write)
 export const coordinatorsHidden = syncedRef<string[]>('coordinatorsHidden', readKeys, v => (v.length ? JSON.stringify(v) : null), { deep: true })
+// The memory and CPU use each row shows (shared/pm/usageView.ts), on every device; off, the server stops reading it too.
+export const coordinatorUsage = syncedRef('coordinatorUsage', flag.read(true), flag.write)
+// "1.6 GB + laptop offline"; a dash when nothing can be read.
+export const usageText = (u: UsageTotal) => [u.mb === undefined ? '' : gb(u.mb), u.offline?.length ? tl(`${u.offline.join(', ')} offline`) : ''].filter(Boolean).join(' + ') || '–'
+// Processor cores, averaged: "0.4 cores".
+export const coresText = (cores: number) => tl(`${cores.toFixed(1)} cores`)
 // The section's Show choice, on this device. Its older values, On and the Show active switch left on, become Active.
 const SHOW_KEY = 'coordinatorsShow', ACTIVE_ONLY_KEY = 'coordinatorsActiveOnly'
 export function readCoordinatorsShow(): CoordinatorShow {

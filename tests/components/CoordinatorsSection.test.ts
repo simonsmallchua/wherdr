@@ -7,7 +7,7 @@ import { readBody, setResponseStatus } from 'h3'
 import CoordinatorsSection from '~/components/CoordinatorsSection.vue'
 import { nextTick } from 'vue'
 import { appConfig, coarse, curPane, desk, herdrState, hiddenAgents } from '~/composables/useHerdr'
-import { alfred, coordinatorOrder, coordinators, coordinatorsHidden, coordinatorsShow, loadCoordinators, paneCoordinatorName, readCoordinatorsShow, stopWokenCoordinators } from '~/composables/useCoordinators'
+import { alfred, coordinatorOrder, coordinatorUsage, coordinators, coordinatorsHidden, coordinatorsShow, loadCoordinators, paneCoordinatorName, readCoordinatorsShow, stopWokenCoordinators } from '~/composables/useCoordinators'
 import { answerConfirm, confirmState, menuState } from '~/composables/useUi'
 import { reviewContext, reviewOpen } from '~/composables/useReview'
 import { paneNotificationsMuted } from '~/composables/useNotificationRules'
@@ -19,6 +19,7 @@ const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }))
 mockNuxtImport('navigateTo', () => navigate)
 
 const posts: unknown[] = []
+registerEndpoint('/api/pm/usage', () => ({ total: { mb: 2560, cores: 1 }, lines: [{ machine: 'host', mb: 512, cores: 0.04 }, { task: 'CO-1', title: 'Add a page', role: 'worker', machine: 'host', mb: 2048 }, { task: 'CO-1', title: 'Add a page', role: 'reviewer', machine: 'laptop', offline: true }], apart: [{ name: 'dev server', machine: 'host', mb: 100 }] }))
 let views: CoordinatorView[] = []
 let startError = ''
 registerEndpoint('/api/pm/coordinators', () => views)
@@ -45,7 +46,7 @@ beforeEach(() => { navigate.mockClear() })
 afterEach(async () => {
   w?.unmount(); w = null; coordinatorOrder.value = []; coordinatorsHidden.value = []
   appConfig.value = initialConfig; hiddenAgents.value = initialHidden; startError = ''
-  posts.length = 0; navigate.mockReset(); document.body.innerHTML = ''
+  coordinatorUsage.value = true; posts.length = 0; navigate.mockReset(); document.body.innerHTML = ''
   await loadCoordinators(); coordinators.value = []
 })
 
@@ -592,4 +593,25 @@ it('resumes a coordinator stopped while idle in one tap, without the Resume / Ne
   await vi.waitFor(() => expect(posts).toEqual([{ project: 'IDLE', resume: true }]))
   await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/a/w%3Ap9'))
   expect(document.querySelector('[data-testid="coordinator-stopped"]')).toBeNull()
+})
+
+it('shows each row\'s memory, which opens one line per agent while the row still opens the conversation', async () => {
+  herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1')] }
+  views = [view('CO', { terminal: 'host/t1', usage: { mb: 2560, cores: 0.42 } }), view('OFF', { usage: { mb: 1638, offline: ['laptop'] } }), view('GONE', { usage: { offline: ['laptop'] } }), view('DASH', { usage: {} })]
+  w = await mountSuspended(CoordinatorsSection, { attachTo: document.body })
+  await vi.waitFor(() => expect(w!.findAll('[data-testid="coordinator-usage"]').map(b => b.text())).toEqual(['2.5 GB', '1.6 GB + laptop offline', 'laptop offline', '–']))
+  // Cores beside the memory once two looks give them.
+  expect(w.findAll('[data-testid="coordinator-cores"]').map(b => b.text())).toEqual(['0.4 cores'])
+  await w.find('[data-testid="coordinator-cores"]').trigger('click')
+  await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="usage-line"]')).toHaveLength(3))
+  const lines = [...document.querySelectorAll('[data-testid="usage-line"]')].map(l => l.textContent!.replace(/\s+/g, ' ').trim())
+  expect(lines).toEqual(['Coordinator host0.5 GB0.0 cores', 'Worker host2.0 GB–', 'Reviewer laptop · Offline'])
+  expect(document.querySelector('[data-testid="usage-apart"]')!.textContent).toContain('dev server')
+  expect(navigate).not.toHaveBeenCalled()
+  await w.find('[data-testid="coordinator-row"]').trigger('click')
+  await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/a/w%3Ap1'))
+  // Turned off: no figure, no sheet.
+  coordinatorUsage.value = false
+  await nextTick()
+  expect(w.findAll('[data-testid="coordinator-usage"]')).toHaveLength(0)
 })

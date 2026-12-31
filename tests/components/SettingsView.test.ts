@@ -450,3 +450,28 @@ it('Conversation preview: shows the selected Tool actions mode as an omp group',
     expect(w.find('.typing-sample').exists()).toBe(true)
   } finally { conversationToolActions.value = saved; w.unmount() }
 })
+
+it('Appearance: Show memory and CPU usage on coordinators is on by default and syncs off', async () => {
+  settingsSync.receive({ coordinatorUsage: null })
+  const posts: { settings: SettingsPatch }[] = []
+  const unregister = registerEndpoint('/api/settings', {
+    method: 'POST',
+    handler: async (e) => {
+      posts.push(await readBody(e))
+      return { settings: cleanSettings(Object.fromEntries(SYNCED_SETTINGS.map(k => [k, localStorage.getItem(k)]))) }
+    },
+  })
+  const w = await mountSuspended(SettingsView, { route: '/settings?section=appearance', global })
+  try {
+    const row = w.findAll('.settings-toggle').find(r => r.find('b').text() === 'Show memory and CPU usage on coordinators')!
+    const toggle = row.get('[role="switch"]')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    await toggle.trigger('click')
+    expect(await settingsSync.flush()).toBe(true)
+    expect(posts.pop()!.settings).toMatchObject({ coordinatorUsage: '0' })
+  } finally {
+    w.unmount()
+    settingsSync.receive({ coordinatorUsage: null })
+    unregister()
+  }
+})

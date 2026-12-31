@@ -1,28 +1,17 @@
-// Measured memory peaks (shared/pm/peaks.ts): each mechanic tick, one sample
-// per machine with agents at work raises each running run's peakMb; a
-// project's estimate per weight is learned from its stored runs.
-import { PEAK_SCRIPT, learnedEstimates, parsePeaks } from '../../shared/pm/peaks'
+// Measured memory peaks (shared/pm/peaks.ts): each look at a machine
+// (pmUsage.ts) raises its running runs' peakMb; a project's estimate per weight
+// is learned from its stored runs.
+import { learnedEstimates, parsePeaks } from '../../shared/pm/peaks'
+import type { Run } from '../../shared/pm/run'
 import type { PmStore } from './pmStore'
-import { exec, runOn, type PmLaunchDeps } from './pmLaunch'
 
-export async function samplePeaks(deps: PmLaunchDeps) {
-  const running = (await deps.store.runs()).filter(r => r.state !== 'ended' && r.worktree)
-  const byMachine = new Map<string, typeof running>()
-  for (const r of running) byMachine.set(r.machine, [...(byMachine.get(r.machine) ?? []), r])
-  const raised = new Map<string, number>()
-  await Promise.all([...byMachine].map(async ([, runs]) => {
-    let on: string | undefined
-    try { on = runOn(deps, runs[0]!) } catch { return }
-    const r = await exec(deps, on, PEAK_SCRIPT, [], undefined, 20).catch(() => null)
-    if (r?.code !== 0) return
-    const mb = parsePeaks(r.out, [...new Set(runs.map(x => x.worktree))])
-    for (const run of runs) if ((mb[run.worktree] ?? 0) > (run.peakMb ?? 0)) raised.set(run.id, mb[run.worktree]!)
-  }))
-  if (!raised.size) return
-  // Saved on the runs read now, so a state change made meanwhile is kept.
-  for (const run of await deps.store.runs()) {
-    const mb = raised.get(run.id)
-    if (mb && mb > (run.peakMb ?? 0)) await deps.store.saveRun({ ...run, peakMb: mb })
+// out: PEAK_SCRIPT's output from the machine those runs are on.
+export async function raisePeaks(store: Pick<PmStore, 'updateRun'>, runs: Run[], out: string) {
+  const mb = parsePeaks(out, [...new Set(runs.map(x => x.worktree))])
+  for (const run of runs) {
+    const peak = mb[run.worktree] ?? 0
+    // Saved on the run as stored now, so a state change made meanwhile is kept.
+    if (peak > (run.peakMb ?? 0)) await store.updateRun(run.id, r => (peak > (r.peakMb ?? 0) ? { ...r, peakMb: peak } : null))
   }
 }
 

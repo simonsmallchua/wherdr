@@ -37,7 +37,6 @@ import { isResumeWait, resumeWait } from '../../shared/pm/recovery'
 import { loginExpired, resumeInterrupted, wakeIncidents } from './pmRecovery'
 import { advanceTick, sameTurn } from './pmAdvance'
 import { forgetMemory } from './pmMemory'
-import { samplePeaks } from './pmPeaks'
 import { releaseIdle, reviveWorker, startQueuedRevive } from './pmRelease'
 import { resumeParked } from './pmPark'
 import { noteSessions } from './pmSession'
@@ -556,7 +555,6 @@ export async function mechanicTick(deps: PmLaunchDeps, now = Date.now(), doing: 
   await stage('syncFiles', () => syncFiles(deps, now))
   await stage('startFileWaits', () => startFileWaits(deps))
   await stage('startNext', () => startNext(deps, now))
-  await stage('samplePeaks', () => samplePeaks(deps))
   await stage('watchAgents', () => watchAgents(deps, (task, why) => wakeCoordinators(deps, task, why, now), now))
   doing('the tasks\' moves')
   const runs = await store.runs()

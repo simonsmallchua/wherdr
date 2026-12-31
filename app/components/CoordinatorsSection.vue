@@ -11,8 +11,9 @@
 // key badges (a small square on one with a task waiting), which a tap expands into
 // the list (one tap opens a member's board), each member with its own counts.
 // Every row, stopped or not started too, says after its state how many of its tasks need the user
-// ("2 need you"), then, but on a workspace's, how many work, where the line has room.
-// That link leads to the waiting task (openWaiting).
+// ("2 need you"), then, but on a workspace's, how many work, then the memory and processor cores
+// it and its tasks use, each where the line has room. That first link leads to the waiting task
+// (openWaiting), those figures to their detail (CoordinatorUsageSheet).
 // Their order is the user's (drag a row by its handle, or long press it on a
 // phone), and Move to hidden (or a drop on the group) puts one in the Hidden
 // group at the end, collapsed; one there that needs the user shows above.
@@ -137,6 +138,14 @@ const failed = (c: CoordinatorView) => !coordinatorPane(c) && !!startError(c)
 // cannot hold their link. The row keeps the same words, unseen, so both have the same height.
 const counted = (c: CoordinatorView) => !!live(c).waiting.length || (!c.workspace && !!live(c).working)
 const needs = (c: CoordinatorView) => { const { working, waiting } = live(c); return waiting.length ? tl(`${waiting.length} ${waiting.length === 1 ? 'needs' : 'need'} you`) : tl(`${working} working`) }
+// Its memory and CPU figures (none while the setting is off) and the sheet behind it.
+const usageOf = (c: CoordinatorView) => (coordinatorUsage.value ? c.usage : undefined)
+const lined = (c: CoordinatorView) => counted(c) || !!usageOf(c)
+const coresOf = (c: CoordinatorView) => { const cores = usageOf(c)?.cores; return cores === undefined ? '' : coresText(cores) }
+const figures = (c: CoordinatorView, between: string) => [usageText(usageOf(c)!), coresOf(c)].filter(Boolean).join(between)
+const usageFor = ref('')
+const usageOpen = computed({ get: () => !!usageFor.value && coordinatorUsage.value, set: (v) => { if (!v) usageFor.value = '' } })
+watch(coordinatorUsage, (v) => { if (!v) usageFor.value = '' })
 const startError = (c: CoordinatorView) => coordinatorStartErrors.value[c.project]
 // "n need you" tapped: one task opens its sheet; several, a project's (a member's too) open
 // Tasks to review on that project, a workspace's its board (Tasks to review has no workspace filter).
@@ -297,13 +306,13 @@ onUnmounted(() => clearInterval(timer))
               :disabled="!!busy" data-testid="coordinator-row" :title="c.main ? undefined : tl(`Coordinator of ${c.name}`)" v-on="rowMenu.on(menu(c), coordinatorName(c))" @click="open(c)"
             >
               <i class="coord-dot" aria-hidden="true" />
-              <span class="coord-text"><b v-if="c.main">{{ coordinatorName(c) }}</b><b v-else class="coord-name"><ProjectBadge :text="c.label ?? c.project" :color="c.color" /><span data-testid="coordinator-name">{{ coordinatorName(c) }}</span></b><small :class="{ failed: failed(c), under: counted(c) }" :title="coordinatorPane(c) ? undefined : startError(c)">{{ state(c) }}{{ counted(c) ? ` · ${needs(c)}` : '' }}</small></span>
+              <span class="coord-text"><b v-if="c.main">{{ coordinatorName(c) }}</b><b v-else class="coord-name"><ProjectBadge :text="c.label ?? c.project" :color="c.color" /><span data-testid="coordinator-name">{{ coordinatorName(c) }}</span></b><small :class="{ failed: failed(c), under: lined(c) }" :title="coordinatorPane(c) ? undefined : startError(c)">{{ state(c) }}{{ counted(c) ? ` · ${needs(c)}` : '' }}<span v-if="failed(c) && usageOf(c)" aria-hidden="true"> · {{ figures(c, ' · ') }}</span></small></span>
               <span v-if="coordinatorNotStarted(c)" class="coord-start" data-testid="coordinator-start"><UIcon name="i-lucide-play" />{{ startError(c) ? tl('Start again') : tl('Start') }}</span>
               <UIcon v-else :name="coordinatorPane(c) ? 'i-lucide-chevron-right' : 'i-lucide-play'" class="coord-go" />
             </button>
             </UContextMenu>
-            <div v-if="counted(c) && renaming !== c.project" class="coord-over" :class="{ aside: g.key === 'hidden', joined: hasStrip(c), failed: failed(c) }" data-testid="coordinator-line">
-              <span class="coord-line"><span class="coord-state" aria-hidden="true">{{ state(c) }}</span><template v-if="live(c).waiting.length"><span class="coord-sep"> · </span><WorkspaceCounts :counts="countsOf(c)!" only="waiting" @open="ids => openWaiting(ids, c.project, !c.workspace)" /></template><span v-if="!c.workspace && live(c).working" class="coord-working"><span> · <WorkspaceCounts :counts="countsOf(c)!" only="working" /></span></span></span>
+            <div v-if="lined(c) && renaming !== c.project" class="coord-over" :class="{ aside: g.key === 'hidden', joined: hasStrip(c), failed: failed(c) }" data-testid="coordinator-line">
+              <span class="coord-line"><span class="coord-state" aria-hidden="true">{{ state(c) }}</span><template v-if="live(c).waiting.length"><span class="coord-sep"> · </span><WorkspaceCounts :counts="countsOf(c)!" only="waiting" @open="ids => openWaiting(ids, c.project, !c.workspace)" /></template><span class="coord-tail"><span v-if="!c.workspace && live(c).working" class="coord-working"> · <WorkspaceCounts :counts="countsOf(c)!" only="working" /></span><span v-if="usageOf(c)" class="coord-usage"><span aria-hidden="true"> · </span><button type="button" class="coord-mem" data-testid="coordinator-usage" :aria-label="tl(`Show memory and CPU use of ${coordinatorName(c)}: ${figures(c, ', ')}`)" @pointerdown.stop @click="usageFor = c.project">{{ usageText(usageOf(c)!) }}</button></span><span v-if="coresOf(c)" class="coord-usage"><span aria-hidden="true"> · </span><button type="button" class="coord-mem" data-testid="coordinator-cores" tabindex="-1" aria-hidden="true" @pointerdown.stop @click="usageFor = c.project">{{ coresOf(c) }}</button></span></span></span>
               <span v-if="coordinatorNotStarted(c)" class="coord-start" aria-hidden="true"><UIcon name="i-lucide-play" />{{ startError(c) ? tl('Start again') : tl('Start') }}</span>
               <UIcon v-else name="i-lucide-play" class="coord-go" />
             </div>
@@ -336,6 +345,8 @@ onUnmounted(() => clearInterval(timer))
     </div>
     <p v-if="error" class="error coord-error">{{ error }}</p>
   </section>
+
+  <CoordinatorUsageSheet v-model:open="usageOpen" :project="usageFor" :name="coordinatorNameOf(usageFor)" />
 
   <AppSheet v-model:open="stoppedOpen" :title="stopped ? coordinatorName(stopped) : ''">
     <div class="sheet-form coord-stopped" data-testid="coordinator-stopped">
@@ -413,18 +424,26 @@ onUnmounted(() => clearInterval(timer))
 .coord-main { display: grid; grid-template-columns: minmax(0, 1fr); }
 .coord-main > * { grid-area: 1 / 1; }
 .coord-over { position: relative; display: flex; align-items: flex-end; gap: 10px; min-width: 0; padding: 8px 13px 9px 31px; pointer-events: none; }
-.coord-over.joined { padding-bottom: 2px; }
+.coord-over.joined { --below: 2px; padding-bottom: 2px; }
 .coord-over.aside { opacity: .7; }
 .coord-over > .coord-start, .coord-over > .coord-go { visibility: hidden; }
 .coord-over :deep(button) { pointer-events: auto; }
 .coord-line { display: flex; flex: 1; min-width: 0; color: var(--muted); font: 12px/1.4 var(--mono); white-space: pre; }
 .coord-state { overflow: hidden; text-overflow: ellipsis; }
 .coord-sep { flex: none; }
-/* No room left for "3 working": it wraps out of sight, whole. */
-.coord-working { display: flex; flex: 1; flex-wrap: wrap; min-width: 0; height: 1lh; overflow: hidden; }
-.coord-working::before { content: ''; height: 1lh; }
+/* What a short line drops, whole, last first: the cores, the memory, then "3 working" (they wrap out
+   of sight). The padding, taken back by the margins, keeps a figure's 44 px hit area inside the clip
+   and above the row's bottom edge (--below); the row gap keeps a dropped one's hit area out of it. */
+.coord-tail { --above: calc(28px - var(--below, 9px)); display: flex; flex: 1; flex-wrap: wrap; align-content: flex-start; row-gap: 28px; min-width: 0; height: calc(1lh + 28px); margin: calc(-1 * var(--above)) 0 calc(-1 * var(--below, 9px)); padding: var(--above) 0 var(--below, 9px); overflow: hidden; }
+.coord-tail::before { content: ''; height: 1lh; }
+.coord-working, .coord-usage { flex: none; height: 1lh; }
+.coord-mem { position: relative; min-width: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
+.coord-mem::after { content: ''; position: absolute; inset: calc(-1 * var(--above)) 0 calc(-1 * var(--below, 9px)); }
+.coord-mem:hover { color: var(--text); }
+.coord-mem:focus-visible { outline: 1px solid var(--mauve); outline-offset: 2px; }
 .coord-over.failed .coord-line { display: block; white-space: normal; overflow-wrap: anywhere; }
 .coord-over.failed .coord-state { color: var(--blocked); }
+.coord-over.failed .coord-tail { display: inline; height: auto; margin: 0; padding: 0; overflow: visible; }
 .coord-over.failed .coord-working { display: none; }
 .coord-go { flex: none; color: var(--dim); }
 .coord-start { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--text-2); font: 12px/1.4 var(--mono); }

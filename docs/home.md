@@ -150,6 +150,17 @@ A row says after its state how many of its project's tasks need you (*OMP · Sto
 that state, then, where there is room, how many are *working* (never a parked task: no agent works on it). *n need you* is a link: one task opens its sheet;
 several open *Tasks to review* on the project's chip.
 
+After those, where there is room, a row shows the memory the coordinator and its active tasks
+take and the processor cores they use (*2.5 GB · 0.4 cores*); a workspace's covers its members'
+tasks. The CPU figure is the average of the last 5 minutes, so it shows a little after the memory.
+On a short line the cores go first, then the memory. When a machine is offline, it is left out of
+the figures and named (*1.6 GB + laptop offline*, or *laptop offline* alone); *–* means the figure
+cannot be read now. Tap a figure for one line per agent, with memory and CPU: the coordinator, then
+each task's worker, reviewer and what it left running, with its machine; an offline line says when
+it was last read. What an agent started that now runs on its own is listed apart, outside the
+total. *Settings › Appearance › Home screen* has a switch, *Show memory and CPU usage on
+coordinators* (on by default, on every device), to turn it off.
+
 A [workspace](workspaces.md)'s coordinator is its **workspace row**, in the same list (its
 members have none of their own): its key badge and name, its coordinator's state, then its
 members' key badges with how many tasks are *working*; *n need you* stands on the row itself (both count

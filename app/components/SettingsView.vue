@@ -160,6 +160,7 @@ onMounted(async () => {
 // Global refs bound in the template: local (assignable) aliases.
 const countersOn = showCounters
 const quotasOn = showQuotas
+const usageOn = coordinatorUsage
 const autoReorderOn = autoReorderReady
 const encryptedOn = encryptedText
 const agentClipboardOn = agentClipboard
@@ -492,6 +493,10 @@ onMounted(() => {
             <label class="settings-toggle">
               <span><b>{{ t('Show quotas') }}</b><small>{{ t('Show Claude and Codex quotas on the home screen.') }}</small></span>
               <USwitch v-model="quotasOn" size="xl" />
+            </label>
+            <label class="settings-toggle">
+              <span><b>{{ t('Show memory and CPU usage on coordinators') }}</b><small>{{ t('Show the memory and processor use of each coordinator and its tasks on the home screen.') }}</small></span>
+              <USwitch v-model="usageOn" size="xl" />
             </label>
             <MachineBarSettings />
           </div>

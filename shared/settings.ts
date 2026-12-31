@@ -19,6 +19,8 @@ export const SYNCED_SETTINGS = [
   // no longer read)
   'homeGrouping', 'individualAgentList', 'collapsedMachines', 'collapsedRepos',
   'showCounters', 'showQuotas', 'quotaDisplay',
+  // '0': no memory and CPU use on the coordinators' rows, nor its sampling (shared/pm/usageView.ts), read by the server
+  'coordinatorUsage',
   'autoReorderReady', 'readySort', 'hiddenAgents', 'agentOrder',
   // Named agents: a name for a command per machine (shared/pm/namedAgents.ts), read by the engine
   'namedAgents',

@@ -1,6 +1,7 @@
 // Measured memory peaks: what a task's processes really take, so placement
-// counts that instead of its weight's starting estimate. Each tick, one script
-// per machine with agents at work lists every process's memory and folder; a
+// counts that instead of its weight's starting estimate. Each minute, one script
+// per machine with agents at work lists every process's memory and folder
+// (shared/pm/usage.ts adds to it, server/utils/pmUsage.ts runs it); a
 // run's sample is the sum of the processes whose folder is in its worktree (the
 // agent, builds, test workers, the dev server and its browser all start there).
 import { WEIGHTS, WEIGHT_DEFAULTS, weightOf, type Weight } from './weight'

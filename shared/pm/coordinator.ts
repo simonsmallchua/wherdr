@@ -20,6 +20,7 @@ import type { Wake, WakeSkip } from './wakes'
 import type { PaceGauge } from './pace'
 import type { AutomationProposal } from './automations'
 import type { Elsewhere } from './elsewhere'
+import type { UsageTotal } from './usageView'
 import { CAUSE_RULE } from './incidentWake'
 import { CHOICES, type Choice } from './verdict'
 import { currentStep, onEvent, planSteps, type PlannedStep, type StepEvent, type StepState } from './steps'
@@ -138,6 +139,8 @@ export interface CoordinatorView {
   workspace?: WorkspaceView
   // Any other project's coordinator: its tasks at work or waiting for the user, when any.
   work?: WorkCounts
+  // The memory it and its active tasks take (usageView.ts): none while the setting is off, before the first look, or with nothing running.
+  usage?: UsageTotal
 }
 // Tasks at work (stalled ones too), and the ids of those waiting for the user; needsPerson: those of them
 // that keep waiting while their agent works (needsPerson in board.ts), when any.

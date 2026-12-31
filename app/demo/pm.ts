@@ -7,11 +7,19 @@ import { onEvent, planSteps } from '../../shared/pm/steps'
 import { summaryOf } from '../../shared/pm/boardSummary'
 import { publicTask, taskPlan, type Task } from '../../shared/pm/run'
 import { MAIN, type CoordinatorView } from '../../shared/pm/coordinator'
+import type { UsageDetail, UsageLine, UsageTotal } from '../../shared/pm/usageView'
 import { dismiss, hideOf, show, snooze, snoozeEnd, type Hidden } from '../../shared/pm/reviewHide'
 import * as P from './projects'
 import { taskFiles } from './taskFiles'
 
 const COORD_AT: Record<string, string> = { API: P.API_COORD_AT, WEB: P.WEB_COORD_AT, DOCS: P.DOCS_COORD_AT }
+
+// Made-up memory and CPU use: each coordinator's lines and what was left running on its own. acme-docs
+// runs on the offline machine: nothing to read there.
+const line = (machine: string, mb: number, cores: number, task?: string, role?: UsageLine['role'], title?: string): UsageLine =>
+  ({ machine, mb, cores, ...(task ? { task, title } : {}), ...(role ? { role } : {}) })
+const asleep = (at: number, task?: string, role?: UsageLine['role'], title?: string): UsageLine =>
+  ({ machine: 'mac-mini', offline: true, seen: at, ...(task ? { task, title } : {}), ...(role ? { role } : {}) })
 
 type Reply = { status: number, body: unknown }
 const ok = (body: unknown): Reply => ({ status: 200, body })
@@ -46,14 +54,27 @@ export class DemoPm {
     const agent = { program: 'claude' as const }
     return [
       { project: MAIN, main: true, name: 'Alfred', agent, ran: agent, terminal: P.ALFRED_AT },
-      ...this.projects.map(p => ({ project: p.key, name: p.name, ...(p.coordinatorName ? { coordinatorName: p.coordinatorName } : {}), ...(p.color ? { color: p.color } : {}), template: 'standard', agent, ran: agent, terminal: COORD_AT[p.key]! })),
+      ...this.projects.map(p => ({ project: p.key, name: p.name, ...(p.coordinatorName ? { coordinatorName: p.coordinatorName } : {}), ...(p.color ? { color: p.color } : {}), template: 'standard', agent, ran: agent, terminal: COORD_AT[p.key]!, usage: this.usage(p.key).total })),
     ]
+  }
+
+  private usage(project: string): UsageDetail {
+    const title = (id: string) => this.tasks.find(t => t.id === id)?.title ?? ''
+    const seen = this.clock.now() - 25 * 60_000
+    const lines: UsageLine[] = project === 'WEB'
+      ? [line('studio', 610, 0.02), line('studio', 1180, 0.9, 'WEB-7', 'worker', title('WEB-7')), line('studio', 420, 0.3, 'WEB-7', 'reviewer', title('WEB-7'))]
+      : project === 'API'
+        ? [line('studio', 540, 0.1), line('studio', 890, 1.4, 'API-12', 'worker', title('API-12')), line('studio', 760, 0.2, 'API-13', 'worker', title('API-13')), line('studio', 180, 0, 'API-9', undefined, title('API-9'))]
+        : [asleep(seen), asleep(seen, 'DOCS-4', 'worker', title('DOCS-4'))]
+    const total: UsageTotal = project === 'DOCS' ? { offline: ['mac-mini'] } : { mb: lines.reduce((sum, l) => sum + l.mb!, 0), cores: lines.reduce((sum, l) => sum + l.cores!, 0) }
+    return { total, lines, apart: project === 'WEB' ? [{ name: 'vite preview', machine: 'studio', mb: 240 }] : [] }
   }
 
   get(path: string, q: URLSearchParams): Reply | null {
     switch (path) {
       case '/api/alfred': return ok({ name: 'Alfred', program: 'claude', ran: 'claude', terminal: P.ALFRED_AT })
       case '/api/pm/coordinators': return ok(this.coordinators())
+      case '/api/pm/usage': return ok(this.usage(q.get('project') ?? ''))
       case '/api/pm/overview': return ok({ enabled: true, projects: this.projects, templates: [{ id: 'standard', version: 1 }] })
       case '/api/pm/project': return this.projects.some(p => p.key === q.get('key'))
         ? ok({ workflow: P.TEMPLATE, log: [] })
