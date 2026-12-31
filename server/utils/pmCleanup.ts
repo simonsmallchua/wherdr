@@ -7,13 +7,11 @@
 import { posix } from 'node:path'
 import { START_HOLD_MS, exec, holdStart, runOn, worktreeBranch, type PmLaunchDeps } from './pmLaunch'
 import { shareOf } from './pmDeps'
-import { REBUILDABLE_REMOVE_SCRIPT } from './pmRebuildable'
+import { REBUILDABLE_KEPT, REBUILDABLE_REMOVE_SCRIPT, rebuildableTerminalRefusal, sameWorktree, terminalRuns } from './pmRebuildable'
 import type { Release } from './pmHold'
-import type { CoreInventory, CoreTerminal } from '../../shared/coreInventory'
 import { contextBase, staleSnapshots } from '../../shared/pm/context'
-import { CoreError } from './core'
 import { homeOf } from './coreCreate'
-import { LABEL, taskPaths, taskPlan, type Run, type Task } from '../../shared/pm/run'
+import { taskPaths, taskPlan, type Run, type Task } from '../../shared/pm/run'
 import { taskWorker } from '../../shared/pm/attempts'
 import { cloneOn, type Project } from '../../shared/pm/project'
 import type { Template } from '../../shared/pm/workflow'
@@ -232,15 +230,15 @@ async function removeOf(deps: Deps, task: Task, p: Project, t: Template | null |
   return { text: branch ? `${what} and its local branch ${run.branch}` : `${what}; its branch ${run.branch} stays` }
 }
 
-const sameWorktree = (a: Run, b: Run) => a.machine === b.machine && posix.resolve(a.worktree) === posix.resolve(b.worktree)
 const active = (r: Run) => r.state !== 'ended'
 
-// Branch history includes the original checkout, a pushed branch, and planned continuations.
-function holdRelatedStarts(task: Task, run: Run, runs: Run[], tasks: Task[], projects: Project[], repo: string, home: string, hold: (id: string) => boolean) {
+// Branch history includes the original checkout, a pushed branch, and planned continuations;
+// checkedOut is the one its worktree is on, which an agent may have switched without a report.
+function holdRelatedStarts(task: Task, run: Run, checkedOut: string, runs: Run[], tasks: Task[], projects: Project[], repo: string, home: string, hold: (id: string) => boolean) {
   if (runs.some(r => r.task !== task.id && active(r) && sameWorktree(r, run))) return false
   const byTask = Map.groupBy(runs, r => r.task)
   const branchesOf = (t: Task, history: Run[]) => [t.branch, t.branchStart, t.fromBranch, ...history.map(r => r.branch)]
-  const branches = new Set(branchesOf(task, byTask.get(task.id) ?? []).filter(Boolean))
+  const branches = new Set([checkedOut, ...branchesOf(task, byTask.get(task.id) ?? [])].filter(Boolean))
   for (const other of tasks) {
     if (other.id === task.id || other.kind === 'feature') continue
     const history = byTask.get(other.id) ?? []
@@ -256,30 +254,8 @@ function holdRelatedStarts(task: Task, run: Run, runs: Run[], tasks: Task[], pro
   return true
 }
 
-const terminalRuns = (run: Run, runs: Run[]) =>
-  runs.filter(r => r.machine === run.machine && (r.task === run.task || sameWorktree(r, run)))
-
-// A shell can cd away and still belong to this task; a remote aggregate list can omit timed-out machines.
-async function rebuildableTerminalRefusal(deps: Deps, on: string | undefined, run: Run, related: Run[]) {
-  const unknown = 'could not check live terminals', live = 'a live terminal uses the worktree'
-  const list = await deps.call<CoreInventory>('terminal.list', { all: true }, 8000).catch(() => null)
-  if (!Array.isArray(list?.terminals) || (on && !list.machines?.some(m => m.name === on && m.state === 'connected'))) return unknown
-  const dir = posix.resolve(run.worktree)
-  const inside = (cwd?: string) => cwd?.startsWith('/') && (posix.resolve(cwd) === dir || underRoot(posix.resolve(cwd), dir))
-  const ended = (state?: string) => state === 'finished' || state === 'lost'
-  const addresses = new Set(related.flatMap(r => r.terminal ? [posix.basename(r.terminal)] : []))
-  const ids = new Set(related.map(r => r.id))
-  for (const t of list.terminals) {
-    if (ended(t.state) || !(on ? t.address.startsWith(`${on}/`) : !t.address.includes('/'))) continue
-    if (addresses.has(posix.basename(t.address)) || ids.has(t.labels?.[LABEL.run] ?? '') || t.labels?.[LABEL.task] === run.task
-      || inside(t.cwd) || inside(t.foreground?.cwd)) return t.state ? live : unknown
-  }
-  if (!on) return
-  const states = await Promise.all([...addresses].map(terminal =>
-    deps.call<CoreTerminal>('terminal.get', { terminal: `${on}/${terminal}` }, 8000).then(
-      t => t?.state, e => e instanceof CoreError && e.kind === 'not_found' ? 'finished' : undefined)))
-  return states.some(s => !s) ? unknown : states.some(s => !ended(s)) ? live : undefined
-}
+// The branch a worktree is on, as a full ref; nothing when it is on none.
+const HEAD_SCRIPT = 'git -C "$1" symbolic-ref -q HEAD || [ $? = 1 ]'
 
 async function removeRebuildable(deps: Deps, task: Task, run: Run, repo: string, home: string, finished: number, at: string) {
   const { store } = deps
@@ -294,7 +270,8 @@ async function removeRebuildable(deps: Deps, task: Task, run: Run, repo: string,
     if (!hold(task.id)) return
     const on = runOn(deps, run)
     const checked = terminalRuns(run, await store.runs())
-    const refusal = await rebuildableTerminalRefusal(deps, on, run, checked)
+    const head = await exec(deps, on, HEAD_SCRIPT, [run.worktree])
+    const refusal = head.code !== 0 ? 'could not read the branch of the worktree' : await rebuildableTerminalRefusal(deps, on, run, checked)
     // Read after the remote check: a continuation, a reopen or a settings edit can race it.
     const [projects, tasks, runs, workflow] = await store.readWorkflowSnapshot(read =>
       Promise.all([read.projects(), read.tasks(), read.runs(), read.workflow(task.project)]))
@@ -307,7 +284,7 @@ async function removeRebuildable(deps: Deps, task: Task, run: Run, repo: string,
     if (current?.id !== run.id || current.worktree !== run.worktree || current.branch !== run.branch
       || runs.some(r => r.task === task.id && (active(r) || r.startedAt > finished))) return
 
-    const prefix = 'Rebuildable folders kept: '
+    const prefix = REBUILDABLE_KEPT
     const log = (lines: string[]) => store.updateTask(task.id, t => {
       if (!due(t)) return null
       const texts = new Set(lines.map(line => (at + line).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 300)))
@@ -315,7 +292,7 @@ async function removeRebuildable(deps: Deps, task: Task, run: Run, repo: string,
         .map(text => ({ at: Date.now(), by: 'engine', text }))
       return entries.length ? { ...t, log: [...(t.log ?? []), ...entries].slice(-200) } : null
     })
-    if (!holdRelatedStarts(fresh, run, runs, tasks, projects, repo, home, hold)) return log([prefix + 'another task uses the branch or worktree'])
+    if (!holdRelatedStarts(fresh, run, head.out.replace(/^refs\/heads\//, ''), runs, tasks, projects, repo, home, hold)) return log([prefix + 'another task uses the branch or worktree'])
     if (refusal) return log([prefix + refusal])
     if (terminalRuns(run, runs).some(r => !checked.some(c => c.id === r.id && c.terminal === r.terminal)))
       return log([prefix + 'could not check live terminals'])
@@ -324,7 +301,7 @@ async function removeRebuildable(deps: Deps, task: Task, run: Run, repo: string,
     // Leave time for the machine.exec reply before the oldest start hold expires.
     const timeout = Math.min(WORKTREE_REMOVE_TIMEOUT, Math.floor((until - Date.now()) / 1000) - 15)
     if (!folders.length || timeout <= 0 || holds.some(release => release.lost())) return
-    const result = await exec(deps, on, REBUILDABLE_REMOVE_SCRIPT, [repo, run.worktree, ...folders], undefined, timeout)
+    const result = await exec(deps, on, REBUILDABLE_REMOVE_SCRIPT, [repo, run.worktree, head.out, ...folders], undefined, timeout)
       .catch(() => ({ code: null, out: '' }))
     const lines = result.out.split('\n').filter(Boolean)
     if (result.code !== 0 && !lines.some(line => line.startsWith(prefix))) lines.push(prefix + 'cleanup was interrupted')

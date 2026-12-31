@@ -26,6 +26,7 @@ import { isPublic } from '../../shared/pm/visibility'
 import { cloneOn, isPaused, taskMachine } from '../../shared/pm/project'
 import { ensureVisibility, readLeakCheck } from './pmVisibility'
 import { prepareWorktree } from './pmDeps'
+import { rebuildableTerminalRefusal, terminalRuns } from './pmRebuildable'
 import { storeDir } from './pmInstalls'
 import { ensureReady } from './pmReady'
 import { refreshGit } from './pmFolder'
@@ -626,8 +627,10 @@ Promise<{ task: Task, folders: ContextFolder[], failed?: string }> {
   const skills = await linkSkills(deps, store, on, p, machine, paths.worktree, home)
   if (skills) task = await noteTask(deps, task, skills)
   // The project's worktree setup (files copied, folders shared, its command); a failed command: the user's turn.
+  const place = { task: task.id, machine, worktree: paths.worktree }
   const setup = await prepareWorktree(deps, on, repo, paths.worktree, t, {
-    dir: storeDir(home, p), base: startBase(t, { type: task.type }, p).base ?? '', fresh: !task.run, continues: paths.branch === task.fromBranch, projects: () => store.projects() })
+    dir: storeDir(home, p), base: startBase(t, { type: task.type }, p).base ?? '', fresh: !task.run, continues: paths.branch === task.fromBranch, projects: () => store.projects() },
+    async () => rebuildableTerminalRefusal(deps, on, place, terminalRuns(place, await store.runs())))
   if (setup.outcome) {
     if (setup.outcome !== 'shared' && !task.setupFallback) task = await noteTask(deps, task, undefined, { setupFallback: setup.outcome })
     await store.recordSetup(p, machine, setup.outcome, setup.decided)

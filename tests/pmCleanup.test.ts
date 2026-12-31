@@ -249,7 +249,9 @@ describe('delayed rebuildable folder cleanup', () => {
     const t = { ...task({ done: true }), log: [{ at: 3 * day, by: 'engine', text: 'worktree kept' }], archived: 3 * day }
     const policy = { days: 1, since: day }
     expect(rebuildableDue(t, policy, 4 * day)).toBeUndefined()
-    const done: Task = { ...t, marks: [{ done: true, at: day, step: t.step!.at }] }
+    const mark = { done: true as const, at: day, step: t.step!.at }, done: Task = { ...t, marks: [{ at: 0, step: 0 }, mark] }
+    // Done before marks existed: its first one comes with a later write, whenever that is.
+    expect(rebuildableDue({ ...t, marks: [mark] }, policy, 4 * day)).toBeUndefined()
     expect(rebuildableDue(done, { days: 0, since: day }, 4 * day)).toBeUndefined()
     expect(rebuildableDue(done, { ...policy, since: day + 1 }, 4 * day)).toBeUndefined()
     expect(rebuildableDue(done, policy, 2 * day - 1)).toBeUndefined()
@@ -319,6 +321,7 @@ describe('delayed rebuildable folder cleanup', () => {
       const worker: Run = { id: 'run-finished', task: t.id, role: 'worker', program: 'claude', model: 'opus', machine, ...at, terminal: `${machine}/t1`, attempt: 1, state: 'ended', startedAt: now }
       await store.saveRun(worker)
       const step = { at: 5, started: true, since: now, done: true, proofs: {}, rounds: {} } as NonNullable<Task['step']>
+      await store.saveTask({ ...t, step: { ...step, done: undefined } })
       await store.saveTask({ ...t, run: worker.id, state: 'waiting', waiting: 'Which port?', waitKind: 'question', step })
 
       await stays('before the delay')
@@ -334,6 +337,13 @@ describe('delayed rebuildable folder cleanup', () => {
       await stays('an open continuation uses the worktree, not the branch')
       expect((await store.task(t.id))!.log?.filter(e => e.text.includes('another task uses'))).toHaveLength(1)
       await store.removeTask(other, 'user', 'removed')
+
+      // The agent switched branch without a report: a task continuing that one keeps the folders.
+      git(at.worktree, 'checkout', '-qb', 'switched')
+      other = await store.addTask({ project: 'CO', title: 'Continue the new branch', type: 'simple', fromBranch: 'switched' })
+      await stays('an open task continues the branch checked out now')
+      await store.removeTask(other, 'user', 'removed')
+      git(at.worktree, 'checkout', '-q', at.branch)
 
       const release = holdStart(t.id, 'worker', 'fixture launch')!
       try { await stays('another start holds the task') } finally { release() }
@@ -427,7 +437,9 @@ describe('delayed rebuildable folder cleanup', () => {
         await store.saveRun({ id: `run-${i}`, task: t.id, role: 'worker', program: 'claude', model: 'opus', machine, ...at, attempt: 1, state: 'ended', startedAt: now - 3 + i })
         paths.push(at.worktree)
       }
-      await store.saveTask({ ...t, run: 'run-2', state: 'working', step: { at: 5, started: true, since: now, done: true, proofs: {}, rounds: {} } })
+      const step = { at: 5, started: true, since: now, proofs: {}, rounds: {} }
+      await store.saveTask({ ...t, step })
+      await store.saveTask({ ...t, run: 'run-2', state: 'working', step: { ...step, done: true } })
 
       const depsExist = () => paths.map(wt => fs.existsSync(path.join(wt, 'deps')))
       await cleanTask(deps, t.id)

@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { prepareWorktree } from '../server/utils/pmDeps'
+import { SETUP_SCRIPT, prepareWorktree } from '../server/utils/pmDeps'
 import { REBUILDABLE_REMOVE_SCRIPT, REBUILDABLE_REMOVING } from '../server/utils/pmRebuildable'
 
 interface Fixture {
@@ -14,7 +14,7 @@ interface Fixture {
   marker: string
   git: (cwd: string, ...args: string[]) => string
   put: (relative: string, contents?: string, base?: string) => string
-  cleanup: (folders: string[], from?: string, at?: string, env?: NodeJS.ProcessEnv) => SpawnSyncReturns<string>
+  cleanup: (folders: string[], from?: string, at?: string, env?: NodeJS.ProcessEnv, head?: string) => SpawnSyncReturns<string>
 }
 
 function fixture(visit: (f: Fixture) => void | Promise<void>) {
@@ -41,8 +41,8 @@ function setup(root: string): Fixture {
     fs.writeFileSync(file, contents)
     return file
   }
-  const cleanup = (folders: string[], from = repo, at = tree, env = process.env) => spawnSync('sh',
-    ['-c', REBUILDABLE_REMOVE_SCRIPT, 'sh', from, at, ...folders], { env, encoding: 'utf8', cwd: root, timeout: 8000 })
+  const cleanup = (folders: string[], from = repo, at = tree, env = process.env, head = 'refs/heads/task/test') => spawnSync('sh',
+    ['-c', REBUILDABLE_REMOVE_SCRIPT, 'sh', from, at, head, ...folders], { env, encoding: 'utf8', cwd: root, timeout: 8000 })
   return { root, repo, tree, git, marker, put, cleanup }
 }
 
@@ -154,6 +154,30 @@ describe('rebuildable folder cleanup in a real worktree', () => {
     for (const file of [unignored, changed, path.join(tree, 'node_modules/nested/.git'), marker]) expect(fs.existsSync(file)).toBe(true)
   }))
 
+  it('keeps a folder holding a file an exception un-ignores, or a bare repository', fixture(({ root, git, put, cleanup }) => {
+    put('.gitignore', '/node_modules/\n/build/*\n!/build/notes\n')
+    const notes = put('build/notes'), mirror = path.join(path.dirname(put('node_modules/pkg/file')), 'mirror')
+    git(root, 'init', '-q', '--bare', mirror)
+    const both = cleanup(['build', 'node_modules'])
+    expect(both.stdout).toContain('build is not ignored')
+    expect(both.stdout).toContain('node_modules contains another Git repository')
+    // The folder itself is the bare repository.
+    fs.rmSync(path.join(mirror, '..', '..'), { recursive: true })
+    git(root, 'init', '-q', '--bare', path.join(mirror, '..', '..'))
+    expect(cleanup(['node_modules']).stdout).toContain('node_modules contains another Git repository')
+    expect(fs.existsSync(notes)).toBe(true)
+  }))
+
+  it('waits when the worktree is no longer on the branch that was checked', fixture(({ tree, git, put, cleanup }) => {
+    const file = put('node_modules/file')
+    git(tree, 'checkout', '-qb', 'task/other')
+    expect(cleanup(['node_modules']).stdout).toContain('the worktree changed branch')
+    git(tree, 'checkout', '-q', '--detach')
+    expect(cleanup(['node_modules']).stdout).toContain('the worktree changed branch')
+    expect(fs.existsSync(file)).toBe(true)
+    removed(cleanup(['node_modules'], undefined, undefined, undefined, ''), 'node_modules')
+  }))
+
   it('resets setup before interrupted removal and reports partial outcomes on retry', fixture(({ root, tree, marker, put, cleanup }) => {
     const build = put('build/file'), old = put('node_modules/half'), intact = put('node_modules/last'), kept = put('out/keep')
     put('.gitignore', '/node_modules/\n/build/\n')
@@ -178,12 +202,14 @@ describe('rebuildable folder cleanup in a real worktree', () => {
   }))
 
   describe('the next start after a removal cut short', () => {
-    const start = ({ repo, tree }: Fixture, worktree: object) => prepareWorktree({
+    // lost: the scripts whose call runs past its time.
+    const start = ({ repo, tree }: Fixture, worktree: object, more: { inUse?: string, lost?: string[], via?: string[] } = {}) => prepareWorktree({
       call: async (_m: string, p: { argv: string[] }) => {
-        const r = spawnSync(p.argv[0]!, p.argv.slice(1))
+        if (more.lost?.includes(p.argv[2]!)) return { code: null, stdout: '', timed_out: true }
+        const argv = [...more.via ?? [], ...p.argv], r = spawnSync(argv[0]!, argv.slice(1))
         return { code: r.status, stdout: r.stdout.toString('base64'), stderr: r.stderr.toString('base64') }
       },
-    } as never, undefined, repo, tree, { id: 'x', taskTypes: { a: { steps: [{ id: 'w' }] } }, worktree } as never)
+    } as never, undefined, repo, tree, { id: 'x', taskTypes: { a: { steps: [{ id: 'w' }] } }, worktree } as never, undefined, async () => more.inUse)
     const cutShort = (f: Fixture, how: string) => {
       const rm = f.put('bin/rm', `#!/bin/sh\nfor arg do [ "$arg" = ./node_modules ] && { /bin/rm -rf "$arg/pkg"; ${how}; }; done\nexec /bin/rm "$@"\n`, f.root)
       fs.chmodSync(rm, 0o755)
@@ -250,6 +276,76 @@ describe('rebuildable folder cleanup in a real worktree', () => {
       } finally { fs.chmodSync(stuck, 0o755) }
     }))
 
+    // Never deleted, by wherdr or by the setup command, and the worker knows why.
+    const replaces = { share: ['node_modules'], command: 'rm -rf node_modules; echo ran >> cmd-ran' }
+    const refuses = async (f: Fixture, why: string, more?: Parameters<typeof start>[2]) => {
+      const r = await start(f, replaces, more)
+      expect(r.note).toContain('Not prepared: node_modules (an unfinished cleanup left part of it, kept: ')
+      expect(r.note).toContain(why)
+      expect(r.note).toContain('look at what is in it before you reinstall')
+      expect(fs.readFileSync(path.join(f.tree, 'node_modules/other'), 'utf8')).toBe('partial')
+      expect(fs.existsSync(path.join(f.tree, 'cmd-ran'))).toBe(false)
+      expect(listed(f)).toBe(true)
+    }
+
+    it.each<[string, string, (f: Fixture) => void]>([
+      ['a file staged for removal', 'contains tracked files', ({ tree, git }) => {
+        git(tree, 'add', '-f', 'node_modules/other')
+        git(tree, 'commit', '-qm', 'track')
+        git(tree, 'rm', '-q', '--cached', 'node_modules/other')
+      }],
+      ['a file an exception un-ignores', 'is not ignored by Git', ({ put }) => { put('.gitignore', '/node_modules/*\n!/node_modules/other\n') }],
+      ['a bare repository', 'contains another Git repository', ({ root, tree, git }) => { git(root, 'init', '-q', '--bare', path.join(tree, 'node_modules/mirror')) }],
+      ['a locked worktree', 'the worktree is locked', ({ repo, tree, git }) => { git(repo, 'worktree', 'lock', tree) }],
+    ])('keeps the rest with %s', (_what, why, change) => fixture(async (f) => {
+      partial(f)
+      change(f)
+      await refuses(f, why)
+    })())
+
+    it('keeps the rest while a terminal or a process uses the worktree, then rebuilds it', fixture(async (f) => {
+      partial(f)
+      f.put('node_modules/pkg/file', 'clone', f.repo)
+      await refuses(f, 'a live terminal uses the worktree', { inUse: 'a live terminal uses the worktree' })
+      const child = spawn('sh', ['-c', 'printf ready; read stop'], { cwd: f.tree, stdio: ['pipe', 'pipe', 'ignore'] }), ended = once(child, 'exit')
+      try {
+        await once(child.stdout, 'data')
+        await refuses(f, `a process is using the worktree (PID ${child.pid})`)
+      } finally { child.stdin.end('\n'); await ended }
+      expect((await start(f, replaces)).log).toBe('worktree setup: shared node_modules from the clone')
+    }))
+
+    it.skipIf(process.platform !== 'linux')('keeps the rest under a mount', async ({ skip }) => {
+      await fixture(async (f) => {
+        partial(f)
+        const held = path.dirname(f.put('outside/other', 'partial', f.root))
+        const via = ['unshare', '-Urm', 'sh', '-c', 'mount --bind "$1" "$2" || exit 77; shift 2; exec "$@"', 'sh', held, path.join(f.tree, 'node_modules')]
+        const probe = spawnSync(via[0]!, [...via.slice(1), 'true'])
+        if (probe.error || probe.status !== 0) { skip(); return }
+        await refuses(f, 'a mount overlaps the folder', { via })
+        expect(fs.readdirSync(held)).toEqual(['other'])
+      })()
+    })
+
+    it('leaves a folder no longer shared alone, and still knows it as unfinished when it is shared again', fixture(async (f) => {
+      partial(f)
+      const rest = path.join(f.tree, 'node_modules/other'), build = { share: ['build'], command: 'mkdir -p build' }
+      for (let n = 0; n < 2; n++) expect((await start(f, build)).failed).toBeUndefined()
+      expect(fs.existsSync(rest)).toBe(true)
+      expect((await start(f, { share: [] })).failed).toBeUndefined()
+      expect(fs.existsSync(rest)).toBe(true)
+      f.put('node_modules/pkg/file', 'clone', f.repo)
+      expect((await start(f, { share: ['node_modules'] })).log).toBe('worktree setup: shared node_modules from the clone')
+      expect(fs.existsSync(rest)).toBe(false)
+    }))
+
+    it('tells the worker when the removal ran past its time, and does not start it when the setup did', fixture(async (f) => {
+      partial(f)
+      await refuses(f, 'the cleanup did not finish', { lost: [REBUILDABLE_REMOVE_SCRIPT] })
+      const lost = await start(f, replaces, { lost: [SETUP_SCRIPT] })
+      expect(lost.failed).toContain('The worktree setup did not finish: its folders could not be read to the end')
+    }))
+
     it('leaves alone what someone put in its place', fixture(async (f) => {
       partial(f)
       const outside = f.put('outside/file', 'outside', f.root), folder = path.join(f.tree, 'node_modules')
@@ -278,7 +374,7 @@ describe('rebuildable folder cleanup in a real worktree', () => {
         (cd "$1/alias" && echo ready > "$1/ready" && read -r stop < "$1/stop") &
         pid=$!
         read -r ready < "$1/ready" || exit 2
-        sh -c "$3" sh "$4" "$2" node_modules
+        sh -c "$3" sh "$4" "$2" '*' node_modules
         rc=$?
         echo stop > "$1/stop"
         wait "$pid"
@@ -299,7 +395,7 @@ describe('rebuildable folder cleanup in a real worktree', () => {
       for (const mountpoint of ['node_modules', 'node_modules/holding']) {
         const result = spawnSync('unshare', ['-Urm', 'sh', '-c', `
           mount --bind "$1" "$2/$3" || exit 77
-          exec sh -c "$4" sh "$5" "$2" node_modules
+          exec sh -c "$4" sh "$5" "$2" '*' node_modules
         `, 'sh', path.dirname(held), tree, mountpoint, REBUILDABLE_REMOVE_SCRIPT, repo], { encoding: 'utf8', cwd: root, timeout: 8000 })
         if (mountpoint === 'node_modules' && (result.error?.code === 'ENOENT' || result.status === 77 || /unshare failed/.test(result.stderr))) { skip(); return }
         expect(result.status).not.toBe(0)

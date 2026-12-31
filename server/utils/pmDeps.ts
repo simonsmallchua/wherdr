@@ -14,26 +14,35 @@ import type { SetupFallbackReason, SetupOutcome } from '../../shared/pm/setupFal
 import { PATH_SETUP, type CoreAdminDeps } from './coreCreate'
 import { STORE_LIB, claim, keep, madeBy, makingNow, storedOf, sweepStores, unkeptOf, within, type Made, type Store } from './pmInstalls'
 import { exec, outOfReach } from './pmLaunch'
-import { REBUILDABLE_REMOVING } from './pmRebuildable'
+import { REBUILDABLE_CUT_SHORT, REBUILDABLE_KEPT, REBUILDABLE_REMOVE_SCRIPT, REBUILDABLE_REMOVING } from './pmRebuildable'
 
 // Arguments: clone, worktree, lockfile, then the files to copy and the
 // folders to share, each list one path per line. Prints one line per path,
 // `copy ok|kept|tracked|missing|nested|failed <path>` (nested: in or holding
 // another git repository, such as a workspace member under its root's own) and `share own|ok|kept <path>`
 // (own: from the store, all the folders or none) or
-// `share no <path> nolock|differs|absent|nested|stale|linked|failed|part|unfinished` (unfinished: what a
-// cleanup cut short left of it could not be discarded), then `need` when the
+// `share no <path> nolock|differs|absent|nested|stale|linked|failed|part|unfinished` (unfinished: a
+// cleanup cut short left part of it), then `need` when the
 // setup command is due: a folder was not shared, or none is listed, and the
 // command has not succeeded in this worktree yet (a marker in its git folder).
 // Then, with a store ($6, madeBy $7, the base $8) and an origin: `lock <its hash>`, and
 // `keep` when $9 (no worker ever ran here) and the worktree is the base's, untouched.
 // part: the clone has it but not the others, so it waits for who makes the set. $10: `clone`
-// takes it all the same, `clear` also drops first what the command left.
+// takes it all the same, `clear` also drops first what the command left; `rest` goes on although
+// a folder is unfinished, where no mode says only which ones are.
 // Then, for a setup that is due on another lockfile than the base's, whose doing it is:
 // `branch-lockfile`, `old-base` or `start-lockfile`. $11: the task took over an existing branch.
 // When the command succeeded but some folders are still to come from the clone
 // (RUN_SCRIPT), they are taken, and `pending` says that they could not be copied.
 // Last, `done`: without it the script was cut short.
+// The folders whose cleanup was cut short and has still() true, in $left: only they stay recorded.
+const RECORDED = `left= removing=$g/${REBUILDABLE_REMOVING}
+if [ -f "$removing" ]; then
+  while IFS= read -r l; do still "$l" && left="$left$l
+"; done < "$removing"
+  if [ -z "$left" ]; then rm -f "$removing"; else printf %s "$left" > "$removing.new" && mv -f "$removing.new" "$removing"; fi
+fi`
+
 export const SETUP_SCRIPT = `${STORE_LIB}repo=$1 dir=$2 lock=$3 copy=$4 share=$5 store=$6
 g=$(git -C "$dir" rev-parse --absolute-git-dir) || exit 1
 top=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)
@@ -53,20 +62,11 @@ undo() {
   rm -f "$journal" || exit 1
 }
 undo
-# What a cleanup cut short (REBUILDABLE_REMOVE_SCRIPT) left of a folder: discarded, so that it is
-# prepared again, never kept. Only a folder git ignores whole; a file or link put there since is not ours.
-one=; [ "$(uname -s)" = Linux ] && one=--one-file-system
-discard() { [ -d "$dir/$1" ] && [ ! -L "$dir/$1" ] || return 0
-  git -C "$dir" check-ignore -q -- "./$1/" && tracked=$(git -C "$dir" ls-files -- ":(literal)$1") && [ -z "$tracked" ] || return 1
-  [ -z "$(find "$dir/$1" -name .git -print -quit 2>/dev/null)" ] || return 1
-  rm -rf $one -- "$dir/$1" 2>/dev/null; [ ! -e "$dir/$1" ]; }
-left=
-if [ -f "$g/${REBUILDABLE_REMOVING}" ]; then
-  while IFS= read -r f; do discard "$f" || left="$left$f
-"; done < "$g/${REBUILDABLE_REMOVING}"
-  if [ -n "$left" ]; then printf %s "$left" > "$g/${REBUILDABLE_REMOVING}"; else rm -f "$g/${REBUILDABLE_REMOVING}"; fi
-fi
-# $1 is still one of them, however its path is written.
+# What a cleanup cut short (REBUILDABLE_REMOVE_SCRIPT) left of a folder is never taken for a ready
+# one, nor removed here (prepareWorktree). A folder gone or replaced by a link or file is not ours any more.
+still() { [ -d "$dir/$1" ] && [ ! -L "$dir/$1" ]; }
+${RECORDED}
+# $1 is one of them, however its path is written.
 unfinished() { for l in $left; do [ "$dir/$1" -ef "$dir/$l" ] && return 0; done; return 1; }
 for f in $copy; do
   src=$repo/$f
@@ -84,6 +84,11 @@ done
   [ -e "$dir/$f" ] && ! git -C "$dir" ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || continue
   find -L "$dir/$f" -type f -size +0 -exec sh -c 'for x do echo "$(($(wc -c < "$x"))) $(git hash-object --no-filters -- "$x")"; done' sh {} + || echo unsure
 done >> "$g/wherdr-copied" )
+mode=\${10}
+if [ -z "$mode" ]; then
+  for f in $share; do unfinished "$f" && { mode=rest; echo "share no $f unfinished"; }; done
+  [ -z "$mode" ] || { echo done; exit 0; }
+fi
 from=
 if [ -n "$store" ]; then for s in "$store"/*.ok; do
   cmp -s "$s/lock" "$dir/$lock" && [ "$(madeby "$7")" = "$(cat "$s/key")" ] && from=$s
@@ -96,7 +101,6 @@ whynot() { src=$repo/$1 mark=$repo/$1 why=; [ -f "$src/.package-lock.json" ] && 
   elif [ ! -e "$src" ]; then why=absent
   elif nested "$src" "$top"; then why=nested
   elif [ "$repo/$lock" -nt "$mark" ]; then why=stale; fi; }
-mode=\${10}
 pending=
 if [ -e "$g/wherdr-setup.pending" ]; then
   pending=$(cat "$g/wherdr-setup.pending") && [ -n "$pending" ] || exit 1
@@ -181,10 +185,10 @@ echo done`
 // folder (wherdr-setup.log), read back when it runs past its time. PATH_SETUP:
 // node and the rest from Homebrew or nvm, as a login shell would find them.
 // $3: the folders that must be there after it, $4: those of them that the clone can
-// still give. Prints `missing <folder>`; one of $4 is left to SETUP_SCRIPT, without which the success does not count.
+// still give, $5: every folder to share. Prints `missing <folder>`; one of $4 is left to SETUP_SCRIPT, without which the success does not count.
 // Only `done` confirms the folder checks and marker writes finished.
 export const RUN_SCRIPT = `${PATH_SETUP}
-dir=$1 cmd=$2
+dir=$1 cmd=$2 share=$5
 g=$(git -C "$dir" rev-parse --absolute-git-dir) || exit 1
 IFS='
 '
@@ -197,7 +201,11 @@ if [ "$code" = 0 ]; then
   lack= wait=
   for f in $3; do [ -d "$dir/$f" ] && continue; echo "missing $f"; wait="$wait$f
 "; for x in $4; do [ "$x" = "$f" ] && continue 2; done; lack=1; done
-  [ -n "$lack" ] || rm -f "$g/${REBUILDABLE_REMOVING}" || exit 1
+  # Made whole again: a folder it was asked for.
+  still() { for f in $share; do [ "$dir/$f" -ef "$dir/$1" ] && return 1; done; [ -d "$dir/$1" ]; }
+  if [ -z "$lack" ]; then
+    ${RECORDED}
+  fi
   if [ -n "$lack" ]; then :; elif [ -n "$wait" ]; then printf %s "$wait" > "$g/wherdr-setup.pending" || exit 1
   else mv "$g/wherdr-setup.failed" "$g/wherdr-setup" || exit 1; fi
 else tail -n 20 "$g/wherdr-setup.log" | sed 's/^/out /'; fi
@@ -211,12 +219,13 @@ const toSay = (r: SetupResult, w: WorktreeSetup) => (w.share ? r.notShared : r.n
 
 export interface SetupResult {
   reason?: SetupFallbackReason
+  held?: string // why what an unfinished cleanup left must stay: the command does not run over it
   copied: string[], skipped: { path: string, why: string }[], shared: { path: string, kept: boolean, own?: true }[]
   notShared: { path: string, why: string }[], need: boolean, ran?: { code: number | null, secs: number, tail: string, missing: string[] }
   lock?: string, keep?: true, pending?: true, whole?: true, stored?: string // whole: the script ran to its end; stored: what became of the store, for the log
 }
 
-const PART = 'the clone has only some of the folders', FAILED = 'the copy failed', LOST = 'missing since the command finished'
+const PART = 'the clone has only some of the folders', FAILED = 'the copy failed', LOST = 'missing since the command finished', UNFINISHED = 'an unfinished cleanup left part of it'
 
 // The first of these that a reading gives is the one said.
 const REASONS: SetupFallbackReason[] = ['copy', 'unshareable', 'branch-lockfile', 'old-base', 'start-lockfile', 'lockfile', 'stale', 'missing']
@@ -225,7 +234,7 @@ const REASON: Record<string, SetupFallbackReason> = { 'store-copy-failed': 'copy
 export function setupOf(out: string, w: WorktreeSetup): SetupResult {
   const r: SetupResult = { copied: [], skipped: [], shared: [], notShared: [], need: false }
   const lock = lockOf(w)
-  const WHY: Record<string, string> = { nolock: `no ${lock}`, differs: `${lock} differs from the clone's`, absent: 'not in the clone', stale: `not installed for its ${lock} in the clone`, failed: FAILED, tracked: 'tracked by git', missing: 'not in the clone', nested: 'another git repository', linked: 'behind a link in the worktree', part: PART, lost: LOST, unfinished: 'an unfinished cleanup left part of it' }
+  const WHY: Record<string, string> = { nolock: `no ${lock}`, differs: `${lock} differs from the clone's`, absent: 'not in the clone', stale: `not installed for its ${lock} in the clone`, failed: FAILED, tracked: 'tracked by git', missing: 'not in the clone', nested: 'another git repository', linked: 'behind a link in the worktree', part: PART, lost: LOST, unfinished: UNFINISHED }
   const because = (reason?: SetupFallbackReason) => { if (reason && (!r.reason || REASONS.indexOf(reason) < REASONS.indexOf(r.reason))) r.reason = reason }
   for (const line of out.split('\n')) {
     const [kind, how, ...rest] = line.trim().split(' ')
@@ -283,7 +292,7 @@ export function setupNote(r: SetupResult, w: WorktreeSetup): string | undefined 
   const todo = toSay(r, w)
   const lines = [
     ...(ready.length ? [`Worktree setup done by wherdr: ${ready.join('; ')}. Do not reinstall: run the install again only if ${lock} changes.`] : []),
-    ...(todo.length && !r.ran ? [`Not prepared: ${todo.map(x => `${x.path} (${x.why})`).join(', ')}: ${lock === 'package-lock.json' ? 'run npm ci first' : 'set it up first'}.`] : []),
+    ...(todo.length && !r.ran ? [`Not prepared: ${todo.map(x => `${x.path} (${x.why})`).join(', ')}: ${r.held ? 'look at what is in it before you reinstall' : lock === 'package-lock.json' ? 'run npm ci first' : 'set it up first'}.`] : []),
   ]
   return lines.length ? lines.join('\n') : undefined
 }
@@ -298,10 +307,26 @@ const needsClone = new Set<string>(), misses = new Map<string, number>()
 // Numbers the decisions (folders read as shared, or the command chosen instead), so that outcomes known late still count in that order.
 let decisions = 0
 
+// Removes what a cleanup cut short left of these folders, behind the guards of
+// the cleanup itself. Returned: why it must stay, but for a folder that only
+// could not be deleted, which the setup command may still replace.
+async function discardUnfinished(deps: Pick<CoreAdminDeps, 'call'>, on: string | undefined, repo: string, worktree: string, folders: string[], secs: () => number, inUse?: () => Promise<string | undefined>): Promise<string | undefined> {
+  const busy = await inUse?.()
+  if (busy) return busy
+  if (secs() <= 0) return 'no time was left for the cleanup'
+  const out = await exec(deps, on, REBUILDABLE_REMOVE_SCRIPT, [repo, worktree, '*', ...folders], undefined, Math.min(300, secs()))
+    .catch((e) => { if (outOfReach(e)) throw e; return { code: null, out: '' } })
+  if (out.code === 0) return
+  const kept = out.out.split('\n').filter(l => l.startsWith(REBUILDABLE_KEPT)).map(l => l.slice(REBUILDABLE_KEPT.length))
+  if (out.code !== 3 || !kept.length) return 'the cleanup did not finish'
+  return kept.filter(l => !l.startsWith(REBUILDABLE_CUT_SHORT)).join('; ') || undefined
+}
+
 // Runs the setup in a task's worktree. failed: why the worker may not start,
 // with the command's last output (the task then waits for the user). outcome: whether
 // this start shared its folders or ran the command instead, the decisions numbered in order.
-export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: string | undefined, repo: string, worktree: string, t: Template, own?: Store): Promise<{ log: string, note?: string, failed?: string } & ({ outcome: SetupOutcome, decided: number } | { outcome?: undefined })> {
+// inUse: why a terminal keeps the worktree in use, asked only before a removal.
+export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: string | undefined, repo: string, worktree: string, t: Template, own?: Store, inUse?: () => Promise<string | undefined>): Promise<{ log: string, note?: string, failed?: string } & ({ outcome: SetupOutcome, decided: number } | { outcome?: undefined })> {
   let outcome: SetupOutcome | undefined, decided = 0, theirs: SetupFallbackReason | undefined // theirs: why the install waited for was not kept
   const w = t.worktree ?? {}, command = w.command?.trim() ? w.command : undefined, folders = shareOf(w), share = folders.join('\n')
   const store = command && share && !overlaps(w) ? own : undefined
@@ -309,10 +334,10 @@ export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: str
   // One limit for all of it: copying, waiting for another start's install, installing, keeping it.
   const limit = command ? w.timeout ?? SETUP_TIMEOUT : '5m', until = Date.now() + durationSecs(limit) * 1000
   const left = () => (until - Date.now()) / 1000 // asked before each step on the machine
-  let copy = w.copy ?? [], waited = 0, stop = '', lacking = ''
+  let copy = w.copy ?? [], usual = '', waited = 0, stop = '', lacking = ''
   // Cut short (a time limit, an answer that never came), a reading says nothing sure:
   // once more, then the start stops there. Its machine out of reach: the caller's.
-  const look = async (mode = '') => {
+  const look = async (mode = usual) => {
     for (let tries = 0; tries < 2 && left() > 0; tries++) {
       const { out, code } = await exec(deps, on, SETUP_SCRIPT, [repo, worktree, lockOf(w), copy.join('\n'), share, store?.dir ?? '', made, own?.base ?? '', store?.fresh ? '1' : '', mode, own?.continues ? '1' : ''], undefined, Math.min(300, left()))
         .catch((e) => { if (outOfReach(e)) throw e; return { out: '', code: null } })
@@ -334,13 +359,23 @@ export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: str
     if (now) r = again(r, now)
     return !!now
   }
+  // What a cleanup cut short left goes first, or stays and is said; the rest is prepared as usual.
+  const unfinished = () => r.notShared.filter(x => x.why === UNFINISHED)
+  if (unfinished().length) {
+    const held = await discardUnfinished(deps, on, repo, worktree, unfinished().map(x => x.path), left, inUse)
+    if (await read() && unfinished().length) { usual = 'rest'; await read() }
+    if (held && unfinished().length) {
+      r.held = held
+      for (const x of unfinished()) x.why += `, kept: ${held}`
+    }
+  }
   // The command, then what it did not make from the clone. True when every folder is there.
   const run = async () => {
     if (left() <= 0) { stop = 'no time was left for the command'; return false }
     if (!outcome) decided = ++decisions // now, not at the reading before a wait for another start's install
     const clone = r.notShared.filter(x => x.why === PART || x.why === FAILED).map(x => x.path)
     // Part of the limit is for reading its output when it runs past it.
-    const ran = await exec(deps, on, RUN_SCRIPT, [worktree, command!, (w.share ?? clone).join('\n'), clone.join('\n')], undefined, left() - Math.min(5, left() / 5)).catch(() => ({ code: null, out: '' }))
+    const ran = await exec(deps, on, RUN_SCRIPT, [worktree, command!, (w.share ?? clone).join('\n'), clone.join('\n'), share], undefined, left() - Math.min(5, left() / 5)).catch(() => ({ code: null, out: '' }))
     // A launch can run twice (a partial clone). Keep one outcome, even if a later read replaces r.
     // A retry of a failed command on folders already there did not fail to share them.
     if (r.notShared.length && /^(started|run \d+ \d+)$/m.test(ran.out)) outcome ??= theirs ?? r.reason
@@ -368,7 +403,7 @@ export async function prepareWorktree(deps: Pick<CoreAdminDeps, 'call'>, on: str
   // Taken whole, not left by an earlier try: shared, even when a failed command still has to run again.
   const shares = () => { if (!r.notShared.length && r.shared.length && r.shared.every(x => !x.kept)) outcome ??= 'shared' }
   shares()
-  if (command && r.need) {
+  if (command && r.need && !r.held) {
     // With a folder there already, neither the store nor another's install is of use.
     const id = store && r.lock && !r.shared.length ? [on ?? '', store.dir, made, r.lock].join('\n') : ''
     let end: ((how: Made) => void) | undefined

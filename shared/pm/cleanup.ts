@@ -18,14 +18,15 @@ export const cleanupOf = (task: Task): Cleanup | undefined =>
 export const closedForRebuildableCleanup = (task: Task) =>
   !!task.step?.done && !task.stopped && !task.parked && !movingNow(task)
 
-// The done mark is the finish, not a later archive or a line added by cleanup itself.
+// The done mark is the finish, not a later archive or a line added by cleanup itself. Alone, it says
+// nothing: a task done before marks existed gets one from whatever writes it next.
 export function rebuildableDue(task: Task, policy: Project['rebuildableCleanup'], now: number): number | undefined {
   if (!policy?.days || !Number.isFinite(policy.since) || !ARCHIVE_DAYS.some(d => d === policy.days)
     || !closedForRebuildableCleanup(task) || task.cleanup?.done) return
   const since = task.step?.since
   if (since === undefined || !Number.isFinite(since)) return
-  const mark = task.marks?.at(-1)
-  if (mark?.done && Number.isFinite(mark.at) && mark.at >= since && mark.at >= policy.since && now - mark.at >= policy.days * 86_400_000) return mark.at
+  const [before, mark] = [task.marks?.at(-2), task.marks?.at(-1)]
+  if (before && !before.done && mark?.done && Number.isFinite(mark.at) && mark.at >= since && mark.at >= policy.since && now - mark.at >= policy.days * 86_400_000) return mark.at
 }
 
 // The steps that merge a task's PR, and whether one of them proved it merged.

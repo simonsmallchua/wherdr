@@ -2504,15 +2504,17 @@ freed); its branch task/WHR-9 stays, in use in* that folder).
 
 When **Remove rebuildable folders after** is on, a kept worktree can free
 space without losing its work. After the delay, the sweep can remove the
-folders named in *Folders to share* only if git ignores them and nothing is
-using the worktree. It leaves folders with tracked files, links in their path
-or overlapping mounts alone. A process the system does not let wherdr
+folders named in *Folders to share* only if git ignores all of them and nothing
+is using the worktree or its branch. It leaves folders with tracked files,
+another git repository, links in their path or overlapping mounts alone. A process the system does not let wherdr
 inspect does not hold the folders back. The task's log records what was kept
 and why, or what was removed with an estimate of its size when available. The
 worktree, branch, and other files stay. A later start runs the usual worktree
 setup to restore the missing folders. When a removal was cut short, that start
-deletes what is left of the folder and restores it whole; if it cannot, the
-setup command runs, or the worker is told the folder is not ready.
+deletes what is left of the folder, under the same conditions, and restores it
+whole. When the conditions keep the rest, the setup command does not run over it
+and the worker is told why the folder is not ready. A task finished before
+wherdr recorded when tasks end is never cleaned this way.
 
 ### Processes an agent leaves behind
 
