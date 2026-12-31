@@ -23,7 +23,8 @@ import type { Template } from '../../shared/pm/workflow'
 import type { CoreAdminDeps } from './coreCreate'
 import type { PmStore } from './pmStore'
 import { alfredView, noteTurn } from './pmCoordinator'
-import { hearsWakes, isGone, noteStopped, restCoordinators, startForWake } from './pmCoordinatorRest'
+import { isGone } from './coordinatorFirst'
+import { hearsWakes, noteStopped, restCoordinators, startForWake } from './pmCoordinatorRest'
 import { pushSend } from './push'
 import { projectNotificationAllowed } from './notificationRules'
 import { HerdrError } from './herdr'
@@ -31,6 +32,7 @@ import { projectOf, showIds } from '../../shared/pm/projectKey'
 import { coordinatorKey, handledBy } from '../../shared/pm/workspace'
 import { typingInto } from './terminalTurns'
 import { answerWake, noticeLines } from './pmReply'
+import { tellKeptNotes } from './cardOutcome'
 
 export interface WakeDeps extends CoreAdminDeps { store: PmStore, notify?: (title: string, body: string, project: string, wakeId: string) => Promise<unknown> }
 const newId = () => randomUUID().replace(/-/g, '').slice(0, 8)
@@ -180,6 +182,8 @@ export async function runNow(deps: WakeDeps, key: string, now = Date.now()) {
 
 export async function wakeTick(deps: WakeDeps, now = Date.now()) {
   const { store } = deps
+  // Alfred's too, with project management off.
+  await tellKeptNotes(deps)
   if (!(await store.enabled())) return []
   await noteStopped(deps, now)
   const reasons = await gather(deps, now)

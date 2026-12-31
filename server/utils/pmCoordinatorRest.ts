@@ -22,6 +22,7 @@ import type { ChatItem, Pane } from '../../shared/types'
 import { coreMachineConfigs, kindsOf, type CoreAdminDeps } from './coreCreate'
 import type { CoordinatorRecord, PmStore } from './pmStore'
 import { coordinatorUrls, isStarting, launchAlone, launchCoordinator, launchSettled, serverPort } from './pmCoordinator'
+import { coordinatorRuns, isGone } from './coordinatorFirst'
 import { mayHaveReached } from './coreHeld'
 import { HerdrError } from './herdr'
 import { VISIT_EVERY_MS, talkOf, wasVisited } from './pmTalk'
@@ -72,9 +73,6 @@ export async function visitedCoordinator(store: PmStore, terminal: string, at = 
   }
 }
 
-// herdr-core no longer knows the terminal.
-export const isGone = (e: unknown) => /not.?found|unknown terminal/i.test(`${(e as { kind?: string }).kind} ${(e as Error).message}`)
-
 // `terminal` ended at `at`: kept on its coordinator's record, the first time known (it replaces a guessed one, or a stop for idleness).
 const noteEnd = (store: PmStore, key: string, { guessed, ...end }: NonNullable<Coord['rested']>) =>
   store.updateCoordinator(key, f => (f?.terminal === end.terminal && (f.rested?.terminal !== end.terminal || ((f.rested.guessed || f.rested.idle) && !guessed)) ? { ...f, rested: { ...end, ...(guessed ? { guessed } : {}) } } : null))
@@ -120,20 +118,47 @@ export async function noteStopped(deps: Deps, now: number) {
 export const takenUp = (c: Coord | null | undefined) =>
   c?.terminal && c.ran && canResume(c.ran.program) && (!c.agent || c.agent.program === c.ran.program) ? { resume: true } : undefined
 
+// How long a message waits for the ones its start still has to type.
+const STARTING_MS = 30_000
+async function firstTyped(deps: Deps, key: string, terminal: string) {
+  const waits = async () => { const c = await deps.store.coordinator(key); return c?.terminal === terminal && !!c.undelivered?.queued }
+  for (const end = Date.now() + STARTING_MS; await waits(); await new Promise(r => setTimeout(r, deps.pollMs ?? 500)))
+    if (Date.now() >= end) throw new HerdrError('busy', 'The coordinator is still starting: nothing was sent. Try again in a moment.')
+}
+
+// `text` to the coordinator, whether it runs or not: typed, or given to its start ('started'). start: makes it, calling
+// `check` once no other start or stop of it is under way: one that runs by then gets the text instead.
+export async function sendOrStart(deps: Deps, key: string, text: string, start: (c: Coord | null, check: () => Promise<void>) => Promise<unknown>, before?: () => Promise<unknown>): Promise<'sent' | 'started'> {
+  const runs = new Error('It runs')
+  const check = async () => {
+    const terminal = (await deps.store.coordinator(key))?.terminal
+    if (terminal && await coordinatorRuns(deps, terminal)) throw runs
+  }
+  for (;;) {
+    if (await sendToRunning(deps, key, text, before)) return 'sent'
+    const was = await deps.store.coordinator(key)
+    try { await start(was, check); return 'started' }
+    catch (e) {
+      if (e === runs) continue
+      if (was) await keepStopped(deps.store, was)
+      throw e
+    }
+  }
+}
+
 // Types `text` into the coordinator while it runs; false: it does not, nothing was typed. A start or a stop under way is
 // waited for, and one that ends while the text waits its turn is looked at again. before: run just before each try.
-export async function sendToRunning(deps: Deps, key: string, text: string, before?: () => Promise<unknown>): Promise<boolean> {
+async function sendToRunning(deps: Deps, key: string, text: string, before?: () => Promise<unknown>): Promise<boolean> {
   for (;;) {
     await launchSettled(key)
     const terminal = (await deps.store.coordinator(key))?.terminal
-    // A shell kept across a herdr-core restart is no coordinator.
-    const runs = async () => !!terminal && await deps.call<CoreTerminal>('terminal.get', { terminal }, 3000).then(programRuns, () => false)
-    if (!(await runs())) return false
+    if (!terminal || !(await coordinatorRuns(deps, terminal))) return false
+    await firstTyped(deps, key, terminal)
     try {
       await before?.()
       await deps.call('terminal.send', { terminal, text }, 30000)
       return true
-    } catch (e) { if (mayHaveReached(e) || await runs()) throw e }
+    } catch (e) { if (mayHaveReached(e) || await coordinatorRuns(deps, terminal).catch(() => true)) throw e }
   }
 }
 
@@ -227,7 +252,7 @@ const heardIn = (items: ChatItem[], from: number) => items
 interface Ending { terminal: string, pane: Pane, from: number, items: ChatItem[], idle: boolean, still: (c: Coord) => boolean, log: string }
 
 // Ends it, as Stop the coordinator does. No start of it runs meanwhile, and wherdr's own messages wait their turn: sent
-// before, they keep it up; after, they go to the conversation taken up again (sendToRunning). 'late': a message from
+// before, they keep it up; after, they go to the conversation taken up again (sendOrStart). 'late': a message from
 // outside wherdr came between the last look and the end.
 const endAtRest = (deps: Deps, key: string, { terminal, pane, from, items, idle, still, log }: Ending) => launchAlone(key, async (): Promise<'no' | 'ended' | 'late'> => {
   const { store } = deps, at = Date.now()

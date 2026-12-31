@@ -10,7 +10,7 @@ const change = { argv: ['project', 'guards', 'WEB'], lines: ['guards: merge → 
 // Alfred's record, its terminal running or not; what wherdr types into it.
 function setup(running: boolean) {
   const rec = { project: MAIN, tokenHash: '', terminal: 'term-1' } as { project: string, tokenHash: string, terminal: string, cards?: UiCard[], cardNotes?: string[], turn?: { kind: string } }
-  const store = { coordinator: async () => rec, coordinators: async () => [rec], saveCoordinator: async (r: typeof rec) => { Object.keys(rec).forEach(k => delete (rec as never)[k]); Object.assign(rec, r) } }
+  const store = { coordinator: async () => rec, coordinators: async () => [rec], saveCoordinator: async (r: typeof rec) => { Object.keys(rec).forEach(k => delete (rec as never)[k]); Object.assign(rec, r) }, updateCoordinator: async (_k: string, change: (c: typeof rec) => typeof rec | null) => { const n = change({ ...rec }); if (n) await store.saveCoordinator(n); return n } }
   const sent: string[] = []
   const call = vi.fn(async (method: string, p: { text?: string }) => {
     if (method === 'terminal.get') return { state: running ? 'running' : 'finished' }

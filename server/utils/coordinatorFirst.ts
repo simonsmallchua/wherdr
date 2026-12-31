@@ -25,16 +25,16 @@ const log = (deps: FirstDeps, key: string, text: string) => deps.store.logProjec
 
 // The record of this conversation only: a later start replaced it otherwise.
 async function mark(deps: FirstDeps, key: string, address: string, undelivered?: Undelivered) {
-  const rec = await deps.store.coordinator(key)
-  if (!rec || rec.terminal !== address || (!undelivered && !rec.undelivered)) return
-  const { undelivered: _old, ...rest } = rec
-  await deps.store.saveCoordinator({ ...rest, ...(undelivered ? { undelivered } : {}) })
+  await deps.store.updateCoordinator(key, (rec) => {
+    if (rec?.terminal !== address || (!undelivered && !rec.undelivered)) return null
+    const { undelivered: _old, ...rest } = rec
+    return { ...rest, ...(undelivered ? { undelivered } : {}) }
+  })
 }
 
 // Still queued: what is left to type, kept on its record (a restart delivers it).
 async function left(deps: FirstDeps, key: string, address: string, texts: string[]) {
-  const rec = await deps.store.coordinator(key)
-  if (rec?.terminal === address && rec.undelivered?.queued) await deps.store.saveCoordinator({ ...rec, undelivered: { ...rec.undelivered, texts } })
+  await deps.store.updateCoordinator(key, rec => (rec?.terminal === address && rec.undelivered?.queued ? { ...rec, undelivered: { ...rec.undelivered, texts } } : null))
 }
 
 // What a record's start would still type: queued, not given up.
@@ -114,14 +114,26 @@ export async function startTurn(deps: Pick<FirstDeps, 'startGapMs'>): Promise<()
   return done
 }
 
+// herdr-core no longer knows the terminal.
+export const isGone = (e: unknown) => /not.?found|unknown terminal/i.test(`${(e as { kind?: string }).kind} ${(e as Error).message}`)
+
+// Does a coordinator's terminal run it? Only an ended or forgotten one is a no (a shell kept across a herdr-core
+// restart is no coordinator): no answer is an error, never a reason to start a second one in its place.
+export async function coordinatorRuns(deps: Pick<CoreAdminDeps, 'call'>, terminal: string) {
+  try { return programRuns(await deps.call<CoreTerminal>('terminal.get', { terminal }, 3000)) }
+  catch (e) {
+    if (isGone(e)) return false
+    throw new HerdrError('unreachable', 'The coordinator did not answer: nothing was sent. Try again in a moment.')
+  }
+}
+
 // Send again: the messages not delivered, queued again to its running conversation; its
 // session ended (or never came up): `restart` starts a new one, which takes them
 // (startCoordinator replays a record's undelivered messages at any start).
 export async function resendFirst(deps: FirstDeps, key: string, restart: () => Promise<unknown>) {
   const rec = await deps.store.coordinator(key)
   if (!rec?.undelivered || rec.undelivered.queued) throw new HerdrError('not_found', 'No first message waits to be sent again')
-  const t = !rec.terminal ? null : await deps.call<CoreTerminal>('terminal.get', { terminal: rec.terminal }, 3000).catch(() => null)
-  if (!rec.terminal || !programRuns(t)) return restart().then(() => ({ restarted: true, queued: rec.undelivered!.texts.length }))
+  if (!rec.terminal || !(await coordinatorRuns(deps, rec.terminal))) return restart().then(() => ({ restarted: true, queued: rec.undelivered!.texts.length }))
   const { undelivered, ...rest } = rec
   await deps.store.saveCoordinator({ ...rest, undelivered: queuedFirst(undelivered.texts, undelivered.user) })
   void deliverFirst(deps, key, rec.terminal!, undelivered.texts, undefined, false, undelivered.user)

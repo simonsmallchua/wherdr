@@ -10,7 +10,7 @@ import { shownTaskId } from '../../shared/pm/projectKey'
 import { mayHaveReached } from './coreHeld'
 import { userWroteTo } from './pmFinish'
 import { noteTurn, startCoordinator, type CoordinatorUrls } from './pmCoordinator'
-import { sendToRunning, takenUp } from './pmCoordinatorRest'
+import { sendOrStart, takenUp } from './pmCoordinatorRest'
 import { noteBack } from './pmStall'
 import type { CoreAdminDeps } from './coreCreate'
 import type { PmStore } from './pmStore'
@@ -81,7 +81,8 @@ async function toCoordinator(deps: Deps, project: string, msg: string, said: str
   // A member's task: its workspace's coordinator.
   const key = coordinatorKey(project, await deps.store.projects())
   const wrote = async () => userWroteTo(deps.store, (await deps.store.coordinator(key))?.terminal)
-  if (await sendToRunning(deps, key, msg).catch(async (e) => { if (mayHaveReached(e)) await wrote(); throw e })) await wrote()
-  else await startCoordinator(deps, key, takenUp(await deps.store.coordinator(key)) ?? {}, urls, [msg], undefined, true)
+  const how = await sendOrStart(deps, key, msg, (c, check) => startCoordinator(deps, key, takenUp(c) ?? {}, urls, [msg], undefined, true, check))
+    .catch(async (e) => { if (mayHaveReached(e)) await wrote(); throw e })
+  if (how === 'sent') await wrote()
   await noteTurn(deps.store, key, 'user', said)
 }

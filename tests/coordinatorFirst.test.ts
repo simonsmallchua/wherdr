@@ -69,6 +69,16 @@ describe('first messages of coordinators', () => {
     await expect(resendFirst(g.deps, 'D', restarted)).rejects.toThrow('No first message')
   })
 
+  it('Send again with no answer from herdr-core starts nothing in place of a session that may run', async () => {
+    const f = fake({ N: 0 }, [], ['N']), restart = vi.fn(async () => {})
+    f.recs.get('N')!.undelivered = { texts: ['hi'], why: 'it was not ready', at: 1 }
+    await expect(resendFirst(f.deps, 'N', restart)).rejects.toMatchObject({ code: 'unreachable' })
+    expect(restart).not.toHaveBeenCalled()
+    expect(f.recs.get('N')!.undelivered).toMatchObject({ texts: ['hi'] })
+    expect(await resendFirst(f.deps, 'N', restart)).toEqual({ queued: 1 })
+    await expect.poll(() => f.sent).toEqual([['N', 'hi']])
+  })
+
   it('a send core did not confirm is never typed again: not delivered, left to Send again', async () => {
     const f = fake({ E: 0 })
     const call = f.deps.call
@@ -150,8 +160,8 @@ describe('first messages of coordinators', () => {
   it('queued messages stay on the record until typed; after a restart the rest is typed, or given up', async () => {
     // Its record says what is left once the first one is typed, then nothing.
     const f = fake({ C: 0 }), saved: unknown[] = []
-    const save = f.deps.store.saveCoordinator
-    f.deps.store.saveCoordinator = async (c) => { saved.push(c.undelivered?.texts); return save(c) }
+    const update = f.deps.store.updateCoordinator
+    f.deps.store.updateCoordinator = async (k, change) => { const c = await update(k, change); if (c) saved.push(c.undelivered?.texts); return c }
     f.recs.get('C')!.undelivered = queuedFirst(['one', 'two'])
     expect(await deliverFirst(f.deps, 'C', 'C', ['one', 'two'])).toBe('sent')
     expect(saved).toEqual([['two'], undefined])

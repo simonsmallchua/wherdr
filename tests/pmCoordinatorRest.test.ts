@@ -10,7 +10,10 @@ import { coordinatorStopped, leftOpen, restCoordinators, stopTerminal, visitedCo
 import { resumeCoordinators } from '../server/utils/pmCoordinatorResume'
 import { wakeIncidents } from '../server/utils/pmRecovery'
 import { askCoordinator } from '../server/utils/pmReport'
-import { noteTurn, startCoordinator } from '../server/utils/pmCoordinator'
+import { runAlfredCommand } from '../server/utils/alfredCli'
+import { tellCardOutcome } from '../server/utils/cardOutcome'
+import { deliverFirst } from '../server/utils/coordinatorFirst'
+import { ALFRED_TOKEN_FILE, issueAlfredToken, noteTurn, startCoordinator } from '../server/utils/pmCoordinator'
 import { userRepliedTo } from '../server/utils/pmReply'
 import { chatPolled, forgetTalk, onVisit, userWrote } from '../server/utils/pmTalk'
 import { HerdrError } from '../server/utils/herdr'
@@ -564,11 +567,11 @@ describe('it is not stopped', () => {
 })
 
 describe('its other starts', () => {
-  const asked = async () => {
-    const task = await store.addTask({ project: 'CO', title: 'Fix', type: 'feature' })
+  const asked = async (d = deps(), project = 'CO') => {
+    const task = await store.addTask({ project, title: 'Fix', type: 'feature' })
     const plan = company.taskTypes.feature!.steps, at = plan.findIndex(s => s.holder === 'coordinator')
     await store.saveTask({ ...task, state: 'working', step: { at, started: true, since: 1, proofs: {}, rounds: {}, yourTurn: { reason: 'timeout', badge: 'over 90m' } } })
-    await askCoordinator(deps(), task.id, urls)
+    await askCoordinator(d, task.id, urls)
   }
 
   it('your message about a task starts it: it is yours, and stays up', async () => {
@@ -592,6 +595,108 @@ describe('its other starts', () => {
     expect(runs).toHaveLength(1)
     expect(sent).toHaveLength(1)
     expect(killed).toEqual([])
+  })
+
+  // herdr-core does not say in time what runs.
+  const silent = (d: WakeDeps): WakeDeps => ({ ...d, call: (async (m: string, p: object, ms: number) => { if (m === 'terminal.get') throw new HerdrError('timeout', 'no answer'); return d.call(m, p, ms) }) as WakeDeps['call'] })
+  it('herdr-core not answering is no stopped coordinator: nothing is started or ended, and the message is refused', async () => {
+    terminals['host/t1'] = { state: 'live' }
+    await expect(asked(silent(deps()))).rejects.toMatchObject({ code: 'unreachable' })
+    expect([runs, killed, sent]).toEqual([[], [], []])
+    expect(await rec()).not.toHaveProperty('wroteAt')
+  })
+
+  it('two messages at once to a stopped one: one start, which gets both', async () => {
+    await Promise.all([asked(), asked()])
+    expect(runs).toHaveLength(1)
+    expect(killed).toEqual([])
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+    expect(sent.map(s => /^Check where (CO-\d)/.exec(s)?.[1]).sort()).toEqual(['CO-1', 'CO-2'])
+  })
+
+  it('a message while its start still has one to type waits for that one', async () => {
+    pane = { status: 'working' }
+    await asked()
+    const second = asked()
+    await new Promise(r => setTimeout(r, 30))
+    expect(sent).toEqual([])
+    pane = {}
+    await second
+    expect(sent.map(s => /^Check where (CO-\d)/.exec(s)?.[1])).toEqual(['CO-1', 'CO-2'])
+  })
+
+  it('a start that fails refuses the message and keeps the conversation: the next try takes it up again', async () => {
+    runError = new HerdrError('offline', 'offline')
+    await expect(asked()).rejects.toMatchObject({ code: 'offline' })
+    expect(await rec()).toMatchObject({ terminal: 'host/t1', ran: { program: 'claude' } })
+    runError = null
+    await asked()
+    expect(runs).toEqual([expect.stringContaining('--continue')])
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+  })
+
+  // Alfred's own command, as he runs it.
+  const tells = async (texts: string[], key: string, d = deps()) => {
+    await store.saveCoordinator({ project: MAIN, tokenHash: 'm', terminal: 'host/m', ran: { program: 'claude' } })
+    await issueAlfredToken(store, dir)
+    const token = (await fs.readFile(path.join(dir, ALFRED_TOKEN_FILE), 'utf8')).trim()
+    return Promise.allSettled(texts.map(x => runAlfredCommand({ ...d, urls } as unknown as Parameters<typeof runAlfredCommand>[0], token, { argv: ['tell', key, x] })))
+  }
+  it.each([
+    ['a project\'s, stopped', 'CO', false], ['a project\'s, running', 'CO', true],
+    ['a workspace\'s, stopped', 'API', false], ['a workspace\'s, running', 'API', true],
+  ])('a message about a task and two from Alfred at once, %s: one session, each message once', async (_, key, live) => {
+    if (key === 'API') await member()
+    if (live) terminals['host/t1'] = { state: 'live' }
+    const told = tells(['first', 'second'], key)
+    await Promise.all([asked(deps(), key), told])
+    expect((await told).map(r => r.status)).toEqual(['fulfilled', 'fulfilled'])
+    await vi.waitFor(() => expect(sent).toHaveLength(3))
+    for (const part of ['Check where', 'From Alfred: first', 'From Alfred: second']) expect(sent.filter(s => s.includes(part)), part).toHaveLength(1)
+    expect(runs).toHaveLength(live ? 0 : 1)
+    expect(killed).toEqual([])
+    expect(await rec()).toMatchObject({ terminal: live ? 'host/t1' : 'host/t11' })
+    expect(await rec()).not.toHaveProperty('undelivered')
+  })
+
+  it.each([['a project\'s', 'CO'], ['a workspace\'s', 'API']])('no answer from herdr-core refuses each of them, %s, and says why', async (_, key) => {
+    if (key === 'API') await member()
+    terminals['host/t1'] = { state: 'live' }
+    const d = silent(deps())
+    const all = [...await tells(['first', 'second'], key, d), ...await Promise.allSettled([asked(d, key)])]
+    for (const r of all) expect(r).toMatchObject({ status: 'rejected', reason: { code: 'unreachable', message: expect.stringContaining('nothing was sent') } })
+    expect([runs, killed, sent]).toEqual([[], [], []])
+  })
+
+  it.each([MAIN, 'CO'])('what the user did with two cards of %s at once, unanswered: told once it answers, each once', async (key) => {
+    terminals = { 'host/m': { state: 'live' }, 'host/t1': { state: 'live' } }
+    await store.saveCoordinator({ project: MAIN, tokenHash: 'm', terminal: 'host/m', ran: { program: 'claude' } })
+    await Promise.all(['Applied: one', 'Cancelled: two'].map(x => tellCardOutcome(silent(deps()), key, x)))
+    expect(sent).toEqual([])
+    pane = { status: 'working' }
+    await wakeTick(deps())
+    expect(sent).toEqual([])
+    pane = {}
+    await wakeTick(deps())
+    await wakeTick(deps())
+    expect(sent).toEqual([expect.stringMatching(/Applied: one.*Cancelled: two|Cancelled: two.*Applied: one/)])
+    expect(await store.coordinator(key)).toMatchObject({ turn: { kind: 'card' } })
+    expect(await store.coordinator(key)).not.toHaveProperty('cardNotes')
+    expect(runs).toEqual([])
+  })
+
+  it('a start\'s last note of its message never puts its old terminal back on the record of a newer start', async () => {
+    let read: (() => void) | undefined, go: (() => void) | undefined
+    const seen = new Promise<void>(r => (read = r)), wait = new Promise<void>(r => (go = r))
+    await store.saveCoordinator({ ...(await rec()), undelivered: { texts: ['x'], why: 'not typed yet', at: 1, queued: true } })
+    terminals['host/t1'] = { state: 'live' }
+    const slow = { ...store, coordinator: async (k: string) => { const c = await store.coordinator(k); read!(); await wait; return c } }
+    const over = deliverFirst({ ...deps(), store: slow } as unknown as Parameters<typeof deliverFirst>[0], 'CO', 'host/t1', ['x'])
+    await Promise.race([seen, over])
+    await store.saveCoordinator({ ...(await rec()), terminal: 'host/t2' })
+    go!()
+    await over
+    expect((await rec()).terminal).toBe('host/t2')
   })
 
   it('a restart\'s resume leaves the start the user made meanwhile alone', async () => {

@@ -16,7 +16,7 @@ import { allowedMachines, cleanProjectInput, cleanProjectUpdate, machinesOf } fr
 import { keyClash, projectOf as findProject, shownKey } from '../../shared/pm/projectKey'
 import { HerdrError } from './herdr'
 import { alfredTokenOk, appendCoordinatorMemory, coordinatorsView, noteTurn, saveWorkflowProposal, startCoordinator, v2Projects, type CoordinatorUrls } from './pmCoordinator'
-import { sendToRunning, takenUp } from './pmCoordinatorRest'
+import { sendOrStart, takenUp } from './pmCoordinatorRest'
 import type { V2Candidate } from './v2Board'
 import { noTemporary, type CoreAdminDeps } from './coreCreate'
 import { resendFirst } from './coordinatorFirst'
@@ -333,13 +333,12 @@ async function alfredCommand(deps: Deps, argv: unknown, input: unknown, card?: s
       const text = `From ${ALFRED}${turn?.kind === 'user' ? ', for the user' : ''}: ${said}`
       const relayedAt = (await store.coordinator(p.key))?.relayedAt
       const note = () => noteTurn(store, p.key, turn?.kind === 'user' ? 'relay' : 'wake', turn?.said)
-      // Refused, nothing typed: its open questions stay open (pmFinish.ts).
-      const started = !(await sendToRunning(deps, p.key, text, note).catch(async (e) => { if (!mayHaveReached(e)) await store.updateCoordinator(p.key, f => f && { ...f, relayedAt }); throw e }))
       // Not running: its conversation taken up again (or a first one) with the message, typed once it is ready (coordinatorFirst.ts).
-      if (started) {
-        await startCoordinator(deps, p.key, takenUp(await store.coordinator(p.key)) ?? await projectAgent(p.key), deps.urls, [text])
-        await note()
-      }
+      const start = async (c: Awaited<ReturnType<PmStore['coordinator']>>, check: () => Promise<void>) =>
+        startCoordinator(deps, p.key, takenUp(c) ?? await projectAgent(p.key), deps.urls, [text], undefined, false, check)
+      // Refused, nothing typed: its open questions stay open (pmFinish.ts).
+      const started = await sendOrStart(deps, p.key, text, start, note).catch(async (e) => { if (!mayHaveReached(e)) await store.updateCoordinator(p.key, f => f && { ...f, relayedAt }); throw e }) === 'started'
+      if (started) await note()
       await store.logProject(p.key, { by: ALFRED, text: `told the coordinator: ${said.slice(0, 300)}`, ...(turn?.said ? { said: turn.said } : {}) })
       return { told: p.key, ...(started ? { started: `its coordinator was not running: started on ${machineName(p.machine)}, the message goes once it is ready` } : {}), next: `Read its answer later with wherdr alfred last ${p.key}` }
     }
