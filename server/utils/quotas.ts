@@ -42,6 +42,7 @@ import { fmt } from '../../shared/message'
 import { type KnownWeek, type WeekReading, codexWeekWindow } from '../../shared/codexStatus'
 import { limitState, STALE_MS } from '../../shared/quotaLimit'
 import { decodeCodexLimits, mayRefresh, noteAsked, runCodexLimits } from './codexLimitsRead'
+import type { OmpReading } from './ompQuotas'
 
 // What a quota reading needs of a machine (core's machines, coreQuotaMachines.ts).
 export type QuotaMachine = Pick<Machine, 'key' | 'label' | 'local' | 'status' | 'home' | 'fs' | 'exec'>
@@ -51,7 +52,7 @@ const coreMachines = async () => coreQuotaMachines((await import('./coreAdminDep
 const coreMachineKeys = async () => coreQuotaMachineKeys((await import('./coreAdminDeps')).coreAdminDeps())
 
 const TTL = 30000
-let cache: { at: number, q: Quotas } | null = null
+let cache: { at: number, q: Quotas, identities: Map<string, string> } | null = null
 let readVersion = 0
 
 type Json = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -925,12 +926,38 @@ export async function readQuotas(force = false): Promise<Quotas> {
   const q = mergeQuotas(readings, await readAccountNames())
   // A slow older poll must not replace a newer completed snapshot.
   if (version === readVersion) {
-    cache = { at: Date.now(), q }
+    cache = { at: Date.now(), q, identities: verifiedAccounts(q, readings) }
     await recordReadings(pacingEntries(q, readings.map(r => ({ ...r, claude: r.kept.claude ? null : r.claude, codex: r.kept.codex ? null : r.codex })))).catch((e: NodeJS.ErrnoException) => {
       console.warn(new Date().toISOString(), 'Pacing log write failed', { code: typeof e?.code === 'string' ? e.code : 'unknown' })
     })
   }
   return q
+}
+
+// A public account key can be shortened, inferred from reset times or based
+// on an earlier login. Only current fingerprints prove a display match, and
+// every machine in a shared block must agree.
+function verifiedAccounts(q: Quotas, readings: Parameters<typeof mergeQuotas>[0]) {
+  const identities = new Map<string, string>()
+  for (const a of q.accounts ?? []) {
+    const ids = a.machines.map(key => readings.find(r => r.key === key)?.[a.program]?.account)
+    const id = ids[0]
+    if (id && ids.every(other => other === id)) identities.set(`${a.program}:${id}`, a.key)
+  }
+  return identities
+}
+
+// Only the home endpoint adds this overlay. Never change the snapshot used
+// by pacing, the reviewer queue or the reading log.
+export async function homeQuotaSnapshot(readings: readonly OmpReading[]): Promise<Quotas> {
+  const q = await readQuotas()
+  if (!readings.length) return q
+  const identities = cache?.q === q ? cache.identities : undefined
+  const omp = readings.map(({ agent, q, fingerprint }) => {
+    const account = fingerprint && identities?.get(`${agent}:${fingerprint}`)
+    return account ? { agent, q, account } : { agent, q }
+  })
+  return { ...q, omp }
 }
 
 // The machine of a key (install route).

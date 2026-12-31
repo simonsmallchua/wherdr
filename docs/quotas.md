@@ -19,6 +19,12 @@ account record, copied by wherdr's status line (the plan name only); with an old
 a 5-hour bar is only kept for an account that reported one within its last 5 hours. A machine whose account is unknown (Claude on API billing, an older
 reading without an account key) keeps a block of its own, titled with the machine's name.
 
+- **Optional omp readings**: set `WHERDR_OMP_QUOTAS=1` on just the server that should run
+  `omp usage --json`. While **Show quotas** is on, it checks every ten minutes for Claude
+  and Z.AI/GLM (5 hours and week) and Codex (week). When the account is verified, Home
+  shows the newer reading; otherwise the omp row stays separate. A failed check leaves
+  the last reading and its age in place. These readings never affect pacing or reviewer
+  fallback. No remote machine needs omp installed.
 - **Codex**: nothing to do, Codex writes its limits in its session files. Machines on different
   Codex accounts get one block each (told apart by a short hash of the account ID found in the
   session files; `~/.codex/auth.json` is never read). Codex only writes that account ID in

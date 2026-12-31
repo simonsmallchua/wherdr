@@ -86,6 +86,55 @@ describe('quota split (top / machines)', () => {
   })
 })
 
+describe('omp home readings', () => {
+  const native = { five: five(60), week: null, at: 20, credits: { balance: 10, unlimited: false } }
+  const reading = { five: null, week: { ...five(15), minutes: 10080 }, at: 30 }
+  const account = 'codex:aaaa1111'
+
+  it('replaces a verified shared account as a whole only for a newer reading', () => {
+    const q: Quotas = {
+      claude: null, codex: native, accounts: [{ key: account, program: 'codex', machines: [''] }],
+      omp: [{ agent: 'codex', account, q: reading }],
+    }
+    expect(quotaRows(q)).toEqual([{ key: 'codex', agent: 'codex', q: reading, omp: true }])
+    expect(q.codex).toEqual({ five: five(60), week: null, at: 20, credits: { balance: 10, unlimited: false } })
+    for (const at of [19, 20]) {
+      expect(quotaRows({ ...q, omp: [{ agent: 'codex', account, q: { ...reading, at } }] }))
+        .toEqual([{ key: 'codex', agent: 'codex', q: native }])
+    }
+  })
+
+  it('keeps unknown and nonmatching readings separate, including GLM on machine tabs', () => {
+    const q: Quotas = {
+      claude: native, codex: native, accounts: [{ key: account, program: 'codex', machines: [''] }],
+      omp: [{ agent: 'glm', q: reading }, { agent: 'claude', q: reading }, { agent: 'codex', account: 'codex:bbbb2222', q: reading }],
+    }
+    const rows = tabQuotaRows(quotaRows(q), [])
+    expect(rows.map(r => [r.agent, r.q.at])).toEqual([['claude', 20], ['claude', 30], ['codex', 20], ['codex', 30], ['glm', 30]])
+    expect(new Set(rows.map(r => r.key)).size).toBe(5)
+    expect(quotaRows(q, ['claude', 'glm']).map(r => r.agent)).toEqual(['codex', 'codex'])
+    expect(quotaRows(q, ['omp']).map(r => r.q.at)).toEqual([20, 20])
+  })
+
+  it('updates only the matching machine account and leaves unmatched omp rows at the top', () => {
+    const q: Quotas = {
+      claude: null, codex: native,
+      codexAccounts: [
+        { ...native, key: account, name: 'Work', machines: [{ key: '', label: 'Local' }] },
+        { ...native, key: 'codex:bbbb2222', machines: [{ key: 'b', label: 'Laptop' }] },
+      ],
+      omp: [{ agent: 'codex', account, q: reading }, { agent: 'glm', q: native }],
+    }
+    expect(quotaRows(q).map(r => r.agent)).toEqual(['glm'])
+    const local = machineQuotaRows(q, '')
+    expect(local).toEqual([{ key: 'codex:', agent: 'codex', account, name: 'Work', q: reading, omp: true }])
+    expect(tabQuotaRows(quotaRows(q), local).map(r => r.agent)).toEqual(['codex', 'glm'])
+    expect(machineQuotaRows(q, 'b')[0]!.q).toEqual(native)
+    expect(machineQuotaRows(q, '', ['omp'])[0]!.q).toEqual(native)
+    expect(machineQuotaRows(q, '', ['codex'])).toEqual([])
+  })
+})
+
 describe('reset time', () => {
   const now = new Date(2026, 8, 26, 20, 0).getTime() // samedi 20:00 (heure locale)
   const w = (at: Date | null) => ({ used: 10, resetsAt: at ? at.getTime() : null, minutes: 300 })

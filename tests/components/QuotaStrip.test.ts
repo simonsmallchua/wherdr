@@ -47,6 +47,26 @@ describe('QuotaStrip', () => {
     expect(claude.classes()).not.toContain('stale')
   })
 
+  it('distinguishes omp readings, shows GLM age and automatic refresh, and follows left/used', async () => {
+    quotaNow.value = now
+    const w = await mountSuspended(QuotaStrip, { props: { rows: [
+      { key: 'glm', agent: 'glm', omp: true, q: { five: win(75, 60, 300), week: win(10, -30, 10080), at: now - 2 * 3600000 } },
+      { key: 'omp:codex', agent: 'codex', omp: true, q: { five: null, week: win(30, 300, 10080), at: now } },
+    ] } })
+    const [glm, codex] = w.findAll('.quota-row')
+    expect(glm!.find('.quota-who').text()).toContain('GLM')
+    expect(glm!.find('.quota-who').attributes('title')).toContain('Z.AI/GLM')
+    expect(glm!.find('.quota-who small').text()).toBe('2 h')
+    expect(glm!.find('.quota-tip').text()).toBe('Last read 2 h ago: omp checks automatically every 10 minutes')
+    expect(codex!.find('.quota-who').text()).toContain('omp')
+    expect(codex!.find('.quota-wide b').text()).toBe('70% left')
+    expect(glm!.find('.quota-top b').text()).toBe('25% left')
+    quotaDisplay.value = 'used'
+    await w.vm.$nextTick()
+    expect(glm!.find('.quota-top b').text()).toBe('75% used')
+    expect(codex!.find('.quota-bar i').attributes('style')).toContain('width: 30%')
+  })
+
   it('shows the urgency, the old reading and the reset since the reading', async () => {
     quotaNow.value = now
     const w = await mountSuspended(QuotaStrip, { props: { rows: rows() } })

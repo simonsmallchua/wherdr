@@ -1,2 +1,4 @@
-// Usage quotas of the Claude and Codex accounts (see utils/quotas.ts).
-export default defineApi(() => readQuotas())
+import { ompReadings } from '../utils/ompQuotas'
+import { homeQuotaSnapshot } from '../utils/quotas'
+
+export default defineApi(() => homeQuotaSnapshot(ompReadings()))

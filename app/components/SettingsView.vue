@@ -491,7 +491,7 @@ onMounted(() => {
               <USwitch v-model="countersOn" size="xl" />
             </label>
             <label class="settings-toggle">
-              <span><b>{{ t('Show quotas') }}</b><small>{{ t('Show Claude and Codex quotas on the home screen.') }}</small></span>
+              <span><b>{{ t('Show quotas') }}</b><small>{{ t('Show account usage limits on the home screen.') }}</small></span>
               <USwitch v-model="quotasOn" size="xl" />
             </label>
             <label class="settings-toggle">

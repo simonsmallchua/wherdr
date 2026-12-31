@@ -219,8 +219,17 @@ export const CODEX_FINISH: { after: number, item: ChatItem | null, activity?: st
 
 export function quotas(now: number): Quotas {
   return {
-    claude: { five: { used: 34, resetsAt: now + 132 * 60_000, minutes: 300 }, week: { used: 21, resetsAt: now + 3.4 * 86400_000, minutes: 10080 }, at: now },
-    codex: { five: { used: 12, resetsAt: now + 247 * 60_000, minutes: 300 }, week: { used: 46, resetsAt: now + 1.8 * 86400_000, minutes: 10080 }, at: now },
+    claude: { five: { used: 34, resetsAt: now + 132 * 60_000, minutes: 300 }, week: { used: 21, resetsAt: now + 3.4 * 86400_000, minutes: 10080 }, at: now - 3600_000 },
+    codex: { five: { used: 12, resetsAt: now + 247 * 60_000, minutes: 300 }, week: { used: 46, resetsAt: now + 1.8 * 86400_000, minutes: 10080 }, at: now - 3600_000 },
+    accounts: [
+      { program: 'claude', key: 'claude:11112222', machines: [''] },
+      { program: 'codex', key: 'codex:33334444', machines: [''] },
+    ],
+    omp: [
+      { agent: 'claude', account: 'claude:11112222', q: { five: { used: 37, resetsAt: now + 132 * 60_000, minutes: 300 }, week: { used: 23, resetsAt: now + 3.4 * 86400_000, minutes: 10080 }, at: now - 120_000 } },
+      { agent: 'codex', account: 'codex:33334444', q: { five: null, week: { used: 51, resetsAt: now + 1.8 * 86400_000, minutes: 10080 }, at: now - 180_000 } },
+      { agent: 'glm', q: { five: { used: 17, resetsAt: now + 83 * 60_000, minutes: 300 }, week: { used: 42, resetsAt: now + 4 * 86400_000, minutes: 10080 }, at: now - 240_000 } },
+    ],
   }
 }
 
