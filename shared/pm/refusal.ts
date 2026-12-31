@@ -85,6 +85,9 @@ export function thrownReason(e: unknown): string {
 export function turnText(c: ToldOf & { yourTurn?: string, state?: StepState }): string | undefined {
   const y = c.state?.yourTurn
   if (!c.yourTurn || y?.reason !== 'action' || !y.error || !y.badge.endsWith(`: ${y.error}`)) return c.yourTurn
+  // Another reason comes first on the card (cardOf): said as it is. Only the label is compared, the ids in the error may be shown differently.
+  const label = y.badge.slice(0, -(y.error.length + 1))
+  if (!c.yourTurn.startsWith(label)) return c.yourTurn
   const said = refusalSaid(y.error, agentCatchingUp(c))
-  return said.waits ? undefined : `${y.badge.slice(0, -(y.error.length + 2))}: ${said.short}`
+  return said.waits ? undefined : `${label} ${said.short}`
 }

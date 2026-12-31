@@ -42,6 +42,13 @@ it('drops the user\'s turn while the agent fixes the conflict, and gives it back
   expect(turnText({ yourTurn: 'Look at the screenshots, then merge' })).toBe('Look at the screenshots, then merge')
 })
 
+it('another reason that comes first on the card is said, not the action refused before it', () => {
+  const error = 'merge: 2 check(s) failed', badge = `Merge: ${error}`
+  const state = { ...initialState(), started: true, since: 10, yourTurn: { reason: 'action' as const, badge, error } }
+  expect(turnText({ yourTurn: 'Agent started but no model answered (omp @default)', state })).toBe('Agent started but no model answered (omp @default)')
+  expect(turnText({ yourTurn: badge, state })).toBe('Merge: checks failed')
+})
+
 it('tells a failed action its worker can fix from one outside the code', () => {
   // The branch or PR needs work: the agent first.
   for (const e of ['merge: the PR conflicts with v3', 'merge: 2 check(s) failed', 'push: push to task/x refused: non-fast-forward', 'merge: new commits since the review (abc..def)',

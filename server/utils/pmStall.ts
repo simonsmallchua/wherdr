@@ -17,7 +17,7 @@ import { pushSend } from './push'
 import { reviveWorker } from './pmRelease'
 import { noteFix } from '../../shared/pm/selfFix'
 import { showIds, shownTaskId } from '../../shared/pm/projectKey'
-import { killTerminal } from './pmProcs'
+import { killTerminal, terminalOver } from './pmProcs'
 
 // shown: the task id as the user sees it (CMP-9, not its fixed CP-9).
 export type StallNotify = (task: Task, s: Stall, shown: string) => Promise<number>
@@ -46,7 +46,8 @@ export async function noteStall(deps: PmLaunchDeps, task: Task, plan: PlannedSte
     if (!task.stall) return task
     return store.logTask({ ...task, stall: undefined }, 'engine', `stall over: ${task.stall.reason}`)
   }
-  const moves = stallMoves(task, s, now)
+  // Its agent has no model and is being ended (watchdog.ts): nothing is sent to it, nor started beside it.
+  const moves = { ...stallMoves(task, s, now), ...(agent?.ending ? { nudge: false, restart: false } : {}) }
   const tests = async (st: Stall) => st.cause.startsWith('red:') ? failingTests((await sh(SCRIPT.failedLog, [worktree, st.cause.slice(4)]).catch(() => null))?.out ?? '') : []
   const seen = task.stalls?.[s.cause] ?? { since: s.since }
   // Noted before anything is sent: one nudge and one hand-over per cause, whatever fails.
@@ -78,7 +79,15 @@ export async function noteStall(deps: PmLaunchDeps, task: Task, plan: PlannedSte
 async function restart(deps: PmLaunchDeps, task: Task, plan: PlannedStep[], agent: Run | undefined, s: Stall, tests: () => Promise<string[]>): Promise<Task> {
   const { store } = deps
   if (agent) {
-    if (agent.terminal) await killTerminal(deps, agent.terminal).catch(() => {})
+    if (agent.terminal) {
+      await killTerminal(deps, agent.terminal).catch(() => {})
+      // Never two agents in one worktree: its end not confirmed, it is this run's still, and tried again at the next pass.
+      if (!(await terminalOver(deps, agent.terminal))) {
+        const text = `could not end the ${agent.role} to restart it: tried again until it is confirmed`
+        return (await store.updateTask(task.id, t => ({ ...t, stalls: { ...t.stalls, [s.cause]: { ...t.stalls![s.cause]!, restarted: undefined } } }),
+          task.log?.some(e => e.text === text && e.at >= s.since) ? undefined : { by: 'engine', text })) ?? task
+      }
+    }
     await store.saveRun({ ...agent, state: 'ended', endedBy: 'released' })
   }
   const role = agent?.role ?? (s.cause.startsWith('red:') ? 'worker' : plan[task.step!.at]?.holder)

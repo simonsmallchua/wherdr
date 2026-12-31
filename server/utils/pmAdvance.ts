@@ -20,7 +20,7 @@ import { reviewAccount, reviewCap, reviewTurn, reviewerOut, runningReviews } fro
 import { policyIn, readPolicies } from './pacingPolicies'
 import { showIds } from '../../shared/pm/projectKey'
 import { launchFailure } from './coreCreate'
-import { WRITE_SCRIPT, agentBusy, contextFolders, exec, holdHandoff, linkSkills, oneStart, prepareTmp, runOn, startTask, taskAgentLine, unconfirmed, workspaceFiles, type PmLaunchDeps } from './pmLaunch'
+import { WRITE_SCRIPT, agentBusy, contextFolders, exec, holdHandoff, linkSkills, mustStop, oneStart, prepareTmp, runOn, settleStopped, startTask, taskAgentLine, unconfirmed, workspaceFiles, type PmLaunchDeps } from './pmLaunch'
 import { shortTmp } from './pmHome'
 import { contextSection } from '../../shared/pm/context'
 import { HerdrError } from './herdr'
@@ -134,8 +134,10 @@ async function readLimits(deps: PmLaunchDeps, alive: (r?: Run) => LabelledTermin
   return hit
 }
 
+// Stopped meanwhile: the stop stays.
 const waitFor = async (deps: PmLaunchDeps, id: string, reason: string) =>
-  deps.store.logTask({ ...(await deps.store.task(id))!, state: 'waiting', waiting: reason, waitKind: undefined, held: undefined, startWait: undefined }, 'engine', reason)
+  (await deps.store.updateTask(id, t => (t.stopped ? null : { ...t, state: 'waiting', waiting: reason, waitKind: undefined, held: undefined, startWait: undefined }), { by: 'engine', text: reason }))
+    ?? (await deps.store.task(id))!
 
 export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
   const { store } = deps
@@ -144,7 +146,7 @@ export async function advanceTick(deps: PmLaunchDeps, now = Date.now()) {
   const alive = (r?: Run) => (r?.terminal && r.state !== 'ended' ? terminals.find(x => x.address === r.terminal && x.state !== 'finished') : undefined)
   await endDuplicates(deps, terminals).catch(() => {})
   // An agent killed, crashed or gone with its machine while wherdr runs: an incident (an agent that exited with 0 ended on its own).
-  const gone = (await store.runs()).filter(r => r.terminal && r.state !== 'ended' && !alive(r) && terminals.find(x => x.address === r.terminal)?.exit_code !== 0)
+  const gone = (await store.runs()).filter(r => r.terminal && r.state !== 'ended' && !r.ending && !alive(r) && terminals.find(x => x.address === r.terminal)?.exit_code !== 0)
   const why = gone.length ? await recordGone(deps, gone, list, now).catch(() => new Map<string, Incident>()) : new Map<string, Incident>()
   await endGoneBeside(deps, alive).catch(() => {})
   for (const run of await store.runs()) {
@@ -318,7 +320,7 @@ async function endDuplicates(deps: PmLaunchDeps, terminals: LabelledTerminal[]) 
 // A second one whose agent is gone while the task's own still has its run: its run ends first, so that it is never taken up again (attempts.ts).
 async function endGoneBeside({ store }: PmLaunchDeps, alive: (r?: Run) => LabelledTerminal | undefined) {
   const live = (await store.runs()).filter(r => r.state !== 'ended')
-  for (const r of live.filter(r => r.terminal && !alive(r))) {
+  for (const r of live.filter(r => r.terminal && !r.ending && !alive(r))) {
     const task = await store.task(r.task)
     if (task && taskRun(live, task, r.role) !== r) await store.saveRun({ ...r, state: 'ended', endedBy: 'lost' })
   }
@@ -333,7 +335,7 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
   if (s.done) {
     let pending = false
     for (const r of runs.filter(x => x.task === id && x.state !== 'ended')) {
-      if (r.correction && r.state === 'starting') { pending = true; continue }
+      if (r.state === 'starting') { pending = true; continue }
       if (alive(r)) await killTerminal(deps, r.terminal!).catch(() => {})
       await deps.store.saveRun({ ...r, state: 'ended', endedBy: 'exit' })
     }
@@ -366,6 +368,8 @@ async function advance(deps: PmLaunchDeps, id: string, alive: (r?: Run) => Label
   }
   const due = dueText(plan, queued ? { ...s, told: undefined } : s)
   if (!due) return
+  // Its agent has no model and is being ended: the watchdog goes on once that is confirmed.
+  if (taskRun(runs, task, due.holder === 'reviewer' ? 'reviewer' : 'worker')?.ending) return
   const told = { ...s, told: s.since }
   // A review asked again waits for the work its worker was given meanwhile (signal).
   if (due.holder === 'reviewer' && s.agent && tracksDelivery(plan, plan[s.at])) return
@@ -421,7 +425,9 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on, plan: steps }: Ctx
   const runs = await store.runs()
   const strict = tracksDelivery(steps, steps[task.step!.at])
   // A start not confirmed yet, a worker's too (its turn ended meanwhile): settled first, it may still edit the worktree.
-  if (strict && runs.some(r => r.task === task.id && r.state === 'starting')) return
+  if (runs.some(r => r.task === task.id && r.state === 'starting' && (strict || r.role === 'reviewer'))) return
+  // Stopped since this pass read it: the stop stays, and nothing starts.
+  const write = (next: Task, line: string) => store.updateTask(next.id, now => (now.stopped ? null : next), { by: 'engine', text: line })
   const worker = taskWorker(runs, task)
   const named = await namedAgents()
   const type = task.type // names can change while this already resolved plan runs
@@ -486,13 +492,17 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on, plan: steps }: Ctx
   if (live) {
     await clearSignal(deps, live.terminal!, strict)
     await deps.call('terminal.send', { terminal: live.terminal, text: `Review again: read ${files.review} and follow it.` }, 30000)
-    return void await store.logTask({ ...task, step: told, run: live.id }, 'engine', 'review: sent to the reviewer')
+    return void await write({ ...task, step: told, run: live.id }, 'review: sent to the reviewer')
   }
   const tmpWhy = await prepareTmp(deps, on, worker.worktree)
   if (tmpWhy) return void await waitFor(deps, task.id, `The reviewer was not started: ${tmpWhy}`)
   // Skills added at the workspace's root since the worker started are linked too (the worker's start logged them).
   const skills = await linkSkills(deps, store, on, p, worker.machine, worker.worktree)
-  if (skills.includes('could not')) task = await store.logTask(task, 'engine', skills)
+  if (skills.includes('could not')) {
+    const noted = await write(task, skills)
+    if (!noted) return
+    task = noted
+  }
   const { switched, command: _command, ...who } = plan
   let run: Run = { id: randomUUID().replace(/-/g, '').slice(0, 12), task: task.id, role: 'reviewer', ...who, machine: worker.machine, worktree: worker.worktree, branch: worker.branch, instructions: files.review, attempt: 1, state: 'starting', startedAt: Date.now(), ...(ctx.folders.length ? { context: ctx.folders } : {}) }
   // The receipt first: an unconfirmed start is found again by its labels, never started twice.
@@ -500,8 +510,9 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on, plan: steps }: Ctx
   const again = wasReleased(taskRun(await store.runs(), task, 'reviewer')) ? ' again in its worktree' : ''
   // Restarted after a login incident: told once to go on, in its first message.
   const said = task.recovery?.say ? loginRestartText('reviewer') : undefined
-  await store.logTask({ ...task, step: told, run: run.id, ...(said ? { recovery: { ...task.recovery!, say: undefined } } : {}) }, 'engine',
-    (switched ? `review: ${switched}, reviewed by ${plan.program} ${plan.model}` : `review: started the reviewer${again} (${plan.program} ${plan.model})`) + (said ? `; told it: ${said}` : ''))
+  if (!(await write({ ...task, step: told, run: run.id, ...(said ? { recovery: { ...task.recovery!, say: undefined } } : {}) },
+    (switched ? `review: ${switched}, reviewed by ${plan.program} ${plan.model}` : `review: started the reviewer${again} (${plan.program} ${plan.model})`) + (said ? `; told it: ${said}` : ''))))
+    return void await store.saveRun({ ...run, state: 'ended', endedBy: 'stopped', gone: true, spare: true })
   let address: string
   if (throttleOf(p) !== undefined) forgetMemory(worker.machine)
   try {
@@ -516,10 +527,12 @@ async function reviewer(deps: PmLaunchDeps, { task, p, t, on, plan: steps }: Ctx
     return void await waitFor(deps, task.id, `herdr-core refused to start the reviewer (${plan.program}): ${(e as Error).message}`)
   }
   run = { ...run, terminal: address, state: 'running', startedAt: Date.now() }
+  // Saved first: a stop from now on ends it itself; one while herdr-core started it knew no terminal of it yet.
   await store.saveRun(run)
+  if (mustStop(await store.task(task.id), run)) return void await settleStopped(deps, run, address)
   const failed = await launchFailure(deps, address, deps.launchWatchMs ?? 5000, run.program === 'agy')
   if (!failed) return
-  await store.saveRun({ ...run, state: 'ended', endedBy: 'exit' })
+  await store.updateRun(run.id, r => (r.state === 'ended' ? null : { ...r, state: 'ended', endedBy: 'exit' }))
   await waitFor(deps, task.id, `The reviewer (${plan.program}) stopped right after starting (exit code ${failed.code}). Last output:\n${failed.lines || '(none)'}`)
 }
 

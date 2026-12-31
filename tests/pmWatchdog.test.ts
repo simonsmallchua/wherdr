@@ -2,15 +2,17 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createPmStore } from '../server/utils/pmStore'
-import { startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
-import { releaseIdle } from '../server/utils/pmRelease'
+import { createPmStore, type PmStore } from '../server/utils/pmStore'
+import { reconcileRuns, startTask, type PmLaunchDeps } from '../server/utils/pmLaunch'
+import { releaseIdle, reviveWorker } from '../server/utils/pmRelease'
+import { stopTask } from '../server/utils/pmStop'
 import { advanceTick } from '../server/utils/pmAdvance'
 import { userDecide } from '../server/utils/pmBoard'
 import { MACHINE_OFFLINE, MACHINE_PAUSED, RELEASE_IDLE_MS } from '../shared/pm/release'
 import { restartReview, watchAgents } from '../server/utils/pmWatchdog'
 import { mechanicTick } from '../server/utils/pmMechanic'
-import { AGENTLESS_MS, NO_MODEL, noModelScreen, reviewRestarted } from '../shared/pm/watchdog'
+import { AGENTLESS_MS, NO_MODEL, noModelComposer, reviewRestarted, unsentLaunch } from '../shared/pm/watchdog'
+import { turnText } from '../shared/pm/refusal'
 import { loginRestartText } from '../shared/pm/recovery'
 import { LABEL, STARTING_MS, taskPlan, type Task } from '../shared/pm/run'
 import { cardOf } from '../shared/pm/board'
@@ -38,10 +40,13 @@ describe('released agents start again', () => {
     await store.saveTemplate(workflow)
     await store.addProject({ key: 'WH', machine: 'm1', path: '/home/u/wh', template: 'flow' }, async (_m, p) => p)
     await store.addTask({ project: 'WH', title: 'Fix it', type: 'simple' })
-    const env = { calls: [] as [string, Record<string, unknown>][], live: new Set<string>(), online: true, runError: undefined as Error | undefined, labels: {} as Record<string, Record<string, string>>, screen: '', status: 'idle' }
+    const env = { calls: [] as [string, Record<string, unknown>][], live: new Set<string>(), online: true, runError: undefined as Error | undefined, labels: {} as Record<string, Record<string, string>>, screen: '', screens: {} as Record<string, string>, status: 'idle', turn: 1,
+      launched: 'Read /home/user/.wherdr/pm/tasks/WH-1/instructions.md and follow it.', killError: undefined as Error | undefined, getError: undefined as Error | undefined, on: {} as Record<string, (() => unknown) | undefined> }
     const out = (code: number, text: string) => ({ code, stdout: Buffer.from(text).toString('base64') })
     const call = async (method: string, p: Record<string, unknown>) => {
       env.calls.push([method, p])
+      const once = env.on[method]
+      if (once) { env.on[method] = undefined; await once() }
       if (method === 'machine.exec') {
         const script = (p.argv as string[])[2]!
         if (script.includes('command -v')) return out(0, 'claude\nomp')
@@ -54,10 +59,11 @@ describe('released agents start again', () => {
         env.live.add(address)
         return { address }
       }
-      if (method === 'terminal.kill') env.live.delete(String(p.terminal))
-      if (method === 'terminal.list') return { terminals: [...env.live].map(address => ({ address, labels: env.labels[address] ?? {}, state: 'running', status: { state: env.status } })) }
-      if (method === 'terminal.read') return { text: env.screen }
-      return { state: env.live.has(String(p.terminal)) ? 'running' : 'finished' }
+      if (method === 'terminal.kill') { if (env.killError) throw env.killError; env.live.delete(String(p.terminal)) }
+      if (method === 'terminal.list') return { terminals: [...env.live].map(address => ({ address, labels: env.labels[address] ?? {}, state: 'running', status: { state: env.status }, turn: env.turn })) }
+      if (method === 'terminal.read') return { text: env.screens[String(p.terminal)] ?? env.screen }
+      if (method === 'terminal.get' && env.getError) throw env.getError
+      return { state: env.live.has(String(p.terminal)) ? 'running' : 'finished', status: { state: env.status }, turn: env.turn, foreground: { argv: ['omp', '--model', '@default', env.launched] } }
     }
     const deps = { call, store, machines: () => [{ key: 'm1', label: 'm1', local: false, status: env.online ? 'online' : 'offline' }], launchWatchMs: 0 } as unknown as PmLaunchDeps
     await startTask(deps, 'WH-1')
@@ -316,14 +322,273 @@ describe('released agents start again', () => {
   }
 
   it('reads omp stopped without a model, never a conversation that quotes it', () => {
-    expect(noModelScreen(DEAD)).toBe(true)
+    const said = 'Read /home/user/.wherdr/pm/tasks/WH-1/instructions.md and follow it.'
+    const reads = (screen: string, message = said) => { const c = noModelComposer(screen); return !!c && unsentLaunch(c, message) }
+    expect(reads(DEAD)).toBe(true)
+    expect(reads(`${DEAD.trimEnd()}\nlangfuse ✓\n`)).toBe(true)
     // Its model is set, but there is no login for it.
-    expect(noModelScreen(DEAD.replace('No model selected.', 'No API key found for anthropic.').replace('Then use /model to select a model.\n', '').replace('⬢ no-model', '◑ Opus'))).toBe(true)
-    expect(noModelScreen(SLOW)).toBe(false)
+    expect(reads(DEAD.replace('No model selected.', 'No API key found for anthropic.').replace('Then use /model to select a model.\n', '').replace('⬢ no-model', '◑ Opus'))).toBe(true)
+    expect(reads(SLOW)).toBe(false)
     // An agent whose reply shows that screen: its own status line and empty composer follow.
-    expect(noModelScreen(`${DEAD}\n${status('◑ Opus')}\n╰─`)).toBe(false)
+    expect(reads(`${DEAD}\n${status('◑ Opus')}\n╰─`)).toBe(false)
     // Opened with no first message: nothing was asked of a model.
-    expect(noModelScreen(DEAD.replace(/╰─[^]*$/, '╰─                 to change thinking effort'))).toBe(false)
+    expect(reads(DEAD.replace(/╰─[^]*$/, '╰─                 to change thinking effort'))).toBe(false)
+    // A reply that quotes the error, and a draft below it.
+    for (const draft of ['also check the docs', 'follow it.']) expect(reads(DEAD.replace(/╰─[^]*$/, `╰─ ${draft}\n`))).toBe(false)
+    // A long first message (paragraphs too): only its last lines show.
+    const long = `${said}\n\n${Array.from({ length: 40 }, (_, i) => `Handover line ${i}`).join('\n')}\n\nThen report.`
+    expect(reads(DEAD.replace(/╰─[^]*$/, '╰─ Handover line 38\n   Handover line 39\n\n   Then report.\nlangfuse ✓\n'), long)).toBe(true)
+  })
+
+  it('an agent that answered lives on, whatever it quotes and whatever is typed below', async () => {
+    const { store, env, starts, woken, pass } = await dead()
+    env.screen = ['Error: No model selected.', 'Use /login', '', status('◑ Opus'), '╰─ also check the docs'].join('\n')
+    for (const min of [3, 4, 20]) await pass(min)
+    // Its first message recalled into the composer: its status line names its model.
+    env.screen = DEAD.replace('⬢ no-model', '◑ Opus')
+    await pass(20)
+    // The error of a missing login names none either way: the turn counted below it, or its session file, says it answered.
+    const login = env.screen.replace('No model selected.', 'No API key found for anthropic.')
+    env.screen = login.replace('\n\n', '\n 1.2s · 117 tok · $0.01 this turn\n\n')
+    await pass(20)
+    env.screen = login
+    const run = (await store.runs())[0]!
+    await store.updateRun(run.id, r => ({ ...r, session: '/home/u/.omp/agent/sessions/x/a.jsonl' }))
+    await pass(20)
+    await store.updateRun(run.id, r => ({ ...r, session: undefined }))
+    // Past its first turn: whatever its screen shows.
+    Object.assign(env, { screen: DEAD, turn: 2 })
+    await pass(21)
+    expect(starts()).toBe(1)
+    expect(env.live.size).toBe(1)
+    expect(env.calls.filter(c => c[0] === 'terminal.kill')).toEqual([])
+    expect(woken).toEqual([])
+    expect((await store.task('WH-1'))!.state).toBe('working')
+  })
+
+  it('an agent that asks something after its screen was read is not ended', async () => {
+    const { store, env, starts, pass } = await dead()
+    env.on['terminal.read'] = () => { env.status = 'blocked' }
+    await pass(3)
+    expect(starts()).toBe(1)
+    expect(env.live.size).toBe(1)
+    expect((await store.runs())[0]!.state).toBe('running')
+  })
+
+  it.each(['terminal.kill', 'terminal.run'])('a stop during %s stays: no agent runs after it', async (method) => {
+    const { store, deps, env, starts, woken, pass } = await dead()
+    env.on[method] = () => stopTask(deps, 'WH-1', { who: 'user' }, 'enough', 'user')
+    await pass(3)
+    await pass(9)
+    expect(starts()).toBe(method === 'terminal.run' ? 2 : 1)
+    expect(env.live.size).toBe(0)
+    expect((await store.runs()).every(r => r.state === 'ended')).toBe(true)
+    expect(await store.task('WH-1')).toMatchObject({ state: 'waiting', stopped: { why: 'enough' } })
+    expect(woken).toEqual([])
+  })
+
+  // A review under way, its reviewer not started yet.
+  const review = async ({ store, env }: { store: PmStore, env: { screens: Record<string, string> } }) => {
+    env.screens['m1/t1'] = SLOW
+    await store.updateTask('WH-1', t => ({ ...t, step: { ...t.step!, at: 2, since: Date.now(), told: undefined } }))
+  }
+
+  it('a stop during the reviewer\'s launch stays: no agent runs after it', async () => {
+    const s = await dead(), { store, deps, env, starts } = s
+    await review(s)
+    await advanceTick(deps)
+    await s.pass(3)
+    env.on['terminal.run'] = () => stopTask(deps, 'WH-1', { who: 'user' }, 'enough', 'user')
+    await advanceTick(deps)
+    expect(starts()).toBe(3)
+    expect(env.live.size).toBe(0)
+    expect((await store.runs()).every(r => r.state === 'ended')).toBe(true)
+    expect(await store.task('WH-1')).toMatchObject({ state: 'waiting', stopped: { why: 'enough' } })
+  })
+
+  it.each(['worker', 'reviewer'])('a stop while the %s\'s launch loses its answer: its receipt stays until the late agent is ended', async (role) => {
+    const s = await dead(), { store, deps, env, starts, pass } = s
+    if (role === 'reviewer') await review(s)
+    else {
+      env.live.clear()
+      await store.updateRun((await store.runs())[0]!.id, r => ({ ...r, state: 'ended', endedBy: 'exit' }))
+    }
+    env.on['terminal.run'] = async () => {
+      env.labels['m1/late'] = env.calls.at(-1)![1].labels as Record<string, string>
+      await stopTask(deps, 'WH-1', { who: 'user' }, 'enough', 'user')
+      throw new CoreError('timeout', 'no answer')
+    }
+    if (role === 'reviewer') await advanceTick(deps)
+    else await reviveWorker(deps, 'WH-1', 'its agent was not running', undefined, undefined, undefined, undefined, true)
+    expect((await store.runs()).filter(r => r.state === 'starting')).toHaveLength(1)
+    // Taken up again before that is settled: never a second one beside it.
+    if (role === 'worker') await expect(startTask(deps, 'WH-1', { revive: true })).rejects.toThrow('unconfirmed worker start')
+    env.live.add('m1/late')
+    env.killError = new Error('rejected')
+    await pass(2)
+    expect((await store.runs()).filter(r => r.state === 'starting')).toHaveLength(1)
+    env.killError = undefined
+    await pass(3)
+    expect(starts()).toBe(2)
+    expect(env.live.size).toBe(0)
+    expect((await store.runs()).every(r => r.state === 'ended')).toBe(true)
+    expect(await store.task('WH-1')).toMatchObject({ state: 'waiting', stopped: { why: 'enough' } })
+  })
+
+  it('every kill refused, with the whole engine: one agent, never nudged nor doubled, and started again once it is over', async () => {
+    const { store, deps, env, starts } = await dead()
+    env.killError = new Error('rejected')
+    const t0 = Date.now()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const tick = async (min: number) => {
+        vi.setSystemTime(t0 + min * 60_000)
+        await advanceTick(deps)
+        await mechanicTick(deps, Date.now())
+      }
+      for (let min = 1; min <= 40; min++) {
+        await tick(min)
+        expect([min, starts(), env.live.size, (await store.runs()).map(r => r.state)]).toEqual([min, 1, 1, ['running']])
+      }
+      expect(env.calls.filter(c => c[0] === 'terminal.send')).toEqual([])
+      env.killError = undefined
+      await tick(41)
+      expect(starts()).toBe(2)
+      expect(env.live.size).toBe(1)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('a stalled agent whose kill is refused is not doubled either', async () => {
+    const { store, deps, env, starts } = await dead()
+    Object.assign(env, { screen: SLOW, killError: new Error('rejected') })
+    const t0 = Date.now()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      for (let min = 1; min <= 25; min++) {
+        vi.setSystemTime(t0 + min * 60_000)
+        await advanceTick(deps)
+        await mechanicTick(deps, Date.now())
+      }
+      expect(env.calls.some(c => c[0] === 'terminal.kill')).toBe(true)
+      expect([starts(), env.live.size]).toEqual([1, 1])
+      env.killError = undefined
+      for (let min = 26; min <= 28; min++) {
+        vi.setSystemTime(t0 + min * 60_000)
+        await advanceTick(deps)
+        await mechanicTick(deps, Date.now())
+      }
+      expect([starts(), env.live.size]).toEqual([2, 1])
+    } finally { vi.useRealTimers() }
+    expect((await store.runs()).filter(r => r.state !== 'ended')).toHaveLength(1)
+  })
+
+  it('a terminal gone whose end is not confirmed in time is still its run\'s, and what it was told is not lost', async () => {
+    const { store, deps, env, starts, pass } = await dead()
+    env.live.clear()
+    await store.updateTask('WH-1', t => ({ ...t, step: { ...t.step!, at: 2, yourTurn: { reason: 'timeout', badge: 'Check review: over 45m' } } }))
+    await store.updateRun((await store.runs())[0]!.id, r => ({ ...r, state: 'ended', endedBy: 'exit' }))
+    await reviveWorker(deps, 'WH-1', 'a message of the coordinator', 'Go ahead with the activation')
+    env.on['terminal.kill'] = () => { env.getError = new CoreError('timeout', 'no answer') }
+    for (const min of [3, 4, 8, 12]) {
+      await pass(min)
+      await advanceTick(deps)
+      await reconcileRuns(deps)
+      expect((await store.runs()).filter(r => r.state === 'running' && r.ending)).toHaveLength(1)
+    }
+    expect(starts()).toBe(2)
+    env.getError = undefined
+    await pass(13)
+    expect(starts()).toBe(3)
+    expect((await store.runs()).filter(r => r.asked === 'Go ahead with the activation' && r.state === 'running')).toHaveLength(1)
+  })
+
+  it('an end not confirmed: the run stays, nothing starts beside it, and it goes on once it is over', async () => {
+    const { store, env, starts, pass } = await dead()
+    env.killError = new Error('rejected')
+    await pass(3)
+    await pass(4)
+    expect(starts()).toBe(1)
+    expect((await store.runs()).map(r => r.state)).toEqual(['running'])
+    // Its processes were killed all the same: it ends by itself.
+    env.live.clear()
+    await pass(5)
+    expect(starts()).toBe(2)
+    expect((await store.runs()).filter(r => r.state === 'running')).toHaveLength(1)
+  })
+
+  it('a screen that says nothing yet is looked at again', async () => {
+    const { env, starts, pass } = await dead()
+    env.screen = 'Loading…'
+    await pass(3)
+    env.status = 'working'
+    await pass(4)
+    Object.assign(env, { screen: DEAD, status: 'idle' })
+    await pass(5)
+    expect(starts()).toBe(2)
+  })
+
+  it.each(['worker', 'reviewer'])('the %s\'s start again refused: both reasons, one wake', async (role) => {
+    const { store, deps, env, starts, woken, pass, card } = await dead()
+    if (role === 'reviewer') {
+      env.screens['m1/t1'] = SLOW
+      await store.updateTask('WH-1', t => ({ ...t, step: { ...t.step!, at: 2, since: Date.now(), told: undefined } }))
+      await advanceTick(deps)
+    }
+    const before = starts()
+    env.runError = new CoreError('refused', 'no terminal for you')
+    await pass(3)
+    for (let i = 0; i < 3; i++) { await advanceTick(deps); await pass(4 + i) }
+    expect(starts()).toBe(before + 1)
+    const said = new RegExp(`^${NO_MODEL} \\(omp @${role === 'worker' ? 'default' : 'reviewer'}\\): it could not start again: herdr-core refused to start .*no terminal for you`)
+    expect((await store.task('WH-1'))!.waiting).toMatch(said)
+    expect((await card()).yourTurn).toMatch(said)
+    expect(woken).toHaveLength(1)
+    expect(woken[0]).toContain('no terminal for you')
+  })
+
+  it('a start again that waits in the queue is not refused', async () => {
+    const { store, starts, woken, pass } = await dead()
+    await pass(3)
+    expect(starts()).toBe(2)
+    await store.updateTask('WH-1', t => ({ ...t, state: 'todo', held: 'Waits: 1 ahead', noModel: { role: 'worker', run: 'gone', at: t.step!.at, said: NO_MODEL } }))
+    await pass(4)
+    expect(woken).toEqual([])
+    expect(await store.task('WH-1')).toMatchObject({ state: 'todo', noModel: { role: 'worker' } })
+  })
+
+  it('the reviewer without a model keeps its wait when the worker is found again, and shows before an old refused merge', async () => {
+    const { store, deps, env, woken, pass, card } = await dead()
+    env.screens['m1/t1'] = SLOW
+    await store.updateTask('WH-1', t => ({ ...t, step: { ...t.step!, at: 2, since: Date.now(), told: undefined } }))
+    await advanceTick(deps)
+    await pass(3)
+    await advanceTick(deps)
+    // The worker is the task's agent again meanwhile.
+    const worker = (await store.runs()).find(r => r.role === 'worker')!
+    await store.updateTask('WH-1', t => ({ ...t, run: worker.id }))
+    await pass(3)
+    expect(woken).toHaveLength(1)
+    env.labels[worker.terminal!] = { [LABEL.install]: await store.install(), [LABEL.run]: worker.id }
+    await reconcileRuns(deps)
+    expect(await store.task('WH-1')).toMatchObject({ state: 'waiting', waiting: expect.stringContaining(`${NO_MODEL} (omp @reviewer)`) })
+    const error = 'merge: 2 check(s) failed'
+    await store.updateTask('WH-1', t => ({ ...t, step: { ...t.step!, yourTurn: { reason: 'action', badge: `Merge: ${error}`, error } } }))
+    expect(turnText(await card())).toContain(NO_MODEL)
+    await store.updateTask('WH-1', t => ({ ...t, state: 'working', waiting: undefined }))
+    expect(turnText(await card())).toBe('Merge: checks failed')
+  })
+
+  it('what a start is to do first is in its receipt, before its terminal is asked for', async () => {
+    const { store, deps, env, starts, pass } = await dead()
+    env.live.clear()
+    const receipts: (string | undefined)[] = []
+    env.on['terminal.run'] = async () => { receipts.push(...(await store.runs()).filter(r => r.state === 'starting').map(r => r.asked)) }
+    await store.updateTask('WH-1', t => ({ ...t, step: { ...t.step!, at: 2, yourTurn: { reason: 'timeout', badge: 'Check review: over 45m' } } }))
+    await reviveWorker(deps, 'WH-1', 'a message of the coordinator', 'Go ahead with the activation')
+    expect(receipts).toEqual(['Go ahead with the activation'])
+    await pass(3)
+    expect(starts()).toBe(3)
+    expect((await store.runs()).filter(r => r.asked === 'Go ahead with the activation')).toHaveLength(2)
   })
 
   it('a worker started without a model starts again once, with what it was told, then the task is yours', async () => {
@@ -331,7 +596,6 @@ describe('released agents start again', () => {
     // Not at its worker's step: a coordinator's message started it (nothing else watches it there).
     await store.updateTask('WH-1', t => ({ ...t, step: { ...t.step!, at: 2, yourTurn: { reason: 'timeout', badge: 'Check review: over 45m' } } }))
     env.live.clear()
-    const { reviveWorker } = await import('../server/utils/pmRelease')
     await reviveWorker(deps, 'WH-1', 'a message of the coordinator', 'Go ahead with the activation')
     expect(starts()).toBe(2)
     await pass(2)

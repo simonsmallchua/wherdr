@@ -57,6 +57,7 @@ export interface Task {
   queueOut?: string // why it stepped out of the queue's line (a conflict, its checks, its agent's work)
   order?: number // its place on the board, set by the coordinator's `task order` (boardOrder.ts): lower first
   idle?: number // since when the agent holding its step sits idle, its report still due (blocked.ts)
+  noModel?: { role: 'worker' | 'reviewer', run: string, at?: number, said: string, told?: true } // its agent of that role (that run) had no model, at that step: being started again once, or (told) handed to the user (watchdog.ts)
   stall?: { cause: string, reason: string, since: number } // its stall as the engine last saw it (blocked.ts)
   stalls?: Record<string, { since: number, nudged?: number, restarted?: number, handled?: number, back?: number }> // each cause seen: when it began, its one nudge, restart and hand-over, when its agent went back to work
   selfFix?: { step: string, block: string, tried: string[], at: number, woke?: number } // the engine's tries on a block in this step (selfFix.ts)
@@ -207,6 +208,7 @@ export interface Run {
   session?: string // its conversation, which a resume takes up again: Claude's id, pinned at launch, then as Claude says it (/clear, /resume); omp's session file on its machine, once known (pmSession.ts); Codex's id, once found
   asked?: string // what this start was to do first (reviveWorker's message): said again if no model read it (watchdog.ts)
   noModel?: true // it started, but had no model to answer it: ended by the watchdog
+  ending?: true // it had no model and its kill was sent: until its end is confirmed, no other agent starts for it (watchdog.ts)
   gone?: true // it never started, or was seen ended: no terminal of it is looked for any more
   recoveredIncident?: string // the last interruption resolved without replacing this run
   spare?: true // ended while another of its role was the task's: that one is taken up again, never this one (attempts.ts)

@@ -22,9 +22,21 @@ export const NO_MODEL_MS = 3 * 60_000
 export const NO_MODEL = 'Agent started but no model answered'
 // Why a worker started again for it was stopped (its handover note).
 export const NO_MODEL_WHY = 'it started without a usable model, so nothing it was told was read'
-// omp without a usable model (no such role, or no login for it): its error, just above
-// its status line, and its first message still unsent in the composer, the last one on the screen.
-export const noModelScreen = (screen: string) => /^\s*Error: No (?:model selected|API key found for \S+)\.[^\n]*\n(?:[^\n]*\n){1,14}?\s*╰─ \S(?![^]*╰─)/m.test(screen)
+// omp without a usable model (no such role, or no login for it) shows its error just above
+// its status line, and a message still unsent in the composer, the last one on the screen:
+// that message (a continuation line is indented). Not enough alone, a reply may quote the
+// error above a draft: its status line, just above the composer, must say it has no model;
+// without a login that line names one, but no turn is counted below the error.
+export function noModelComposer(screen: string): string | undefined {
+  const [, error, between, text] = /^\s*Error: No (model selected|API key found for \S+)\.[^\n]*\n((?:[^\n]*\n){1,14}?)\s*╰─ (?=\S)(?![^]*╰─)([^]*)/m.exec(screen) ?? []
+  if (!text || (error === 'model selected' ? !/\bno-model\b/.test(between!.trimEnd().split('\n').at(-1)!) : /\bthis turn\b/.test(between!))) return
+  return /^[^\n]*(?:\n(?:[^\S\n]{2,}\S[^\n]*|[^\S\n]*(?=\n|$)))*/.exec(text)![0].trimEnd()
+}
+// Is that the message its agent was started with? A long one shows only its last lines.
+export function unsentLaunch(composer: string, message: string) {
+  const bare = (s: string) => s.replace(/\s+/g, ''), seen = bare(composer), all = bare(message)
+  return !!seen && (seen === all || (composer.split('\n').length > 3 && all.endsWith(seen)))
+}
 
 // The role whose agent the task needs now: working, its step under way and held
 // by an agent, nothing asked of the user, no engine action or handed work

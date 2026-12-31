@@ -6,6 +6,7 @@
 import { basename, dirname } from 'node:path'
 import { HOT, KILL_SCRIPT, PROCS_SCRIPT, ageText, groupTargets, hotProcs, hotTargets, orphanTargets, parseProcs, worktreesIn, type HotSeen } from '../../shared/pm/procs'
 import { taskPaths } from '../../shared/pm/run'
+import { CoreError } from './core'
 import { homeOf } from './coreCreate'
 import { exec, runOn, type PmLaunchDeps } from './pmLaunch'
 import { wakeCoordinators } from './pmWakes'
@@ -28,6 +29,10 @@ export async function killTerminal<T extends object>(deps: Deps, terminal: strin
   try { await deps.call('terminal.kill', { terminal }, 15000) }
   finally { if (pids.length) await exec(deps, on, KILL_SCRIPT, pids.map(String), undefined, 15).catch(() => {}) }
 }
+
+// Has it ended, for certain? No answer proves nothing.
+export const terminalOver = (deps: Deps, terminal: string) => deps.call<{ state?: string }>('terminal.get', { terminal }, 5000)
+  .then(t => t.state === 'finished', e => e instanceof CoreError && e.kind === 'not_found')
 
 // Leftover processes killed per machine since wherdr started (Settings › Machines).
 const killed = new Map<string, number>()

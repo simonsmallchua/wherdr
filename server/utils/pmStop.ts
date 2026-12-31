@@ -30,7 +30,8 @@ export async function stopTask(deps: PmLaunchDeps, id: unknown, by: Stopper, why
   if (refused) throw new HerdrError('refused', refused)
   const reason = why.trim().slice(0, 300) || 'no reason given'
   // Saved first: from now on the engine's passes leave the task alone.
-  const saved = await store.logTask(stoppedTask(task, { by: by.who === 'user' ? 'the user' : 'the coordinator', why: reason, at: Date.now() }), logBy, `stopped: ${reason}`)
+  // On the task as it is now: a start may have claimed it meanwhile.
+  const saved = (await store.updateTask(task.id, t => stoppedTask(t, { by: by.who === 'user' ? 'the user' : 'the coordinator', why: reason, at: Date.now() }), { by: logBy, text: `stopped: ${reason}` }))!
   return endAgents(deps, saved, 'stopped')
 }
 
@@ -57,7 +58,7 @@ export async function endAgents(deps: Pick<PmLaunchDeps, 'store' | 'call'> & Par
   const { store } = deps
   let saved = task
   for (const live of ownLast((await store.runs()).filter(x => x.task === task.id && x.state !== 'ended'), [task])) {
-    if (live.correction && live.state === 'starting') continue // a late start is stopped when its receipt is resolved
+    if (live.state === 'starting' && (live.correction || endedBy === 'stopped')) continue // a late start is stopped when its receipt is resolved
     const r = await noteSession(deps, live) // an omp worker's session is only readable while it runs
     const err = r.terminal ? await killTerminal(deps, r.terminal).then(() => '', (e: Error) => e.message) : ''
     await store.saveRun({ ...r, state: 'ended', endedBy, ...(endedBy === 'released' ? { endedAt: Date.now() } : {}), ...extra })
@@ -98,7 +99,7 @@ export async function resumeTask(deps: PmLaunchDeps, id: unknown, how: Resume, b
   const going = { ...task, stopped: undefined, waiting: undefined, waitKind: undefined, held: undefined, startWait: undefined, machineWait: undefined, ...(room ? { parked: undefined } : {}) }
   if (how === 'archive') {
     const archived = await store.logTask({ ...going, state: 'working', step: archivedStep(task.step ?? initialState()) }, logBy, 'archived; its worktree goes, its branch stays')
-    if (!(await store.runs()).some(r => r.task === task.id && r.correction && r.state === 'starting')) void cleanTask(deps, task.id).catch(() => {})
+    if (!(await store.runs()).some(r => r.task === task.id && r.state === 'starting')) void cleanTask(deps, task.id).catch(() => {})
     return archived
   }
   if (how === 'as-is') {
