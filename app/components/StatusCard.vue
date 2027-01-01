@@ -5,24 +5,38 @@
 // agent wrote. Its source gone (machine removed, task unknown, no quota read,
 // request failed): "unavailable". A PR or operation card opens its task.
 import type { Quotas } from '#shared/types'
-import type { Board } from '#shared/pm/board'
-import { machineView, opView, prView, quotaView, type MachineRow, type StatusKind, type StatusView } from '#shared/statusBlock'
+import type { Card } from '#shared/pm/board'
+import { machineView, opView, quotaView, type MachineRow, type StatusKind, type StatusView } from '#shared/statusBlock'
 
 const props = defineProps<{ kind: StatusKind, arg: string }>()
 const view = ref<StatusView | null | undefined>(undefined)
 
 // One request per source for every card on screen in the same tick.
-const URL: Record<StatusKind, string> = { machine: '/api/machine/memory', quota: '/api/quotas', pr: '/api/pm/board', op: '/api/pm/board' }
+const source = computed(() => {
+  const arg = encodeURIComponent(props.arg.toUpperCase())
+  switch (props.kind) {
+    case 'machine': return '/api/machine/memory'
+    case 'quota': return '/api/quotas'
+    case 'pr': return `/api/pm/archived?pr=${arg}`
+    case 'op': return `/api/pm/archived?id=${arg}`
+  }
+})
 const ago = (at: number) => { const m = Math.round((Date.now() - at) / 60000); return m < 1 ? t('just now') : m < 60 ? `${m} min` : `${Math.round(m / 60)} h` }
 async function load() {
+  const url = source.value
   try {
-    const data = await sharedRead(URL[props.kind])
-    view.value = props.kind === 'machine'
-      ? machineView((data as { machines: MachineRow[] }).machines, props.arg)
-      : props.kind === 'quota'
-        ? quotaView(data as Quotas, props.arg, Date.now())
-        : props.kind === 'pr' ? prView((data as Board).cards, props.arg) : opView((data as Board).cards, props.arg, ago)
-  } catch { view.value = null }
+    const data = await sharedRead(url)
+    if (url !== source.value) return
+    switch (props.kind) {
+      case 'machine': view.value = machineView((data as { machines: MachineRow[] }).machines, props.arg); break
+      case 'quota': view.value = quotaView(data as Quotas, props.arg, Date.now()); break
+      case 'pr': view.value = (data as { status: StatusView | null }).status; break
+      case 'op': {
+        const { card } = data as { card: Card | null }
+        view.value = card && opView([card], card.id, ago)
+      }
+    }
+  } catch { if (url === source.value) view.value = null }
 }
 
 const el = ref<HTMLElement | null>(null)
@@ -30,7 +44,7 @@ let seen = false
 let timer: ReturnType<typeof setInterval> | null = null
 let io: IntersectionObserver | null = null
 onMounted(() => {
-  load()
+  watch(() => [props.kind, props.arg], () => { view.value = undefined; load() }, { immediate: true })
   io = new IntersectionObserver(([e]) => { const was = seen; seen = Boolean(e?.isIntersecting); if (seen && !was) load() })
   if (el.value) io.observe(el.value)
   timer = setInterval(() => { if (seen && !document.hidden) load() }, 15_000)
@@ -48,7 +62,8 @@ function sharedRead(url: string) {
   if (hit && Date.now() - hit.at < 5000) return hit.p
   const p = api<unknown>(url)
   reads.set(url, { at: Date.now(), p })
-  p.catch(() => reads.delete(url))
+  const forget = () => { if (reads.get(url)?.p === p) reads.delete(url) }
+  p.then(() => setTimeout(forget, 5000), forget)
   return p
 }
 </script>

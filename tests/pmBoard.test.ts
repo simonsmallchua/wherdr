@@ -273,3 +273,20 @@ it('a workspace\'s types on the board are its feature alone', async () => {
   expect(projects.find(p => p.key === 'WS')!.types).toEqual([{ id: 'feature', plan: '' }])
   expect(projects.find(p => p.key === 'CO')!.types.length).toBeGreaterThan(1)
 })
+
+it('each board card shows its own worker and branch in board order', async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-board-'))
+  const store = createPmStore(dir)
+  await store.setEnabled(true)
+  await store.saveTemplate(wherdr)
+  await fs.writeFile(store.files.projects, JSON.stringify({ v: 1, projects: [{ key: 'WH', name: 'wherdr', machine: '', path: '/src/wh', template: 'wherdr', addedAt: 1 }] }))
+  const ids: string[] = []
+  for (const i of [0, 1, 2]) {
+    const t = await store.addTask({ project: 'WH', title: `T${i}`, type: 'simple' })
+    await store.saveTask({ ...t, state: 'working', order: -i })
+    await store.saveRun({ id: `r${i}`, task: t.id, role: 'worker', program: 'claude', model: 'm', machine: '', worktree: '/w', branch: `task/${t.id}`, instructions: '/i', terminal: `host/t${i}`, attempt: 1, state: 'running', startedAt: i + 1 })
+    ids.push(t.id)
+  }
+  const { cards } = await board(store)
+  expect(cards.map(c => [c.id, c.agents?.worker, c.branch])).toEqual([2, 1, 0].map(i => [ids[i], `host/t${i}`, `task/${ids[i]}`]))
+})

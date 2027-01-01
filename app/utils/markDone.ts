@@ -4,7 +4,12 @@
 import { goesWhenDone, type Waiter } from '#shared/pm/board'
 
 export function markDoneWaiting(id: string, cards: Waiter[]): string {
-  const { start, merge } = goesWhenDone(id, cards)
+  return waitingText(goesWhenDone(id, cards))
+}
+
+export interface WaitingTasks { start: string[], merge: string[] }
+
+export function waitingText({ start, merge }: WaitingTasks) {
   const said = [
     start.length ? tl(`${start.join(', ')} will start`) : '',
     merge.length ? tl(`${merge.join(', ')} may merge`) : '',

@@ -54,7 +54,16 @@ test('board: Your turn, the reviewer\'s state and the step button', async ({ pag
       await page.screenshot({ path: `.shots/sidebar-${size.width}.png` })
     }
     await page.setViewportSize({ width: 390, height: 664 })
+    const { promise: pending, resolve: finish } = Promise.withResolvers<void>()
+    await page.route('**/api/pm/board?view=summary&cards=done', async route => {
+      await pending
+      await route.continue()
+    }, { times: 1 })
     await core.open(page, '/#/board')
+    await expect(page.getByTestId('board-loading')).toBeVisible()
+    await page.screenshot({ path: '.shots/board-opening.png' })
+    finish()
+    await expect(page.getByTestId('board-loading')).toHaveCount(0)
     const card = (id: string) => page.locator(`#board [data-task="${id}"]`)
     await expect(page.locator('[data-lane="your-turn"]').locator('[data-task="CM-1"]')).toContainText('Create these tasks')
     await expect(card('CO-1').getByTestId('holder-state')).toHaveAttribute('aria-label', /^Reviewer: /)

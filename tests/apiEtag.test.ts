@@ -13,12 +13,14 @@ process.env.DATA_DIR = data
 let server: http.Server
 let base = ''
 let value = 1
+let bodyWrites = 0
 beforeAll(async () => {
   const { defineApi } = await import('../server/utils/http')
   const { boardTagPart } = await import('../shared/pm/boardSummary')
   const app = createApp()
   let readAt = 1000 // the board's per-read time: a new one on every read, left out of the tag
   app.use('/board', defineApi(() => ({ readAt: readAt += 10_000, cards: Array.from({ length: 500 }, (_, i) => ({ id: `T-${i}`, value })) }), { etag: boardTagPart }))
+  app.use('/partial', defineApi(() => ({ version: 1, data: { toJSON() { bodyWrites++; return 'body' } } }), { etag: out => out.version }))
   server = http.createServer(toNodeListener(app))
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/board`
@@ -41,4 +43,14 @@ it('a GET with a matching If-None-Match gets a 304 with no body; a changed answe
   const changed = await fetch(base, { headers: { 'if-none-match': tag } })
   expect(changed.status).toBe(200)
   expect(changed.headers.get('etag')).not.toBe(tag)
+})
+
+it('does not serialize the untagged body on a matching conditional read', async () => {
+  const url = new URL('/partial', base)
+  const first = await fetch(url)
+  expect(await first.json()).toEqual({ version: 1, data: 'body' })
+  const before = bodyWrites
+  const again = await fetch(url, { headers: { 'if-none-match': first.headers.get('etag')! } })
+  expect(again.status).toBe(304)
+  expect(bodyWrites).toBe(before)
 })

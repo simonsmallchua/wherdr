@@ -1,5 +1,6 @@
 // The board's data, and the user's button on a step that waits for them.
-import { boardColumns, cardOf, shownTexts, type Board, type BoardMachine, type BoardProject, type Card } from '../../shared/pm/board'
+import { boardColumns, cardOf, goesWhenDone, shownTexts, type Board, type BoardMachine, type BoardProject, type Card, type Waiter } from '../../shared/pm/board'
+import { afterIds, mergeAfterIds } from '../../shared/pm/advance'
 import { SUMMARY_VERSION, summaryCard, summaryProject, type BoardSummary, type SummaryCards } from '../../shared/pm/boardSummary'
 import { initialState, onEvent, planSteps, reviewedCommit, reworkSince, waitsToMerge, type PlannedStep, type StepEvent } from '../../shared/pm/steps'
 import { endsMerged, taskGuards, type ActionResult } from '../../shared/pm/actions'
@@ -9,6 +10,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { linkedMerge, taskPlan, type Run, type Task } from '../../shared/pm/run'
 import { taskWorker } from '../../shared/pm/attempts'
 import { boardOrder } from '../../shared/pm/boardOrder'
+import { parseStatusBlock, prView } from '../../shared/statusBlock'
 import { weightOf, weightText } from '../../shared/pm/weight'
 import { allowedMachines, isPaused, type Project } from '../../shared/pm/project'
 import { canTakeUp } from '../../shared/pm/park'
@@ -81,9 +83,13 @@ function moveOf(task: Task, plan: PlannedStep[], p: Project | undefined, runs: R
 
 // The cards of these tasks, as the board shows them.
 function cardsOf({ projects, templates, runs: all }: BoardPlans, tasks: Task[], known: MachineInfo[]): Card[] {
-  const ids = new Set(tasks.map(t => t.id)), runs = all.filter(r => ids.has(r.task))
+  const runsOf = new Map<string, Run[]>()
+  for (const task of tasks) runsOf.set(task.id, [])
+  for (const run of all) runsOf.get(run.task)?.push(run)
+  const projectAt = new Map<string, Project>()
+  for (const p of projects) if (!projectAt.has(p.key)) projectAt.set(p.key, p)
   return tasks.map((task) => {
-    const p = projects.find(x => x.key === task.project)
+    const p = projectAt.get(task.project), runs = runsOf.get(task.id)!
     // A project with several machines: the card names the one its task went to.
     const on = task.machine !== undefined && p && allowedMachines(p).length > 1 ? known.find(m => m.key === task.machine)?.label ?? (task.machine || localMachineLabel()) : undefined
     const plan = planOf(templates.get(task.project) ?? null, task, p), move = moveOf(task, plan, p, runs, known)
@@ -175,6 +181,30 @@ export async function boardSummary(store: PmStore, known: MachineInfo[] = [], na
     cards: (await listedCards(cardsOf(records, boardTasks(all).filter(t => !part || (part === 'done') === !!t.step?.done), known))).map(c => summaryCard(c, on)),
     archived: archivedPer(all),
   }
+}
+
+// Mark done only needs the dependency graph, not workflows, agents or proofs.
+export async function waitingForTask(store: Pick<PmStore, 'tasks'>, id: string) {
+  const tasks = boardTasks(boardOrder(await store.tasks()))
+  return goesWhenDone(id, tasks.map((t): Waiter => ({
+    id: t.id, phase: t.step?.done ? 'done' : 'todo', state: t.step, stopped: t.stopped,
+    after: t.after ? afterIds(t) : undefined, mergeAfter: t.mergeAfter ? mergeAfterIds(t) : undefined,
+  })))
+}
+
+// A PR number is project-local. Match links (including step proofs) in board
+// order, but only build candidate cards and return just the status line.
+export async function prStatus(store: PmStore, arg: string) {
+  const refs = parseStatusBlock(`status pr:${arg}`)
+  if (refs?.length !== 1 || refs[0]!.arg !== arg) return null
+  const [key, number] = arg.split('#') as [string, string]
+  const records = await boardRecords(store, projects => new Set([projectOf(projects, key)?.key ?? key.toUpperCase()]))
+  const project = [...records.keys!][0]!
+  const needle = `/${number}`
+  const matches = records.tasks.filter(t => t.links?.some(l => l.url.includes(needle))
+    || Object.values(t.step?.proofs ?? {}).some(p => p.link?.includes(needle)))
+  const view = prView(cardsOf(records, boardTasks(boardOrder(matches)), []), `${project}#${number}`)
+  return view && { ...view, title: `PR ${arg.toUpperCase()}` }
 }
 
 // GET /api/pm/archived: the archived tasks of these projects (all when none

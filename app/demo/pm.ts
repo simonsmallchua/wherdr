@@ -2,13 +2,14 @@
 // the coordinators, drawn from projects.ts by the app's own code (shared/pm), as
 // the server does. The user's button and an answer to an agent's question move a
 // task like the real engine; nothing runs and nothing leaves the page.
-import { boardColumns, cardOf, toHandle, type Board, type Card } from '../../shared/pm/board'
+import { boardColumns, cardOf, goesWhenDone, toHandle, type Board, type Card } from '../../shared/pm/board'
 import { onEvent, planSteps } from '../../shared/pm/steps'
 import { summaryOf } from '../../shared/pm/boardSummary'
 import { publicTask, taskPlan, type Task } from '../../shared/pm/run'
 import { MAIN, type CoordinatorView } from '../../shared/pm/coordinator'
 import type { UsageDetail, UsageLine, UsageTotal } from '../../shared/pm/usageView'
 import { dismiss, hideOf, show, snooze, snoozeEnd, type Hidden } from '../../shared/pm/reviewHide'
+import { prView } from '../../shared/statusBlock'
 import * as P from './projects'
 import { taskFiles } from './taskFiles'
 
@@ -80,7 +81,12 @@ export class DemoPm {
         ? ok({ workflow: P.TEMPLATE, log: [] })
         : { status: 404, body: { error: 'Project not found' } }
       case '/api/pm/board': return ok(q.get('view') === 'summary' ? summaryOf(this.board(), this.clock.now(), true, q.get('cards')) : this.board())
-      case '/api/pm/archived': return ok({ card: this.board().cards.find(c => c.id === q.get('id')) ?? null })
+      case '/api/pm/archived': {
+        const { cards } = this.board()
+        if (q.has('pr')) return ok({ status: prView(cards, q.get('pr')!) })
+        if (q.has('waitingFor')) return ok(goesWhenDone(q.get('waitingFor')!, cards))
+        return ok({ card: cards.find(c => c.id === q.get('id')) ?? null })
+      }
       case '/api/pm/handle': return ok(toHandle(this.board().cards))
       case '/api/pm/logins': return ok([])
     }

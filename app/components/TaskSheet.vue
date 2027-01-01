@@ -34,7 +34,8 @@ import { nextRecheck } from '#shared/pm/steps'
 // reporting: opened from its Report a problem, the form shown (TaskReport).
 // projectBase: the project's working branch, where a task goes by default.
 // checking: opened from the card menu's Check on GitHub, the check run at once.
-const props = defineProps<{ card: Card, pane?: Pane, stopping?: boolean, reporting?: boolean, checking?: boolean, waitsFor?: string[], projectBase?: string, cards?: Waiter[] }>() // cards: the board's, whole or summary
+// loading: the whole card is still read; card is its head (cardHead): skeletons under its title and badge.
+const props = defineProps<{ card: Card, loading?: boolean, pane?: Pane, stopping?: boolean, reporting?: boolean, checking?: boolean, waitsFor?: string[], projectBase?: string, cards?: Waiter[] }>() // cards: the board's, whole or summary
 const emit = defineEmits<{ closed: [], changed: [] }>()
 const open = ref(true)
 const { busy, error, pressing, refused, run, press, start, resume, decide, sendBack, restartReview, startWorker, askCoordinator, askFix, stop, markDone } = useTaskActions(() => props.card, () => emit('changed'))
@@ -127,7 +128,8 @@ const withdraw = () => run(() => api('/api/pm/report', { id: props.card.id, with
 const check = ref<GhCheck>()
 const checkGithub = () => run(async () => { check.value = (await api<{ check: GhCheck }>('/api/pm/task-check', { id: props.card.id })).check })
 const archiveClosed = () => run(async () => { const yes = await archiveClosedApi(props.card.id, !!props.card.stopped); if (yes) check.value = undefined; return yes })
-onMounted(() => { if (props.checking) checkGithub() })
+let checked = false // run once the whole card is in
+watch(() => props.checking && !props.loading, (go) => { if (go && !checked) { checked = true; checkGithub() } }, { immediate: true })
 const moving = ref(false)
 const moved = () => { moving.value = false; emit('changed') }
 // The secondary actions, in the ⋯ menu at the end of the buttons.
@@ -151,7 +153,16 @@ const remove = () => run(async () => { const yes = await removeTaskApi(props.car
         <a v-if="pr && prHidden" :href="pr.url" target="_blank" rel="noopener" class="board-chip task-pr" data-testid="task-pr-head">{{ linkLabel(pr) }} <UIcon name="i-lucide-arrow-up-right" aria-hidden="true" /></a>
       </span>
     </template>
-    <div class="task-sheet" data-testid="task-sheet">
+    <div v-if="loading" class="task-sheet" role="status" aria-busy="true" :aria-label="tl('Loading')" data-testid="task-sheet-loading">
+      <USkeleton as="i" class="task-skel-line" style="width: 45%" />
+      <div class="segmented task-tabs" aria-hidden="true" style="--segment-count: 3">
+        <span v-for="n in 3" :key="n" class="task-skel-tab"><USkeleton as="i" class="task-skel-line" style="width: 50%" /></span>
+      </div>
+      <div class="task-panel" aria-hidden="true">
+        <USkeleton v-for="w in [92, 80, 64]" :key="w" as="i" class="task-skel-line" :style="{ width: `${w}%` }" />
+      </div>
+    </div>
+    <div v-else class="task-sheet" data-testid="task-sheet">
       <div class="task-sheet-top">
         <TaskReplied v-if="card.replied" :replied="card.replied" />
         <p v-if="status" class="task-status" :class="status.tone" data-testid="task-status">{{ tl(status.text) }}</p>
@@ -254,6 +265,9 @@ const remove = () => run(async () => { const yes = await removeTaskApi(props.car
 .task-sheet-top { display: flex; flex-direction: column; gap: 10px; flex: none; }
 .task-sheet p { margin: 0; }
 .task-tabs { flex: none; }
+.task-skel-line { display: block; height: 12px; }
+.task-skel-tab { display: flex; justify-content: center; align-items: center; min-height: 34px; }
+.task-skel-tab + .task-skel-tab { border-left: 1px solid var(--line); }
 .task-status { font-size: 13px; overflow-wrap: anywhere; color: var(--muted); }
 .task-status.wait { color: var(--working); }
 .task-status.bad { color: var(--danger); }

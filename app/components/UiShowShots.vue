@@ -9,7 +9,6 @@ import { folderShotUrl, shotMode } from '#shared/pm/shots'
 const props = defineProps<{ task: string }>()
 // Its card read on its own, again after an action in a task's sheet (useArchivedCard); null: unknown or unread.
 const card = useArchivedCard(() => props.task, () => true)
-onMounted(() => readCard(props.task))
 const failed = computed(() => !card.value && cardRead(props.task))
 const steps = computed(() => (card.value?.plan ?? []).filter(s => card.value?.state?.shots?.[s.id]?.length))
 
@@ -17,10 +16,13 @@ const steps = computed(() => (card.value?.plan ?? []).filter(s => card.value?.st
 const folder = ref<{ files: string[], cut: boolean } | null>(null)
 const folderError = ref('')
 const bare = computed(() => (card.value && !steps.value.length ? card.value.id : ''))
-watch([bare, card], ([id]) => {
+watch([bare, card], ([id], [previous], cleanup) => {
+  if (id !== previous) { folder.value = null; folderError.value = '' }
   if (!id) return
+  let current = true
+  cleanup(() => { current = false })
   api<{ files: string[], cut: boolean }>(`/api/pm/shots-folder?task=${encodeURIComponent(id)}`)
-    .then((r) => { folder.value = r; folderError.value = '' }, (e: Error) => { folderError.value = e.message })
+    .then((r) => { if (current) { folder.value = r; folderError.value = '' } }, (e: Error) => { if (current) folderError.value = e.message })
 }, { immediate: true })
 const srcs = computed(() => (folder.value?.files ?? []).map(f => folderShotUrl(bare.value, f)))
 </script>

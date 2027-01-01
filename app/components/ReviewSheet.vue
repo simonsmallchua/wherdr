@@ -25,6 +25,8 @@
 // On a computer: one fixed size, only the task's content scrolls. While open,
 // the list keeps its order: what arrives goes at the end, and the task on screen
 // never changes by itself (handled elsewhere, it stays with a muted line).
+// The list reads the board's summary (boardSummary.ts); only the task on screen
+// reads its whole card, and shows no action until that card agrees with the list.
 // Snooze (a clock: 1 hour, 4 hours, until tomorrow) and Dismiss (an eye) hide an
 // item for the user only, never the task, its step or its agent: kept on the
 // server (POST /api/pm/review-hide), so the counts and every device follow. A
@@ -32,7 +34,8 @@
 // Under the filter, "N hidden: Show" brings them all back.
 // The ⋯ menu, last in the footer, has the task's other actions, as its sheet does (taskEndings):
 // Stop and Mark done, confirmed here (TaskEnd), Resume now on one paused for room, Open the task.
-import { linkLabel, mayAccept, prLink, taskRow, type Board, type Card, type ToHandle } from '#shared/pm/board'
+import { linkLabel, mayAccept, prLink, type Card } from '#shared/pm/board'
+import type { BoardSummary, SummaryCard } from '#shared/pm/boardSummary'
 import { reviewLine, reviewNote, workerNote } from '#shared/pm/report'
 import { shotMode } from '#shared/pm/shots'
 import type { MenuItem } from '~/composables/useUi'
@@ -45,8 +48,40 @@ const emit = defineEmits<{ closed: [] }>()
 const open = ref(true)
 // Its own content, to tell its window from another one open over it (onKey).
 const sheet = ref<HTMLElement>()
-const data = ref<Board | null>(null)
-const load = () => api<Board>('/api/pm/board').then((b) => { data.value = b }, () => {})
+const data = ref<BoardSummary | null>(null)
+// Whole cards read while open, by id, and those whose last read failed.
+const full = shallowRef<Record<string, Card>>({})
+const unread = ref<Record<string, boolean>>({})
+// Reads numbered as asked: a late reply never replaces a newer one.
+let reads = 0, boardRead = 0
+const cardReads: Record<string, number> = {}
+const askCard = (id: string) => {
+  const n = ++reads
+  return api<{ card: Card | null }>(`/api/pm/archived?id=${encodeURIComponent(id)}`)
+    .then(r => ({ id, n, card: r.card }), () => ({ id, n, card: undefined }))
+}
+// What the summary and a whole card must agree on before the card's actions show.
+const stamp = (c: Card | SummaryCard) => JSON.stringify([c.yourTurn, c.column, c.step, !!c.state?.done, !!c.stopped, c.terminal, c.asks?.kind])
+// Kept only as the list has it now: one handled elsewhere stays as last read.
+function keep({ id, n, card }: Awaited<ReturnType<typeof askCard>>) {
+  if (n < (cardReads[id] ?? 0)) return
+  cardReads[id] = n
+  unread.value[id] = !card
+  const listed = live.value.find(c => c.id === id)
+  if (card && listed && stamp(card) === stamp(listed)) full.value = { ...full.value, [id]: card }
+}
+const readFull = (id: string) => askCard(id).then(keep)
+// The list and the card on screen, applied together so the two agree.
+async function load() {
+  const n = ++reads
+  const id = held.value ? undefined : item.value?.id
+  const [board, read] = await Promise.all([
+    api<BoardSummary>('/api/pm/board?view=summary').catch(() => null),
+    id ? askCard(id) : undefined,
+  ])
+  if (board && n > boardRead) { boardRead = n; data.value = board }
+  if (read) keep(read)
+}
 let timer: ReturnType<typeof setInterval> | undefined
 onMounted(() => { load(); timer = setInterval(() => { if (!document.hidden) load() }, 10_000); addEventListener('keydown', onKey) })
 onBeforeUnmount(() => { clearInterval(timer); removeEventListener('keydown', onKey) })
@@ -75,7 +110,7 @@ const fixing = ref<Record<string, string>>({})
 // elsewhere. Only the task on screen, after an action that went through (a refusal clears it).
 let acted = ''
 // Tasks that need the user now (a login, a payment… NeedsYouCard) come first, the rest keep the board's order.
-const waiting = computed(() => (data.value?.cards ?? []).filter(c => reviewWaits(c) && !handled.value.includes(c.id) && fixing.value[c.id] !== c.yourTurn).sort((a, b) => +!!b.needsHuman - +!!a.needsHuman))
+const waiting = computed(() => (data.value?.cards ?? []).filter(c => reviewWaitsSummary(c) && !handled.value.includes(c.id) && fixing.value[c.id] !== c.yourTurn).sort((a, b) => +!!b.needsHuman - +!!a.needsHuman))
 const live = computed(() => waiting.value.filter(c => reviewShows(filter.value, c.project)))
 // What the user hid under this filter (Card.hidden): off the list and the counts, one tap to bring back.
 const hiddenCards = computed(() => (data.value?.cards ?? []).filter(c => c.yourTurn && !c.state?.done && c.hidden && reviewShows(filter.value, c.project)))
@@ -84,7 +119,7 @@ const hiddenCards = computed(() => (data.value?.cards ?? []).filter(c => c.yourT
 // the one on screen stays, as last read, with its Handled elsewhere line until
 // the user moves on.
 const order = ref<string[]>([])
-const seen = shallowRef<Record<string, Card>>({})
+const seen = shallowRef<Record<string, SummaryCard>>({})
 const items = computed(() => order.value.map(id => seen.value[id]!))
 // items.length: past the last one, All done.
 const at = ref(0)
@@ -106,9 +141,23 @@ watch(live, sync)
 const held = ref<Card>()
 const done = ref<'' | 'approved' | 'sent' | 'answered' | 'fixing'>('')
 const heldAt = ref('')
-const card = computed<Card | undefined>(() => held.value ?? items.value[index.value])
+const item = computed(() => items.value[index.value])
+// The one on screen as the list tells it (its header), then its whole card (the rest).
+const top = computed<Card | SummaryCard | undefined>(() => held.value ?? item.value)
+const card = computed<Card | undefined>(() => {
+  if (held.value) return held.value
+  const c = item.value, whole = c && full.value[c.id]
+  return c && whole && stamp(whole) === stamp(c) ? whole : undefined
+})
+// Read when another task shows, or the list says this one changed.
+watch([() => held.value ? undefined : item.value?.id, () => item.value && stamp(item.value)], ([id, now], [was]) => {
+  if (id && (id !== was || !full.value[id] || stamp(full.value[id]) !== now)) readFull(id)
+})
 // What happened to the one on screen, once it left the list elsewhere.
-const gone = computed(() => (card.value && !held.value && !live.value.some(c => c.id === card.value!.id) ? handledElsewhere(card.value, data.value?.cards.find(c => c.id === card.value!.id)) : ''))
+const gone = computed(() => {
+  const c = held.value ? undefined : item.value
+  return c && !live.value.some(x => x.id === c.id) ? handledElsewhere(c, data.value?.cards.find(x => x.id === c.id)) : ''
+})
 // Another filter, or another home tab followed: the list again, from its first one.
 watch([filter, machineBarPick], () => { order.value = []; at.value = 0; sync() })
 const dir = ref(1)
@@ -121,7 +170,7 @@ const go = (step: number) => {
 const progress = computed(() => (held.value ? heldAt.value : tl(`${index.value + 1} of ${items.value.length}`)))
 const still = ref(false)
 onMounted(() => { still.value = matchMedia('(prefers-reduced-motion: reduce)').matches })
-const motion = computed(() => (still.value || !card.value ? 'review-fade' : dir.value > 0 ? 'review-slide-next' : 'review-slide-prev'))
+const motion = computed(() => (still.value || !top.value ? 'review-fade' : dir.value > 0 ? 'review-slide-next' : 'review-slide-prev'))
 
 const kind = computed(() => (card.value ? taskTodo(card.value) : undefined))
 // Only a merge to accept: another step of the user's (Create these tasks…) keeps its own button, in the task's sheet.
@@ -140,7 +189,6 @@ useTrayView(needsHumanDetail, () => {
     return { kind: 'needs-human', key: current.id, occurrence: String(current.needsHuman.at) }
   }
 })
-const row = computed<ToHandle | undefined>(() => (card.value ? taskRow(card.value) : undefined))
 const shotStep = computed(() => (card.value ? shotSteps(card.value)[0] : undefined))
 const shots = computed(() => (shotStep.value ? card.value!.state!.shots![shotStep.value.id]! : []))
 const pr = computed(() => (card.value ? prLink(card.value) : undefined))
@@ -154,7 +202,7 @@ const { busy, error, pressing, refused, failed, forget, press, start, resume, de
 const rejecting = ref(false)
 // Stop or Mark done picked in the ⋯ menu: its confirmation shown.
 const ending = ref<TaskEnding>()
-watch(() => card.value?.id, () => { rejecting.value = false; ending.value = undefined; acted = '' })
+watch(() => top.value?.id, () => { rejecting.value = false; ending.value = undefined; acted = '' })
 // Done with the current one: its confirmation, then off the list, the next one shows.
 async function leave(c: Card, how: 'approved' | 'sent' | 'answered' | 'fixing') {
   if (failed(c.id)) return
@@ -270,7 +318,7 @@ async function reply(text: string) {
 
 // Where the user answers anything else: the task's sheet.
 function answer() {
-  const c = card.value
+  const c = top.value
   if (!c) return
   open.value = false
   openTaskSheet(c.id)
@@ -315,19 +363,19 @@ function onKey(e: KeyboardEvent) {
 
       <div class="review-stage" :data-motion="still ? 'fade' : 'slide'" data-testid="review-stage">
         <Transition :name="motion" @before-leave="el => el.setAttribute('inert', '')">
-      <article v-if="card && row" :key="card.id" class="review-item" :data-task="card.id" :data-kind="approves ? 'approve' : 'answer'" data-testid="review-item">
+      <article v-if="top" :key="top.id" class="review-item" :data-task="top.id" :data-kind="card ? (approves ? 'approve' : 'answer') : undefined" :aria-busy="!card && !unread[top.id]" data-testid="review-item">
         <header class="review-head">
-          <ProjectBadge :text="card.shown" :color="card.color" copy />
-          <h3>{{ card.title }}</h3>
-          <SpaceMenu v-if="!gone" :items="snoozeItems" :title="tl('Snooze')" icon="i-lucide-alarm-clock" :label="tl('Snooze')" size="lg" data-testid="review-snooze" />
-          <UButton v-if="!gone" icon="i-lucide-eye-off" color="neutral" variant="ghost" size="lg" class="icon-btn" :disabled="hiding" :aria-label="tl('Dismiss')" :title="tl('Dismiss until something new happens')" data-testid="review-dismiss" @click="hide({ dismiss: true })" />
+          <ProjectBadge :text="top.shown" :color="top.color" copy />
+          <h3>{{ top.title }}</h3>
+          <SpaceMenu v-if="card && !gone" :items="snoozeItems" :title="tl('Snooze')" icon="i-lucide-alarm-clock" :label="tl('Snooze')" size="lg" data-testid="review-snooze" />
+          <UButton v-if="card && !gone" icon="i-lucide-eye-off" color="neutral" variant="ghost" size="lg" class="icon-btn" :disabled="hiding" :aria-label="tl('Dismiss')" :title="tl('Dismiss until something new happens')" data-testid="review-dismiss" @click="hide({ dismiss: true })" />
         </header>
         <p v-if="gone" class="muted review-gone" data-testid="review-gone">{{ tl(`Handled elsewhere: ${gone}`) }}</p>
-        <p v-if="card.needsHuman" ref="needsHumanDetail" class="review-needs" data-testid="review-needs">
+        <p v-if="card?.needsHuman" ref="needsHumanDetail" class="review-needs" data-testid="review-needs">
           <b>{{ tl(`Needs you now: ${card.needsHuman.kind}`) }}</b>
           <a v-if="/^https?:\/\//.test(card.needsHuman.url ?? '')" :href="card.needsHuman.url" target="_blank" rel="noopener" data-testid="review-needs-url">{{ card.needsHuman.url }}</a>
         </p>
-        <div class="review-scroll">
+        <div v-if="card" class="review-scroll">
         <TaskReplied v-if="card.replied" :replied="card.replied" />
         <TaskUpdates v-if="open && !gone && (card.stall || card.planUpdate)" :card="card" />
         <template v-if="approves">
@@ -351,6 +399,11 @@ function onKey(e: KeyboardEvent) {
         <p v-if="error && !gone" class="error" role="alert" data-testid="review-error">{{ error }}</p>
         <p v-if="approves && refused && !gone" class="error" role="alert" data-testid="review-refused">{{ stepRefusalText(refused) }}</p>
         </div>
+        <p v-else-if="unread[top.id]" class="error review-unread" role="alert" data-testid="review-unread">
+          <span>{{ tl('This task could not be read.') }}</span>
+          <UButton color="neutral" variant="link" size="lg" data-testid="review-reread" @click="readFull(top.id)">{{ tl('Try again') }}</UButton>
+        </p>
+        <USkeleton v-else-if="!gone" class="review-skel" role="status" :aria-label="tl('Loading')" data-testid="review-loading" />
       </article>
 
       <div v-else-if="data" key="done" class="review-done" data-testid="review-done">
@@ -364,7 +417,7 @@ function onKey(e: KeyboardEvent) {
     </div>
 
     <template #footer>
-      <div v-if="card" class="review-foot">
+      <div v-if="top" class="review-foot">
         <p v-if="done === 'fixing'" class="muted review-fixing" role="status" data-testid="review-fixing">{{ tl('The agent is fixing it') }}</p>
         <div class="review-buttons">
           <div class="review-choices" aria-live="polite">
@@ -376,9 +429,9 @@ function onKey(e: KeyboardEvent) {
               <UButton v-if="kind === 'refused' && !gone" :color="fixes ? 'neutral' : 'primary'" :variant="fixes ? 'outline' : 'solid'" size="xl" icon="i-lucide-rotate-ccw" :loading="pressing" :disabled="busy" data-testid="review-retry" @click="press">{{ tl('Try again') }}</UButton>
               <UButton color="neutral" variant="outline" size="xl" icon="i-lucide-square-arrow-out-up-right" data-testid="review-answer" @click="answer()">{{ tl('Open the task') }}</UButton>
             </template>
-            <AgentButton :card="card" @opened="open = false" />
+            <AgentButton v-if="card" :card="card" @opened="open = false" />
           </div>
-          <span class="review-more" data-testid="review-more"><SpaceMenu :items="more" :title="card.title" :label="tl('More actions')" size="lg" /></span>
+          <span v-if="card" class="review-more" data-testid="review-more"><SpaceMenu :items="more" :title="card.title" :label="tl('More actions')" size="lg" /></span>
         </div>
         <nav class="review-nav" :aria-label="tl('Progress')">
           <UButton icon="i-lucide-chevron-left" color="neutral" variant="ghost" size="lg" class="icon-btn" :disabled="index === 0 || !!done" :aria-label="tl('Previous')" data-testid="review-prev" @click="go(-1)" />
@@ -417,6 +470,8 @@ function onKey(e: KeyboardEvent) {
 .review-choices .confirmed { pointer-events: none; border-color: var(--done); background: var(--done); color: var(--bg); }
 .review-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .review-head h3 { flex: 1; min-width: 0; margin: 0; font: 600 16px/1.3 var(--display); overflow-wrap: anywhere; }
+.review-unread { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.review-skel { width: 100%; height: 96px; }
 .review-gone { font: 12px/1.4 var(--mono); }
 .review-head .icon-btn { flex: none; }
 @media (pointer: coarse) { .review-head .icon-btn { width: 44px; height: 44px; } .review-hidden button { min-height: 44px; min-width: 44px; } }

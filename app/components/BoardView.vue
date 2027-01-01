@@ -23,6 +23,13 @@ const data = computed(() => {
   return a && { ...a, cards: [...a.cards, ...done.value.filter(c => !ids.has(c.id))] } // a card that just left Done once
 })
 const error = ref('')
+// Keep cached lanes visible on return, but distinguish them from a fresh read.
+const opening = ref(true)
+function retry() {
+  error.value = ''
+  opening.value = true
+  load()
+}
 // The filters, also from an in-app link (/board?project=CO&tag=ui,
 // shared/appLinks.ts), read again when the board is already open.
 const route = useRoute()
@@ -53,25 +60,34 @@ const open = ref<string | null>(typeof route.query.task === 'string' ? route.que
 watch(() => route.query.task, (id) => { if (typeof id === 'string') open.value = id })
 
 let reading = 0 // board reads in flight
+let latest = 0 // the newest read: an older one answering late (a poll's, before a delete) is dropped
 let stored: { active?: BoardSummary, done?: SummaryCard[] } = {} // what this view stored last
 async function load() {
+  const n = ++latest
   reading++
-  if (open.value) readCard(open.value) // its sheet's card, read again with the lanes
   try {
-    active.value = await api<BoardSummary>('/api/pm/board?view=summary&cards=active'); error.value = ''; loadCoordinators()
+    const a = await api<BoardSummary>('/api/pm/board?view=summary&cards=active')
+    if (n !== latest) return
+    active.value = a; error.value = ''; loadCoordinators()
     await nextTick()
     const d = (await api<BoardSummary>('/api/pm/board?view=summary&cards=done')).cards
+    if (n !== latest) return
     // An unchanged read (304) returns the same objects: nothing to store again.
     if (active.value !== stored.active || d !== stored.done) storeBoard(stored = { active: active.value!, done: d })
     done.value = d
   }
-  catch (e) { error.value = (e as Error).message }
-  finally { reading-- }
+  catch (e) { if (n === latest) error.value = (e as Error).message }
+  finally {
+    reading--
+    if (n === latest) opening.value = false
+  }
 }
 let timer: ReturnType<typeof setInterval> | undefined
 // A poll tick skips while a read is still in flight: a slow link never runs two at once.
-onMounted(() => { load(); timer = setInterval(() => { if (!reading) load() }, 10_000) })
-onBeforeUnmount(() => clearInterval(timer))
+// A tick also reads the open sheet's card again.
+const poll = () => { if (reading) return; if (open.value) readCard(open.value); load() }
+onMounted(() => { load(); timer = setInterval(poll, 10_000) })
+onBeforeUnmount(() => { latest++; clearInterval(timer) })
 watch(taskSheetTick, load) // an action in a task's sheet, also read by Tasks to handle
 
 // An agent asking a question or a permission puts its card in Your turn too.
@@ -173,10 +189,11 @@ const openId = computed(() => storedTaskId(data.value?.projects ?? [], open.valu
 // The sheet's card, read on its own when it opens (GET /api/pm/archived?id=, any task: archived, or
 // not among the shown cards): whole, with its Your turn even while its agent works (its actions, Report a problem).
 const whole = useArchivedCard(() => open.value, () => true)
-watch(open, (id) => { if (id) readCard(id) }) // again on each opening; the last card shows meanwhile
+// Until it is read, the sheet opens at once on the summary's title, id and badge (cardHead).
+const head = computed(() => (open.value ? cardHead(open.value, data.value?.cards, openId.value!) : null))
 const selected = computed(() => {
   const c = whole.value && agentTurn(whole.value)
-  return c?.kind === 'feature' ? featureCard(c, fullCards.value) : c
+  return c?.kind === 'feature' ? featureCard(c, fullCards.value) : c || head.value
 })
 // The Done column's footer: how many tasks of the shown projects are archived; it opens their list.
 const doneLane = computed(() => (columns.value ? columns.value.at(-1) : 'done'))
@@ -226,7 +243,10 @@ const toReview = computed(() => (data.value?.cards ?? []).filter(c => reviewWait
     </header>
     <div class="board-body">
     <label v-if="workspace" class="board-unfold muted"><USwitch v-model="unfold" size="lg" data-testid="board-unfold" />{{ tl('Sub-tasks in their columns too') }}</label>
-    <p v-if="error" class="error board-note">{{ error }}</p>
+    <p v-if="error" class="error board-note">{{ error }} <UButton v-if="!data" color="neutral" variant="link" @click="retry">{{ t('Try again') }}</UButton></p>
+    <p v-else-if="opening" class="muted board-note board-loading" role="status" data-testid="board-loading">
+      <UIcon name="i-lucide-loader-circle" class="spin" aria-hidden="true" />{{ t('Loading board…') }}
+    </p>
     <p v-else-if="data && !data.cards.length" class="muted board-note">{{ tl('No task yet.', 'Aucune tâche pour l’instant.') }}</p>
     <div v-if="!data && skeleton" class="board-lanes" role="status" :aria-label="tl('Loading')" aria-busy="true" data-testid="board-skeleton">
       <section v-for="n in 3" :key="n" class="board-lane" aria-hidden="true">
@@ -286,7 +306,7 @@ const toReview = computed(() => (data.value?.cards ?? []).filter(c => reviewWait
     </div>
     <ArchivedSheet v-if="archiveOpen" :projects="shownKeys" @pick="openArchived" @closed="archiveOpen = false" />
     <AddTaskSheet v-if="adding && data" v-model:open="adding" :projects="data.projects" :cards="data.cards" :project="project" @added="added" />
-    <TaskSheet v-if="selected" :key="`${selected.id}:${stopping}:${checking}:${reporting}`" :card="selected" :waits-for="waiting(selected)" :cards="data?.cards" :pane="paneOf(selected)" :project-base="baseOf(selected)" :stopping="stopping" :checking="checking" :reporting="reporting" @closed="open = null; stopping = false; checking = false; reporting = false; closeTaskSheet()" @changed="taskChanged" />
+    <TaskSheet v-if="selected" :key="`${selected.id}:${stopping}:${checking}:${reporting}`" :card="selected" :loading="!whole" :waits-for="waiting(selected)" :cards="data?.cards" :pane="paneOf(selected)" :project-base="baseOf(selected)" :stopping="stopping" :checking="checking" :reporting="reporting" @closed="open = null; stopping = false; checking = false; reporting = false; closeTaskSheet()" @changed="taskChanged" />
   </section>
 </template>
 
@@ -308,6 +328,7 @@ const toReview = computed(() => (data.value?.cards ?? []).filter(c => reviewWait
 }
 .board-top :deep(.board-select) { min-width: 0; flex: 0 1 auto; }
 .board-note { padding: 12px 16px; }
+.board-loading { display: flex; align-items: center; gap: 8px; }
 .board-unfold { flex: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-bottom: 1px solid var(--line); font-size: 13px; cursor: pointer; }
 .board-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
 .board-lanes { flex: 1 0 auto; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; padding-bottom: var(--safe-bottom, 0px); }

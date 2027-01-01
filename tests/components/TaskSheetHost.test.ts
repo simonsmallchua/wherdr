@@ -17,9 +17,20 @@ const card: Card = {
 // Started, with a branch and no step naming a target: it goes to the project's working branch.
 const branched: Card = { ...card, id: 'CO-5', title: 'Branched task', phase: 'working', branch: 'task/CO-5', state: { ...initialState(), started: true } }
 // The board's summary (the project's working branch), and each card read on its own, archived ones too.
-registerEndpoint('/api/pm/board', (): Partial<BoardSummary> => ({ cards: [], projects: [{ key: 'CO', base: 'v3', name: 'Company', columns: [], types: [] }] }))
+// heldBoard: the next board read waits for it, answering the base as it was when asked.
+let base = 'v3', heldBoard: Promise<void> | null = null, boardAnswered = false
+registerEndpoint('/api/pm/board', async (): Promise<Partial<BoardSummary>> => {
+  const out = { cards: [], projects: [{ key: 'CO', base, name: 'Company', columns: [], types: [] }] }, hold = heldBoard
+  if (hold) { heldBoard = null; await hold; boardAnswered = true }
+  return out
+})
 const archivedCard: Card = { ...card, id: 'CO-7', title: 'Old login fix', phase: 'done', archived: 1 }
-registerEndpoint('/api/pm/archived', (e): { card: Card | null } => ({ card: [card, branched, archivedCard].find(c => c.id === getQuery(e).id) ?? null }))
+const slowCard: Card = { ...card, id: 'CO-8', title: 'Slow task' }
+let heldCard: Promise<void> | null = null // card reads wait for it (a slow link)
+registerEndpoint('/api/pm/archived', async (e): Promise<{ card: Card | null }> => {
+  if (heldCard) await heldCard
+  return { card: [card, branched, archivedCard, slowCard].find(c => c.id === getQuery(e).id) ?? null }
+})
 const sheet = () => document.querySelector('[data-testid="task-sheet"]')
 
 it('opens over the current page and closing returns to it', async () => {
@@ -64,6 +75,41 @@ it('shows the branch line with the project\'s working branch', async () => {
   const w = await mountSuspended(TaskSheetHost, { route: '/settings?task=CO-5' })
   await expect.poll(() => document.querySelector('[data-testid="branch-base"]')?.textContent).toBe('v3')
   expect(document.querySelector('[data-testid="branch-head"]')?.textContent).toBe('task/CO-5')
+  closeTaskSheet()
+  await expect.poll(sheet).toBeNull()
+  w.unmount()
+})
+
+it('opens at once with skeletons while its card is read', async () => {
+  let release!: () => void
+  heldCard = new Promise((r) => { release = r })
+  const w = await mountSuspended(TaskSheetHost, { route: '/settings?task=CO-8' })
+  await expect.poll(() => document.querySelector('[data-testid="task-sheet-loading"]')).not.toBeNull()
+  expect(sheet()).toBeNull()
+  heldCard = null
+  release()
+  await expect.poll(() => document.body.textContent).toContain('Slow task')
+  await expect.poll(sheet).not.toBeNull()
+  closeTaskSheet()
+  await expect.poll(sheet).toBeNull()
+  w.unmount()
+})
+
+it('drops a board read answering after a newer one', async () => {
+  let release!: () => void
+  heldBoard = new Promise((r) => { release = r })
+  boardAnswered = false
+  const w = await mountSuspended(TaskSheetHost, { route: '/settings?task=CO-5' })
+  await expect.poll(() => heldBoard).toBeNull()
+  base = 'v4'
+  taskChanged()
+  const shown = () => document.querySelector('[data-testid="branch-base"]')?.textContent
+  await expect.poll(shown).toBe('v4')
+  release()
+  await expect.poll(() => boardAnswered).toBe(true)
+  await new Promise(r => setTimeout(r, 50))
+  expect(shown()).toBe('v4')
+  base = 'v3'
   closeTaskSheet()
   await expect.poll(sheet).toBeNull()
   w.unmount()

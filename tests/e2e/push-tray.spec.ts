@@ -251,9 +251,16 @@ test('phone tray clears only the decision whose question is read in its conversa
     expect(titles(await phone.tray())).toEqual(['2 decisions wait for you'])
 
     const before = await card()
+    const reads: string[] = []
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (url.pathname === '/api/pm/board' || url.pathname === '/api/pm/archived') reads.push(url.pathname + url.search)
+    })
     await open(chat.address)
     await expect(page.locator('article').getByText(savedReply, { exact: true })).toBeInViewport()
     await expect.poll(async () => titles(await phone.tray())).toEqual(['1 decision waits for you'])
+    expect(reads).toContain('/api/pm/archived?id=DEMO-10')
+    expect(reads.some(url => url.startsWith('/api/pm/board'))).toBe(false)
     // Read, not answered: the task still asks the same question.
     expect(await card()).toMatchObject({ asks: before.asks, decisionViews: before.decisionViews })
     expect(core.calls.filter(call => ['terminal.send', 'terminal.keys'].includes(call.method))).toEqual([])

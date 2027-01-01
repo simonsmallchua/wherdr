@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { defineComponent, h } from 'vue'
+import { getQuery } from 'h3'
 import AgentView from '~/components/AgentView.vue'
 import { desk, eventsOpen, herdrState, setPaneViewMode } from '~/composables/useHerdr'
 import type { Pane, Workspace } from '#shared/types'
@@ -47,7 +48,8 @@ const pane: Pane = {
 }
 const stubs = {
   SpaceTabs: true, PhoneIdentity: true, ViewToggle: true, UButton: true, UIcon: true,
-  StatusPill: true, TabMap: true, GridBackdrop: true, CoordinatorButton: true, ChatView: true,
+  StatusPill: true, TabMap: true, GridBackdrop: true, CoordinatorButton: true, TaskPill: true,
+  ChatView: defineComponent({ name: 'ChatView', props: ['askedReply'], template: '<div class="chat-stub">{{ askedReply?.text }}</div>' }),
   InteractiveTerminal: true, ChoicesPanel: true, FilesView: true, MachineLocalBadge: true,
   AlfredEmblem: true, ProjectBadge: true, OmpContext: true, UiOpenCard: true, UiShowCard: true,
   UModal: true,
@@ -84,6 +86,24 @@ async function mounted(mode: 'chat' | 'term') {
   unmount = () => w.unmount()
   return w
 }
+
+it('reads only a finished agent’s task for its question, and clears it when work resumes', async () => {
+  const reads: string[] = []
+  registerEndpoint('/api/pm/archived', (e) => {
+    reads.push(String(getQuery(e).id))
+    return { card: { id: 'CO-2', decisionViews: { agent: 'question-1' }, asks: { full: 'Which port?', on: { terminal: 't1', turn: 2 } } } }
+  })
+  const w = await mounted('chat')
+  const chat = () => w.get('.chat-stub').text()
+  expect(chat()).toBe('')
+  expect(reads).toEqual([])
+  const finished = { ...pane, task: 'CO-2', coreAddress: 't1', coreTurn: 2, coreFinished: { created: 1, turn: 2, startedAt: 100, finishedAt: 200 } }
+  herdrState.value = { ...herdrState.value, panes: [finished] }
+  await expect.poll(chat).toBe('Which port?')
+  herdrState.value = { ...herdrState.value, panes: [{ ...finished, status: 'working' }] }
+  await expect.poll(chat).toBe('')
+  expect(reads).toEqual(['CO-2'])
+})
 
 describe('the message field under a terminal', () => {
   it('never takes the terminal size in terminal mode, on a tap or a key', async () => {

@@ -571,3 +571,17 @@ it('shows the user\'s direct reply to the agent until it reports again', async (
   expect(w.find('[data-testid="task-replied"]').exists()).toBe(false)
   w.unmount()
 })
+
+let githubChecks = 0
+registerEndpoint('/api/pm/task-check', { method: 'POST', handler: () => { githubChecks++; return { check: { outcome: 'open', text: 'Still open', url: 'https://example.com/pr/1' } } } })
+
+it('waits for the whole card before running Check on GitHub', async () => {
+  const w = await mountSuspended(TaskSheet, { props: { card, loading: true, checking: true }, global: { stubs } })
+  expect(w.find('[data-testid="task-sheet-loading"]').exists()).toBe(true)
+  await new Promise(r => setTimeout(r, 50))
+  expect(githubChecks).toBe(0)
+  await w.setProps({ loading: false })
+  await vi.waitFor(() => expect(w.get('[data-testid="task-check-result"]').text()).toContain('Still open'))
+  expect(githubChecks).toBe(1)
+  w.unmount()
+})

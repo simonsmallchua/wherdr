@@ -14,7 +14,7 @@ vi.mock('../server/utils/pmStore', async importOriginal => ({ ...await importOri
 vi.mock('../server/utils/coreAdminDeps', () => ({ coreAdminDeps: () => ({ machines: () => [] }) }))
 
 const { createPmStore } = await import('../server/utils/pmStore')
-const { board } = await import('../server/utils/pmBoard')
+const { board, prStatus, waitingForTask } = await import('../server/utils/pmBoard')
 import { SUMMARY_MAX_PROJECTS, parseBoardQuery, summaryCard, summaryOf, type BoardSummary } from '../shared/pm/boardSummary'
 import { cardOf, type Board } from '../shared/pm/board'
 import { initialState, planSteps } from '../shared/pm/steps'
@@ -33,7 +33,7 @@ beforeAll(async () => {
       const t = await store.addTask({ project, title: `${kind} in ${project}`, type: 'feature', description: 'A long description only the sheet shows.' })
       const done = { state: 'working' as const, step: step({ at: 6, done: true, merged: true }) }
       await store.saveTask({ ...t, createdAt: 1_700_000_000_000 + i,
-        ...(kind === 'working' ? { state: 'working', step: step({ at: 1 }) } : {}),
+        ...(kind === 'working' ? { state: 'working', step: step({ at: 1 }), links: [{ label: 'PR', url: 'https://example.com/org/repo/pull/412' }] } : {}),
         ...(kind === 'done' ? done : {}),
         ...(kind === 'archived' ? { ...done, archived: 5000 } : {}) })
     }
@@ -49,6 +49,25 @@ const route = async () => {
   return async (query: Record<string, unknown> = {}) => handler({ query })
 }
 const ids = (cards: { id: string }[]) => cards.map(c => c.id)
+
+it('returns only tasks this completion unblocks across projects', async () => {
+  const tasks = await store.tasks()
+  const result = await waitingForTask({ tasks: async () => tasks.map(t => {
+    if (t.id === 'WEB-1') return { ...t, after: 'API-2, OPS-3' }
+    if (t.id === 'OPS-1') return { ...t, after: 'API-2, WEB-1' }
+    if (t.id === 'WEB-2') return { ...t, mergeAfter: 'API-2' }
+    return t
+  }) }, 'API-2')
+  expect(result).toEqual({ start: ['WEB-1'], merge: ['WEB-2'] })
+})
+
+it('returns just the named PR status, even when another project has the same PR number', async () => {
+  const result = await prStatus(store, 'api#412')
+  expect(result).toMatchObject({ task: 'API-2', title: 'PR API#412', lines: ['API-2 · working in API'] })
+  expect(result).not.toHaveProperty('plan')
+  expect(await prStatus(store, 'API#41')).toBeNull()
+  expect(await prStatus(store, 'API#.*')).toBeNull()
+})
 
 describe('the query', () => {
   const refused = (q: Record<string, unknown>) => (parseBoardQuery(q) as { refused?: string }).refused

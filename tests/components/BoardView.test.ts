@@ -55,7 +55,9 @@ let hang = false // the board read never answers (a slow link)
 const boardAsks: string[] = []
 let doneHang = false // the done cards' read never answers
 let unchanged = 0 // reads answered 304: the board tags its answers (ETag), as the server does
-registerEndpoint('/api/pm/board', (e) => {
+let heldRead: Promise<void> | null = null // the next active read waits for it, answering the board as it was
+let heldAnswered = false
+registerEndpoint('/api/pm/board', async (e) => {
   const q = getQuery(e), part = q.cards ? String(q.cards) : undefined
   boardAsks.push(`${q.view}:${part}`)
   if (part !== 'done') boardReads++
@@ -64,6 +66,8 @@ registerEndpoint('/api/pm/board', (e) => {
   const out = summaryOf(board, Date.now(), true, part), tag = `W/"${[...JSON.stringify(boardTagPart(out))].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) | 0, 0)}"`
   setResponseHeader(e, 'etag', tag)
   if (getRequestHeader(e, 'if-none-match') === tag) { unchanged++; return sendNoContent(e, 304) }
+  const hold = part === 'active' && heldRead
+  if (hold) { heldRead = null; await hold; heldAnswered = true }
   return out
 })
 // Alfred has no autopilot: only a project's coordinator gets the header button.
@@ -114,6 +118,7 @@ it('going back to the board paints its last cards before the read answers', asyn
     mounted = w
     expect(w.findAll('[data-testid="board-card"]')).toHaveLength(3)
     expect(w.find('[data-testid="board-skeleton"]').exists()).toBe(false)
+    expect(w.get('[data-testid="board-loading"]').text()).toContain('Loading')
   }
   finally { hang = false }
 })
@@ -122,7 +127,10 @@ it('a poll tick skips while the board read is in flight', async () => {
   hang = true; boardReads = 0
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   try {
-    mounted = await mountSuspended(BoardView)
+    const w = await mountSuspended(BoardView)
+    mounted = w
+    expect(w.get('[data-testid="board-loading"]').text()).toContain('Loading')
+    expect(w.text()).not.toContain('No task yet')
     await vi.waitFor(() => expect(boardReads).toBe(1))
     vi.advanceTimersByTime(30_000)
     await new Promise(r => setTimeout(r, 50))
@@ -134,6 +142,7 @@ it('a poll tick skips while the board read is in flight', async () => {
 it('shows the columns of a template without review, and of all projects', async () => {
   const w = await mount()
   expect(lanes(w)).toEqual(['your-turn', 'todo', 'working', 'done'])
+  await vi.waitFor(() => expect(w.find('[data-testid="board-loading"]').exists()).toBe(false))
   expect(w.find('[data-testid="alfred"]').exists()).toBe(false) // no bar above the columns
   expect(w.find('[data-testid="coordinator-button"]').exists()).toBe(false) // All projects: no autopilot control
   await pick(w, 'board-project', 'VIB')
@@ -477,9 +486,10 @@ it('an accepted merge leaves Your turn, Merging loading with its queue place, un
 
 // The archived tasks the Done column's footer lists, and the searches asked.
 const archived: ReturnType<typeof coTask>[] = [], asked: string[] = [], cardReads: string[] = []
-registerEndpoint('/api/pm/archived', (e) => {
+let cardHeld: Promise<void> | null = null // card reads wait for it (a slow link)
+registerEndpoint('/api/pm/archived', async (e) => {
   const id = getQuery(e).id
-  if (id) { cardReads.push(String(id)); return { card: [...board.cards, ...archived].find(c => c.id === id) ?? null } }
+  if (id) { cardReads.push(String(id)); if (cardHeld) await cardHeld; return { card: [...board.cards, ...archived].find(c => c.id === id) ?? null } }
   const q = String(getQuery(e).q ?? ''), cards = archived.filter(c => archivedMatch(c, q))
   asked.push(q)
   return { cards, total: cards.length }
@@ -569,4 +579,36 @@ it('a poll answered 304 keeps the board\'s data object as it is', async () => {
   await vi.waitFor(() => expect(unchanged).toBe(2)) // active, then done
   await nextTick()
   expect(vm.data).toBe(before)
+})
+
+it('a tap on a board card shows its sheet at once, even on a slow link', async () => {
+  board.cards[2] = coTask(task('CO-8', at(1))) // never read before
+  const w = await mount()
+  let release!: () => void
+  cardHeld = new Promise((r) => { release = r })
+  await card(w, 'CO-8').trigger('click')
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="task-sheet-loading"]')).not.toBeNull(), { timeout: 1000 })
+  expect(document.querySelector('[data-testid="task-sheet-loading"]')!.closest('[role="dialog"]')!.textContent).toContain('Task CO-8')
+  cardHeld = null
+  release()
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="task-sheet"]')).not.toBeNull())
+  expect(document.querySelector('[data-testid="task-sheet-loading"]')).toBeNull()
+})
+
+it('a board read sent before a delete never brings the deleted task back', async () => {
+  const w = await mount()
+  await vi.waitFor(() => expect(boardAsks).toContain('summary:done'))
+  board.cards[2]!.title = 'Renamed' // the board changes: the held read is a 200
+  let release!: () => void
+  heldRead = new Promise((r) => { release = r })
+  heldAnswered = false
+  taskSheetTick.value++ // a read, slow to reach the page
+  await vi.waitFor(() => expect(heldRead).toBeNull())
+  board.cards.splice(0, 1) // VIB-1 deleted, the board read again
+  taskSheetTick.value++
+  await vi.waitFor(() => expect(card(w, 'VIB-1').exists()).toBe(false))
+  release()
+  await vi.waitFor(() => expect(heldAnswered).toBe(true))
+  await new Promise(r => setTimeout(r, 50))
+  expect(card(w, 'VIB-1').exists()).toBe(false)
 })

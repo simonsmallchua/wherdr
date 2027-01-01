@@ -150,12 +150,14 @@ export function defineApi<T>(
 // The answer's tag is a hash of its JSON (weak: the same whether gzipped or not);
 // the app sends it back on its next poll, and an unchanged answer is a 304.
 function tagged<T>(event: H3Event, out: T, part?: (out: T) => unknown) {
-  const json = JSON.stringify(out) ?? ''
-  const tag = `W/"${createHash('sha1').update(part ? JSON.stringify(part(out)) ?? '' : json).digest('base64url')}"`
+  // A 304 needs only the tagged part. Reuse its JSON when it is the whole answer.
+  const taggedPart = part ? part(out) : out
+  const tagJson = JSON.stringify(taggedPart) ?? ''
+  const tag = `W/"${createHash('sha1').update(tagJson).digest('base64url')}"`
   setResponseHeader(event, 'etag', tag)
   const asked = String(getRequestHeader(event, 'if-none-match') || '').split(',').map(s => s.trim())
   if (asked.includes(tag) || asked.includes(tag.slice(2))) return sendNoContent(event, 304)
-  return gzipJson(event, out, json)
+  return gzipJson(event, out, taggedPart === out ? tagJson : JSON.stringify(out) ?? '')
 }
 
 // Large JSON answers gzipped when the browser takes it (gzipJson.ts).

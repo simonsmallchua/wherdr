@@ -3,14 +3,14 @@
 // task stands (its state and step), the button of the step that waits for the user (the
 // task sheet's own, through useTaskActions: the same request, its refusal said under it, a check
 // for a moment once through) and Open the task (its sheet). Nothing to press unless the task
-// waits that way (taskTodo: a merge or a step ending with the user). Before the board is
-// read, or for a task not on it, the pill stays a plain badge.
+// waits that way (taskTodo: a merge or a step ending with the user). Until the card
+// arrives, or for an unknown task, the pill stays a plain badge.
 import { canStop, mergeGoesNow, mergeStuck, mergeWaits, mayAccept, taskRow } from '#shared/pm/board'
+import type { WaitingTasks } from '~/utils/markDone'
 import { DONE_MS, taskTodo } from '~/utils/taskTodo'
 
 const props = defineProps<{ task: string, text: string, color?: string }>()
 const card = useBoardCard(() => props.task)
-const cards = useBoardCards()
 const open = ref(false)
 const { busy, pressing, refused, error, press, markDone } = useTaskActions(() => card.value ?? undefined, taskChanged)
 
@@ -36,8 +36,17 @@ async function pressStep() {
 onBeforeUnmount(() => clearTimeout(timer))
 // Mark done asks once more: it moves the task to Done as it stands, whatever its step.
 const closing = ref(false)
+const doneWaiting = ref<string>()
+watch(() => props.task, () => { open.value = false; closing.value = false })
+watch(closing, (show, _, cleanup) => {
+  doneWaiting.value = undefined
+  if (!show || !card.value) return
+  let current = true
+  cleanup(() => { current = false })
+  api<WaitingTasks>(`/api/pm/archived?waitingFor=${encodeURIComponent(card.value.id)}`)
+    .then((r) => { if (current) doneWaiting.value = waitingText(r) }, () => { if (current) doneWaiting.value = '' })
+})
 const finishes = computed(() => !!card.value && canStop(card.value))
-const doneWaiting = computed(() => (closing.value && card.value ? markDoneWaiting(card.value.id, cards.value) : ''))
 async function close() {
   if (busy.value) return
   await markDone()
@@ -67,7 +76,7 @@ const openSheet = () => { open.value = false; openTaskSheet(card.value!.id) }
           <p v-if="closing" class="muted">{{ tl('Mark this task done? Nothing is merged or landed and no step runs.') }}</p>
           <p v-if="doneWaiting" class="muted" data-testid="task-pill-done-waiting">{{ doneWaiting }}</p>
           <div v-if="closing" class="task-pill-row">
-            <UButton color="primary" size="lg" :loading="busy" data-testid="task-pill-done-yes" @click="close">{{ tl('Mark done') }}</UButton>
+            <UButton color="primary" size="lg" :loading="busy || doneWaiting === undefined" data-testid="task-pill-done-yes" @click="close">{{ tl('Mark done') }}</UButton>
             <UButton color="neutral" variant="outline" size="lg" :disabled="busy" @click="closing = false">{{ t('Cancel') }}</UButton>
           </div>
           <UButton v-else color="neutral" variant="outline" size="lg" icon="i-lucide-check" data-testid="task-pill-done" @click="closing = true">{{ tl('Mark done') }}</UButton>

@@ -10,20 +10,26 @@ import type { BoardSummary } from '#shared/pm/boardSummary'
 const route = useRoute()
 const id = computed(() => (route.path !== BOARD_PATH && typeof route.query.task === 'string' ? route.query.task : null))
 const data = ref<BoardSummary | null>(null)
-const load = () => { if (id.value) readCard(id.value); return api<BoardSummary>('/api/pm/board?view=summary').then((b) => { data.value = b }, () => {}) }
+let latest = 0 // the newest board read: an older one answering late is dropped
+const load = () => {
+  const n = ++latest
+  return api<BoardSummary>('/api/pm/board?view=summary').then((b) => { if (n === latest) data.value = b }, () => {})
+}
 let timer: ReturnType<typeof setInterval> | undefined
 watch(id, (v) => {
   clearInterval(timer)
   if (!v) return
   load()
-  timer = setInterval(() => { if (!document.hidden) load() }, 10_000)
+  timer = setInterval(() => { if (!document.hidden) { readCard(v); load() } }, 10_000)
 }, { immediate: true })
 watch(taskSheetTick, () => { if (id.value) load() })
 watchTaskAgents()
 onBeforeUnmount(() => clearInterval(timer))
 
 // By any key its project had, archived ones too.
-const card = useArchivedCard(() => id.value, () => true)
+const whole = useArchivedCard(() => id.value, () => true)
+// Until it is read, the sheet opens at once on its title, id and badge (cardHead).
+const card = computed(() => whole.value ?? (id.value ? cardHead(id.value, data.value?.cards) : null))
 const pane = computed(() => (card.value?.terminal ? herdrState.value?.panes.find(p => p.coreAddress === card.value!.terminal) : undefined))
 // The project's working branch, for the sheet's branch line.
 const projectBase = computed(() => data.value?.projects.find(p => p.key === card.value?.project)?.base)
@@ -31,5 +37,5 @@ const waits = computed(() => (card.value?.phase === 'todo' ? waitsFor(card.value
 </script>
 
 <template>
-  <TaskSheet v-if="card" :key="card.id" :card="card" :pane="pane" :waits-for="waits" :project-base="projectBase" :cards="data?.cards" @closed="closeTaskSheet" @changed="taskChanged" />
+  <TaskSheet v-if="card" :key="card.id" :card="card" :loading="!whole" :pane="pane" :waits-for="waits" :project-base="projectBase" :cards="data?.cards" @closed="closeTaskSheet" @changed="taskChanged" />
 </template>
