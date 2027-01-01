@@ -164,7 +164,7 @@ test('phone tray clears exact task and chat reads without answering or consuming
     await closeTask(page)
     await phone.push(notice(stall(3), 'Missed task update', '/#/board?task=DEMO-3'))
     expect(titles(await phone.tray())).toEqual(afterTaskRead)
-    await page.getByTestId('board').getByRole('link', { name: 'Back', exact: true }).click()
+    await page.getByTestId('board').getByLabel('Back', { exact: true }).click()
 
     // Open the conversation in-app after its agent has resumed work. The saved
     // reply, not the current working indicator, proves that the turn was read.
@@ -334,7 +334,7 @@ test('phone tray merges unseen decisions when the older push arrives last', asyn
     await openBoard(page)
     await readDecision(page, 4)
     await closeTask(page)
-    await page.getByTestId('board').getByRole('link', { name: 'Back', exact: true }).click()
+    await page.getByTestId('board').getByLabel('Back', { exact: true }).click()
 
     const older = await batch(page, [4, 5], 'DEMO-4 and DEMO-5: original preview')
     await addDecisionTask(6)
@@ -366,7 +366,7 @@ test('phone tray restores only an unread member when an older push arrives after
     await openBoard(page)
     await readDecision(page, 4)
     await closeTask(page)
-    await page.getByTestId('board').getByRole('link', { name: 'Back', exact: true }).click()
+    await page.getByTestId('board').getByLabel('Back', { exact: true }).click()
 
     const older = await batch(page, [4, 5], 'DEMO-4 and DEMO-5: original preview')
     await addDecisionTask(6)

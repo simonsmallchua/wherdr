@@ -1,6 +1,6 @@
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { fixture, startCore } from './core'
+import { fixture, hit44, startCore } from './core'
 import { pdfSession } from './pdfAuth.mjs'
 
 test('stale sleep and parallel-attempt requests cannot act', async ({ request }) => {
@@ -217,6 +217,24 @@ test('core smoke: home, conversation attach and key bar, terminal attach', async
     expect(ids).toEqual([expect.stringMatching(/^w-/), ids[0]])
     expect(checked).toEqual([ids[0]])
     expect(core.calls.filter(c => c.method === 'terminal.send').map(c => c.params.text)).toEqual([text])
+
+    // Wake again, this time leaving before the connection recovers. A
+    // focused composer and the notice must not consume the first Back tap.
+    await page.setViewportSize({ width: 390, height: 844 })
+    await visibility('hidden')
+    holding = true
+    await events!.close()
+    await page.clock.fastForward(3000)
+    await visibility('visible')
+    await page.clock.fastForward(1500)
+    await expect(connecting).toBeVisible()
+    const composer = page.locator('.composer textarea:visible')
+    await composer.tap()
+    await expect(composer).toBeFocused()
+    const back = page.getByRole('button', { name: 'Back', exact: true })
+    await hit44(back)
+    await back.tap()
+    await expect(page.locator('#home')).toBeVisible()
   } finally {
     await core.stop()
   }

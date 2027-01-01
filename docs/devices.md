@@ -54,6 +54,9 @@
 
 ### On a phone
 
+- **Back** closes the top window first. With no window open, the header arrow and the
+  phone’s Back gesture return to the previous page in the app, or Home after a direct link.
+
 - **Compact agent header**: a 44 px bar holds Back, one two-line identity, Terminal and Options.
   The identity shows the pane name, then its square state indicator, state label and agent kind.
   Tap it (always available, even for a lone pane) for the machine/space context and everything

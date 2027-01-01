@@ -5,11 +5,10 @@
 // the entries are matched to the windows still open, once per tick: a menu that
 // closes as the confirmation it asked for opens keeps one entry, never a back
 // racing a push. A pop to a lower depth closes every window above it.
-// Vue Router does not see these entries: its listeners are paused for a pop that
-// stays on its own entry (an internal RouterHistory method, absent from its types;
-// without it, that pop is a same-URL navigation). A navigation started while a
+// Keep these pops out of Vue Router: a same-URL navigation can cancel the
+// destination the closing window just requested. A navigation started while a
 // window closes waits for its entry to be taken back, so it never lands under it.
-// The task sheet has its own entry (?task), the image viewer its own marker.
+// The task sheet has its own entry (?task); the image viewer is another window.
 import type { Router } from 'vue-router'
 
 const KEY = 'wherdrSheet'
@@ -23,7 +22,11 @@ let backing = false
 let dirty = false
 let router: Router | null = null
 
-const depthOf = (state: unknown) => Number((state as Record<string, unknown> | null)?.[KEY] ?? 0)
+function depthOf(state: unknown) {
+  const entry = state as Record<string, unknown> | null
+  // A reload may still carry the old viewer's separate entry above a sheet.
+  return Number(entry?.[KEY] ?? 0) + (entry?.wherdrImageViewer ? 1 : 0)
+}
 const posOf = (state: unknown) => Number((state as { position?: number } | null)?.position ?? 0)
 
 function finish() {
@@ -49,8 +52,11 @@ function reconcile() {
     return finish()
   }
   backing = true
-  history.go(want - top)
-  setTimeout(() => { if (backing) finish() }, 500) // a back the browser ignored
+  // Pause before requesting traversal. On Android a window pop listener can
+  // run before another window listener even when the latter uses capture.
+  router!.options.history.go(want - top, false)
+  const request = sync
+  setTimeout(() => { if (backing && sync === request) finish() }, 500)
 }
 
 function schedule() {
@@ -65,11 +71,6 @@ function schedule() {
 }
 
 function onPop(e: PopStateEvent) {
-  const routerState = router?.options.history.state as { position?: number } | undefined
-  // Same router entry (only marked entries between): not a navigation.
-  if (e.state && routerState && e.state.position === routerState.position) {
-    (router!.options.history as { pauseListeners?: () => void }).pauseListeners?.()
-  }
   if (backing) return finish()
   if (!e.state) return
   const pos = posOf(e.state)
@@ -85,13 +86,28 @@ function onPop(e: PopStateEvent) {
 
 function install(r: Router) {
   router = r
-  // Captured: runs before Vue Router's own listener (view-history.client.ts does too).
+  // A native gesture is already under way; close only the windows it left.
   window.addEventListener('popstate', onPop, { capture: true })
   r.beforeEach(async () => {
     if (!wins.length && !sync) return
     await nextTick() // a window closing in the same tick takes its entry back first
     await sync?.promise
   })
+}
+
+// Windows are transient, browser entries survive a reload. Unwind orphaned
+// entries before another navigation, including a tap during a closing drawer.
+export function settleWindows() {
+  if (!sync && depthOf(history.state) && !wins.length) schedule()
+  return sync?.promise
+}
+
+export function closeTopWindow() {
+  const top = wins.pop()
+  if (!top) return false
+  top.close()
+  schedule()
+  return true
 }
 
 // `active()`: the window is open and takes a back entry (a phone, at open).

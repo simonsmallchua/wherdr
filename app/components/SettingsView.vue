@@ -142,21 +142,13 @@ if (props.panel) {
   onMounted(() => document.addEventListener('keydown', onPanelKey, true))
   onBeforeUnmount(() => document.removeEventListener('keydown', onPanelKey, true))
 }
-function back() {
-  const to = settingsBack({ desk: desk.value, section: section.value, historyBack: (history.state as { back?: unknown } | null)?.back })
-  if (to === 'list') router.replace('/settings')
-  else if (to === 'history') router.back()
+// Back: the phone's is every view's; a computer never steps back within Settings.
+const { back: viewBack, pending: backPending } = useViewBack()
+function back(event: MouseEvent) {
+  if (!desk.value) void viewBack(event)
+  else if (settingsBack((history.state as { back?: unknown } | null)?.back) === 'history') router.back()
   else navigateTo('/', { replace: true })
 }
-// Phone, Settings opened first (app launched, link, reload): nothing
-// underneath, the system Back button would close the app. We slip the home screen
-// underneath, as if we came from the agent list.
-onMounted(async () => {
-  if (props.panel || desk.value || typeof (history.state as { back?: unknown } | null)?.back === 'string') return
-  const here = route.fullPath
-  await router.replace('/')
-  await router.push(here)
-})
 // Global refs bound in the template: local (assignable) aliases.
 const countersOn = showCounters
 const quotasOn = showQuotas
@@ -401,7 +393,7 @@ onMounted(() => {
   <section id="settings" data-wherdr="settings" class="view settings-view" :class="{ 'settings-panel': panel }" :aria-label="panel ? t('Settings') : undefined">
     <SidePanelHandle v-if="panel" />
     <header class="top bar settings-top">
-      <UButton v-if="!panel" icon="i-lucide-chevron-left" color="neutral" variant="ghost" size="lg" class="icon-btn" :aria-label="t('Back')" @click="back" />
+      <UButton v-if="!panel" icon="i-lucide-chevron-left" color="neutral" variant="ghost" size="lg" class="icon-btn back" :aria-label="t('Back')" :loading="backPending" @click="back" />
       <h2>{{ desk ? t('Settings') : activeLabel }}<span v-if="openedBy" class="settings-opened-by">{{ tl(`Opened by ${openedBy}`) }}</span></h2>
       <template v-if="panel">
         <UButton icon="i-lucide-maximize-2" color="neutral" variant="ghost" size="lg" class="icon-btn settings-panel-full" :aria-label="t('Open full page')" :title="t('Open full page')" @click="openFullPage" />

@@ -78,6 +78,13 @@ test('board: Your turn, the reviewer\'s state and the step button', async ({ pag
     await page.locator('[data-tab="todo"]').click()
     await page.getByTestId('step-user').click()
     await expect(page.locator('[data-lane="done"]').locator('[data-task="CM-1"]')).toBeVisible()
+
+    // A fresh launch has no previous in-app page.
+    const direct = await page.context().newPage()
+    await core.open(direct, '/#/board')
+    await direct.getByTestId('board').getByLabel('Back', { exact: true }).tap()
+    await expect(direct.locator('#home')).toBeVisible()
+    await direct.close()
   } finally {
     await core.stop()
   }

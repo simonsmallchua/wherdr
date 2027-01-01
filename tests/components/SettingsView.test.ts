@@ -144,10 +144,6 @@ for (const device of ['desktop', 'phone', 'tablet']) {
     coarse.value = device !== 'desktop'
     defaultViewMode.value = 'chat'
     const router = useRouter()
-    if (device === 'phone') {
-      // Exercise a direct entry: Settings inserts Home underneath on mount.
-      history.replaceState({ ...history.state, back: null }, '')
-    }
     // Desktop enters through the former Desktop query, which redirects to Conversation.
     const w = await mountSuspended(SettingsView, { route: `/settings?section=${device === 'desktop' ? 'desktop' : 'conversation'}`, global })
     try {
@@ -155,14 +151,6 @@ for (const device of ['desktop', 'phone', 'tablet']) {
         // The desktop layout can render a fallback before the redirect finishes.
         await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/settings?section=conversation'))
         await vi.waitFor(() => expect(w.findAll('.settings-group').find(g => g.text().includes('Default pane view'))!.isVisible()).toBe(true))
-      }
-      if (device === 'phone') {
-        // mountSuspended does not await async onMounted hooks. Wait for both
-        // replace('/') and push(here) before assertions or tearing down the DOM.
-        await vi.waitFor(() => {
-          expect(router.currentRoute.value.fullPath).toBe('/settings?section=conversation')
-          expect(history.state.back).toBe('/')
-        })
       }
       const group = w.findAll('.settings-group').find(g => g.text().includes('Default pane view'))!
       expect(group.isVisible()).toBe(true)

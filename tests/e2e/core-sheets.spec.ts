@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { startCore } from './core'
+import { hit44, startCore } from './core'
 import { readyRows } from '../helpers/readyRows'
 import type { CoreTerminal } from '../../shared/coreInventory'
 import type { Board } from '../../shared/pm/board'
@@ -66,19 +66,6 @@ const pinned = (page: Page) => page.evaluate(() => {
   const gap = (top: number) => { body.scrollTop = top; return Math.round(body.getBoundingClientRect().bottom - bar.getBoundingClientRect().bottom) || 0 }
   return { scrolls: body.scrollHeight > body.clientHeight, middle: gap((body.scrollHeight - body.clientHeight) / 2), end: gap(body.scrollHeight), padding: getComputedStyle(body).paddingBottom }
 })
-
-// The switch's drawn track is shorter than its hit area. Verify every corner
-// of the central 44 px square really reaches the control.
-const hit44 = async (control: Locator) => {
-  await control.evaluate(el => el.scrollIntoView({ block: 'center' }))
-  await expect.poll(() => control.evaluate(el => {
-    const { x, y, width, height } = el.getBoundingClientRect()
-    return [-21.1, 21.1].flatMap(dx => [-21.1, 21.1].flatMap(dy => {
-      const target = document.elementFromPoint(x + width / 2 + dx, y + height / 2 + dy)
-      return el.contains(target) ? [] : [`${el.getAttribute('data-testid') ?? el.getAttribute('role')} (${x},${y}, ${width}×${height}) missed (${dx},${dy}): ${target?.outerHTML.slice(0, 160)}`]
-    }))
-  })).toEqual([])
-}
 
 test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browser }, info) => {
   // Three made-up screenshots: two of a computer, one of a phone.
@@ -193,7 +180,11 @@ test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browse
     expect(await bottom(p)).toEqual({ band: 0, clipped: false })
     await p.screenshot({ path: `.shots/project-sheet-${size}.png`, animations: 'disabled' })
 
-    await p.goto(`${core.url}/#/board`)
+    if (desktop) await p.goto(`${core.url}/#/board`)
+    else {
+      await p.locator('.hw-sheet button[data-slot="close"]').tap()
+      await p.getByTestId('pm-board').tap()
+    }
     await p.locator('[data-task="WH-3"]').click()
     await expect(p.locator('[data-tab="todo"]')).toHaveAttribute('aria-selected', 'true')
     await expect(p.getByTestId('shot')).toHaveCount(3)
@@ -202,7 +193,21 @@ test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browse
     await wide(p, size)
     expect(await bottom(p)).toEqual({ band: 0, clipped: false })
     await p.screenshot({ path: `.shots/task-sheet-${size}.png`, animations: 'disabled' })
-    if (size !== 'desktop') expect(await pinned(p)).toEqual({ scrolls: true, middle: 0, end: 0, padding: '0px' })
+    if (!desktop) {
+      expect(await pinned(p)).toEqual({ scrolls: true, middle: 0, end: 0, padding: '0px' })
+      // Closing the viewer must leave the task, and system Back then closes
+      // only that task. The board came from Projects, not Home.
+      await p.getByTestId('shot').first().tap()
+      await p.locator('.lightbox-close').tap()
+      await expect(p.locator('.lightbox-close')).toBeHidden()
+      await expect(p.getByTestId('task-sheet')).toBeVisible()
+      await p.goBack()
+      await expect(p.getByTestId('task-sheet')).toBeHidden()
+      const back = p.getByTestId('board').getByLabel('Back', { exact: true })
+      await hit44(back)
+      await back.tap()
+      await expect(p.getByTestId('pm-board')).toBeVisible()
+    }
   }
   try {
     await mkdir('.shots', { recursive: true })

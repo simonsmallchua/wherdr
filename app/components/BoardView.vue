@@ -11,8 +11,11 @@ import { RESUMES } from '#shared/pm/stop'
 import { cardTime } from '#shared/pm/times'
 import { shownTaskId, storedTaskId } from '#shared/pm/projectKey'
 import type { Pane } from '#shared/types'
+import { PHONE_QUERY } from '~/utils/layoutMode'
 import { projectOption } from '~/utils/projectOption'
 import type { FunctionalComponent } from 'vue'
+
+const { back, pending } = useViewBack()
 
 // Two summary reads: the active cards first (every lane but Done), so they paint at once, then the
 // done ones, in a read of their own once those painted. Archived tasks are only counted.
@@ -55,10 +58,25 @@ const shownProject = (key: string) => (workspace.value ? inWorkspace(key) : proj
 const projectPick = computed({ get: () => boardPick.value, set: (v: string) => { linked.value = ''; boardProject.value = v } })
 const tag = ref(queried(route.query.tag)) // '' = every tag
 watch(() => queried(route.query.tag), (g) => { tag.value = g })
-// The task to show, also from a link (/board?task=CO-1).
+// Phone cards and links use ?task as the sheet's only history entry.
+// A gesture removes it without asking the router to go back again.
 const open = ref<string | null>(typeof route.query.task === 'string' ? route.query.task : null)
-// Also when the board is already open (the sidebar's Tasks to handle).
-watch(() => route.query.task, (id) => { if (typeof id === 'string') open.value = id })
+type TaskAction = 'stop' | 'check' | 'report'
+const action = ref<TaskAction>()
+watch(() => route.query.task, (id) => {
+  if (open.value || typeof id !== 'string') action.value = undefined
+  open.value = typeof id === 'string' ? id : null
+})
+function show(id: string, initialAction?: TaskAction) {
+  action.value = initialAction
+  if (matchMedia(PHONE_QUERY).matches) void openTaskSheet(id)
+  else open.value = id
+}
+function closeTask() {
+  open.value = null
+  action.value = undefined
+  closeTaskSheet()
+}
 
 let reading = 0 // board reads in flight
 let latest = 0 // the newest read: an older one answering late (a poll's, before a delete) is dropped
@@ -154,25 +172,21 @@ const live = (c: SummaryCard) => {
 // (its sheet opens with the result), or Delete for a task never started (confirmed). It opens on right
 // click and long press of the card; its ••• button shows only when the menu
 // has more than Open (a tap already opens the task).
-const stopping = ref(false)
-const checking = ref(false)
 const cardMenu = useRowMenu()
 const tap = (c: SummaryCard) => { if (cardMenu.swallowClick()) return; const p = askingPane(c); if (p) navigateTo(panePath(p.id)); else show(c.id) }
 // A tap goes where the user acts: the conversation of the agent that asks (a
 // question, a permission) when it is on screen here; else the task's sheet, on
 // its To do tab when it waits for the user. The sheet stays in the menu.
 const askingPane = (c: SummaryCard) => (c.yourTurn && (asker(c) || waitsForYou(c)) ? paneOf(c) : undefined)
-const reporting = ref(false)
-const show = (id: string, stop = false, check = false, report = false) => { stopping.value = stop; checking.value = check; reporting.value = report; open.value = id }
 const act = (fn: () => Promise<unknown>) => fn().then(load, (e: Error) => { error.value = e.message })
 const menuOf = (c: SummaryCard): MenuItem[] => (c.kind === 'feature' ? [] : [
   ...(askingPane(c) ? [{ label: c.holder === 'reviewer' ? tl('Open the reviewer', 'Ouvrir le relecteur') : tl('Open the agent', 'Ouvrir l’agent'), icon: 'i-lucide-terminal', run: () => navigateTo(panePath(askingPane(c)!.id)) }] : []),
   { label: askingPane(c) ? tl('Open the task') : tl('Open', 'Ouvrir'), icon: 'i-lucide-panel-right-open', run: () => show(c.id) },
   ...(canStart(c) && !waiting(c).length ? [{ label: c.sameFiles ? tl('Start anyway') : tl('Start', 'Lancer'), icon: 'i-lucide-play', run: () => act(() => startTaskApi(c.id, undefined, c.sameFiles ? true : undefined)) }] : []),
   ...(canStart(c) && !waiting(c).length && machinesOf(c) ? [{ label: tl('Start on…'), icon: 'i-lucide-server', run: () => openMenu(startOn(c), tl('Start on')) }] : []),
-  ...(c.yourTurn && !c.state?.done && !c.report ? [{ label: tl('Report a problem…'), icon: 'i-lucide-flag', run: () => show(c.id, false, false, true) }] : []),
-  ...(canStop(c) ? [{ label: tl('Stop…', 'Arrêter…'), icon: 'i-lucide-square', danger: true, run: () => show(c.id, true) }] : []),
-  ...(c.checkable ? [{ label: tl('Check on GitHub'), icon: 'i-lucide-refresh-cw', run: () => show(c.id, false, true) }] : []),
+  ...(c.yourTurn && !c.state?.done && !c.report ? [{ label: tl('Report a problem…'), icon: 'i-lucide-flag', run: () => show(c.id, 'report') }] : []),
+  ...(canStop(c) ? [{ label: tl('Stop…', 'Arrêter…'), icon: 'i-lucide-square', danger: true, run: () => show(c.id, 'stop') }] : []),
+  ...(c.checkable ? [{ label: tl('Check on GitHub'), icon: 'i-lucide-refresh-cw', run: () => show(c.id, 'check') }] : []),
   ...(c.stopped ? RESUMES.map(how => ({ label: tl(...RESUME_LABEL[how]), danger: how === 'archive', run: () => act(() => resumeTaskApi(c.id, how)) })) : []),
   ...(c.removable ? [{ label: tl('Delete…', 'Supprimer…'), icon: 'i-lucide-trash-2', danger: true, run: () => act(() => removeTaskApi(c.id)) }] : []),
 ])
@@ -235,7 +249,7 @@ const toReview = computed(() => (data.value?.cards ?? []).filter(c => reviewWait
 <template>
   <section id="board" data-wherdr="board" class="view board" data-testid="board">
     <header class="board-top">
-      <UButton icon="i-lucide-chevron-left" color="neutral" variant="ghost" size="lg" class="icon-btn back" :aria-label="t('Back')" to="/" />
+      <UButton icon="i-lucide-chevron-left" color="neutral" variant="ghost" size="lg" class="icon-btn back" :aria-label="t('Back')" data-testid="board-back" :loading="pending" @click="back" />
       <h1 class="display">{{ tl('Board', 'Tableau') }}</h1>
       <SetupButton />
       <UButton :color="toReview ? 'warning' : 'neutral'" :variant="toReview ? 'solid' : 'outline'" size="lg" data-testid="board-review" @click="showReview(true, reviewProject)">
@@ -317,7 +331,7 @@ const toReview = computed(() => (data.value?.cards ?? []).filter(c => reviewWait
     </div>
     <ArchivedSheet v-if="archiveOpen" :projects="shownKeys" @pick="openArchived" @closed="archiveOpen = false" />
     <AddTaskSheet v-if="adding && data" v-model:open="adding" :projects="data.projects" :cards="data.cards" :project="project" @added="added" />
-    <TaskSheet v-if="selected" :key="`${selected.id}:${stopping}:${checking}:${reporting}`" :card="selected" :loading="!whole" :waits-for="waiting(selected)" :cards="data?.cards" :pane="paneOf(selected)" :project-base="baseOf(selected)" :stopping="stopping" :checking="checking" :reporting="reporting" @closed="open = null; stopping = false; checking = false; reporting = false; closeTaskSheet()" @changed="taskChanged" />
+    <TaskSheet v-if="selected" :key="`${selected.id}:${action}`" :card="selected" :loading="!whole" :waits-for="waiting(selected)" :cards="data?.cards" :pane="paneOf(selected)" :project-base="baseOf(selected)" :stopping="action === 'stop'" :checking="action === 'check'" :reporting="action === 'report'" @closed="closeTask" @changed="taskChanged" />
   </section>
 </template>
 

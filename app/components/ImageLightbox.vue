@@ -198,33 +198,17 @@ function stopGesture(e: Event) { if (lightboxSrc.value) e.preventDefault() }
 
 watch(lightboxSrc, () => { img.value = null; pointers.clear(); gesture = null; lastTap = null; closeOnClick = false })
 
-// Phone: the viewer has its own history entry (same URL), so the back gesture
-// closes it and not the sheet or the screen under it. Vue Router does not see
-// that entry: its listeners are paused for the pop that leaves it (an internal
-// RouterHistory method, absent from its types; without it, that pop is a same-URL
-// navigation). Closed any other way, the entry is taken back.
-const ENTRY = 'wherdrImageViewer'
 const phone = useMediaQuery(PHONE_QUERY)
-const routerHistory = useRouter().options.history as { pauseListeners?: () => void }
-const onEntry = () => Boolean(history.state?.[ENTRY])
-watch(() => Boolean(lightboxSrc.value), (shown) => {
-  if (shown && phone.value && !onEntry()) {
-    history.pushState({ ...history.state, [ENTRY]: true }, '')
-    routerHistory.pauseListeners?.()
-  } else if (!shown && onEntry()) history.back()
-})
-function onPop() { if (lightboxSrc.value && !onEntry()) close() }
+useSheetBack(() => Boolean(lightboxSrc.value) && phone.value, close)
 
 onMounted(() => {
   window.addEventListener('keydown', onKey, true)
   window.addEventListener('resize', onResize)
-  window.addEventListener('popstate', onPop)
   document.addEventListener('gesturestart', stopGesture)
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey, true)
   window.removeEventListener('resize', onResize)
-  window.removeEventListener('popstate', onPop)
   document.removeEventListener('gesturestart', stopGesture)
 })
 </script>

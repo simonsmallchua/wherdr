@@ -1,7 +1,7 @@
 // Shared harness of the core e2e specs: the built server (.output/, `npm run build`)
 // on a free isolated port, against a fake herdr-core socket that answers from the
 // 0.1.16 fixture. A spec overrides some answers and reads the calls it received.
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import { createServer, type Socket } from 'node:net'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -10,6 +10,21 @@ import { join } from 'node:path'
 import { pdfAuthDb, pdfSession } from './pdfAuth.mjs'
 import fixture from '../fixtures/core-0.1.16.json' with { type: 'json' }
 import type { CoreEvent } from '../../shared/coreEvents'
+
+// The drawn control can be smaller than its hit area. Check the centre
+// and all four corners of the 44 px target, including overlapping elements.
+export async function hit44(control: Locator) {
+  await control.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await expect.poll(() => control.evaluate(el => {
+    const { x, y, width, height } = el.getBoundingClientRect()
+    // The outer pixels are 43 px apart. Fractional coordinates can round
+    // onto the next control, especially with a keyboard-shortened viewport.
+    return [-22, 0, 21].flatMap(dx => [-22, 0, 21].flatMap(dy => {
+      const target = document.elementFromPoint(Math.round(x + width / 2) + dx, Math.round(y + height / 2) + dy)
+      return el.contains(target) ? [] : [`${el.getAttribute('data-testid') ?? el.getAttribute('role')} (${x},${y}, ${width}×${height}) missed (${dx},${dy}): ${target?.outerHTML.slice(0, 160)}`]
+    }))
+  })).toEqual([])
+}
 
 export { fixture }
 export interface Call { id: number, method: string, params?: any }

@@ -6,3 +6,12 @@ export function isDetailRoute(path: string): boolean {
 export function internalBack(back: unknown): back is string {
   return typeof back === 'string' && back.startsWith('/') && !back.startsWith('//')
 }
+
+// Chrome can restore router metadata without restoring its predecessor.
+// The Navigation API only exposes entries reachable in this origin.
+export function viewPredecessor() {
+  const { navigation } = window as Window & { navigation?: { canGoBack: boolean } }
+  const state = history.state
+  if (navigation?.canGoBack === false || !internalBack(state?.back) || state.back === state.current) return null
+  return state.back as string
+}

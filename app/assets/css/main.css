@@ -273,6 +273,7 @@
   display: grid; place-items: center; color: var(--text-2);
   border: 1px solid transparent;
 }
+.icon-btn.back { width: 44px; height: 44px; touch-action: manipulation; }
 .icon-btn .iconify { width: 20px; height: 20px; }
 .icon-btn:hover { background: var(--surface-2); color: var(--text); }
 .icon-btn:active { background: var(--surface-3); }

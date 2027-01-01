@@ -551,7 +551,7 @@ function openSpaceMap() {
   ], t('Tabs of this space'))
 }
 // Header and browser back share the same history entry.
-const goBack = useViewBack()
+const { back: goBack, pending: backPending } = useViewBack()
 
 // Swipe (phone, conversation): the conversation follows the finger, damped,
 // braked at the edge; far or fast enough, the neighbour replaces it (same
@@ -652,7 +652,7 @@ const viewStyle = computed(() => (kbOpen.value ? { height: `${vvHeight.value}px`
       <header ref="headerEl" class="top bar agent-top">
         <UButton
           v-if="!cell" id="btnBack" icon="i-lucide-chevron-left" color="neutral" variant="ghost" size="lg" class="icon-btn back"
-          :aria-label="t('Back')" @click="goBack"
+          :aria-label="t('Back')" :loading="backPending" @click="goBack"
         />
         <PhoneIdentity v-if="compactPhone && pane" :pane="pane" :workspace="workspace" @overview="openPlan" />
         <div v-else class="agent-head">

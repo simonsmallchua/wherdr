@@ -1,4 +1,5 @@
-import { internalBack, isDetailRoute } from '~/utils/viewHistory'
+import { isDetailRoute, viewPredecessor } from '~/utils/viewHistory'
+import { settleWindows } from '~/composables/useSheetBack'
 
 export default defineNuxtPlugin((app) => {
   const router = useRouter()
@@ -26,22 +27,44 @@ export default defineNuxtPlugin((app) => {
       // actual in-app predecessor so header back traverses rather than replaces.
       router.options.history.replace(to.fullPath, { back: from.fullPath })
     }
+    if (!failure && !desk.value && to.path === '/settings' && to.query.section && !to.query.task && viewPredecessor()) {
+      ensureSectionList(to.fullPath)
+    }
     if (desk.value || to.path !== '/' || !home) return
     if (home.machine !== null) pickMachineBar(home.machine)
     await nextTick()
     document.querySelector('#home .scroll')?.scrollTo({ top: home.scroll })
   })
-  app.hook('app:mounted', () => {
-    // Capture the predecessor before Vue Router handles this native entry.
-    window.addEventListener('popstate', onPop, { capture: true })
-    const router = useRouter()
+  // A linked section is open on top of the Settings list, just as when
+  // tapped there. Give the gesture the same first stop as the arrow.
+  function ensureSectionList(path: string) {
+    if (history.state?.back === '/settings') return
+    router.options.history.replace('/settings')
+    router.options.history.push(path)
+  }
+  async function restore() {
+    if (desk.value || document.hidden) return
+    const closing = settleWindows()
+    if (closing) await closing
     const route = router.currentRoute.value
-    if (desk.value || !isDetailRoute(route.path) || internalBack(history.state?.back)) return
-    // A cold notification or direct link has no app screen behind it. Put Home
-    // underneath the detail once, including on reload. Use RouterHistory so its
-    // position/back/forward bookkeeping stays consistent with native iOS/Android
-    // back gestures, without rendering an intermediate screen or adding a loop.
-    router.options.history.replace('/')
-    router.options.history.push(route.fullPath)
+    if (!isDetailRoute(route.path) && route.path !== '/board' && route.path !== '/settings' && !route.query.task) return
+    const stack = router.options.history
+    const back = viewPredecessor()
+    // Layer a direct task link over its host, not directly over Home.
+    const { task, ...query } = route.query
+    const host = task ? router.resolve({ path: route.path, query }).fullPath : route.fullPath
+    if (task && back === host) return
+    if (!back) {
+      stack.replace('/', { back: null })
+      if (host !== '/') stack.push(host)
+    } else if (task) stack.replace(host)
+    if (route.path === '/settings' && query.section) ensureSectionList(host)
+    if (task) stack.push(route.fullPath)
+  }
+  app.hook('app:mounted', () => {
+    window.addEventListener('popstate', onPop, { capture: true })
+    window.addEventListener('pageshow', restore)
+    document.addEventListener('visibilitychange', restore)
+    return restore()
   })
 })
