@@ -10,6 +10,7 @@
 // window closes waits for its entry to be taken back, so it never lands under it.
 // The task sheet has its own entry (?task); the image viewer is another window.
 import type { Router } from 'vue-router'
+import { canGoBack } from '~/utils/viewHistory'
 
 const KEY = 'wherdrSheet'
 // A window and its entry once it holds one: the router entry it sits on
@@ -51,10 +52,19 @@ function reconcile() {
     for (let d = top + 1; d <= want; d++) history.pushState({ ...history.state, [KEY]: d }, '')
     return finish()
   }
+  const steps = top - want
+  if (!canGoBack(steps)) {
+    // A restored tab can have a marker but no entries beneath it. Remove
+    // it from the browser and refresh the router's cached copy in place.
+    const { wherdrSheet, wherdrImageViewer, ...state } = history.state
+    history.replaceState(state, '')
+    const stack = router!.options.history
+    stack.replace(stack.location)
+    return finish()
+  }
   backing = true
-  // Pause before requesting traversal. On Android a window pop listener can
-  // run before another window listener even when the latter uses capture.
-  router!.options.history.go(want - top, false)
+  // router.options.ts already keeps window-only pops out of the router.
+  history.go(-steps)
   const request = sync
   setTimeout(() => { if (backing && sync === request) finish() }, 500)
 }
@@ -100,6 +110,10 @@ function install(r: Router) {
 export function settleWindows() {
   if (!sync && depthOf(history.state) && !wins.length) schedule()
   return sync?.promise
+}
+
+export function hasOpenWindow() {
+  return wins.length > 0
 }
 
 export function closeTopWindow() {

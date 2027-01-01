@@ -21,6 +21,48 @@ test('phone Back skips a vanished menu after reload', async ({ page }) => {
   }
 })
 
+test('a restored menu marker without its history cannot swallow Back or send it outside the app', async ({ context }) => {
+  const core = await startCore()
+  try {
+    // A restored notification may have no previous document or an unrelated
+    // one, not the conversation the persisted marker claims is underneath.
+    for (const outside of [false, true]) {
+      const page = await context.newPage()
+      if (outside) await page.goto('data:text/html,<title>Outside</title>')
+      await page.addInitScript(() => {
+        history.replaceState({ current: location.hash.slice(1), position: 2, back: '/', wherdrSheet: 1 }, '')
+      })
+      await core.open(page, '/#/a/demo')
+      await page.locator('#btnBack').tap()
+      await expect(page.locator('#home')).toBeVisible()
+      await expect(page).toHaveURL(`${core.url}/#/`)
+      await page.close()
+    }
+  } finally {
+    await core.stop()
+  }
+})
+
+test('an ignored window traversal cannot swallow the next real Back', async ({ page }) => {
+  const core = await startCore()
+  try {
+    await core.open(page, '/#/a/demo')
+    await page.locator('#btnBack').waitFor()
+    await page.clock.install()
+    await page.evaluate(() => {
+      // Chrome retained the marker but only Home is actually behind us.
+      history.replaceState({ ...history.state, wherdrSheet: 1 }, '')
+      history.go = () => { delete (history as Partial<History>).go }
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    })
+    await page.clock.fastForward(600)
+    await page.goBack()
+    await expect(page.locator('#home')).toBeVisible()
+  } finally {
+    await core.stop()
+  }
+})
+
 test('phone gesture after waking on a Settings link with missing history stays in the app', async ({ page }) => {
   const core = await startCore()
   try {

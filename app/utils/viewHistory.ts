@@ -9,9 +9,14 @@ export function internalBack(back: unknown): back is string {
 
 // Chrome can restore router metadata without restoring its predecessor.
 // The Navigation API only exposes entries reachable in this origin.
+export function canGoBack(steps = 1) {
+  const { navigation } = window as Window & { navigation?: { canGoBack: boolean, currentEntry?: { index: number } } }
+  if (!navigation) return history.length > steps
+  return navigation.canGoBack && (navigation.currentEntry?.index ?? steps) >= steps
+}
+
 export function viewPredecessor() {
-  const { navigation } = window as Window & { navigation?: { canGoBack: boolean } }
   const state = history.state
-  if (navigation?.canGoBack === false || !internalBack(state?.back) || state.back === state.current) return null
+  if (!canGoBack() || !internalBack(state?.back) || state.back === state.current) return null
   return state.back as string
 }

@@ -1,5 +1,5 @@
 import { isDetailRoute, viewPredecessor } from '~/utils/viewHistory'
-import { settleWindows } from '~/composables/useSheetBack'
+import { hasOpenWindow, settleWindows } from '~/composables/useSheetBack'
 
 export default defineNuxtPlugin((app) => {
   const router = useRouter()
@@ -30,10 +30,12 @@ export default defineNuxtPlugin((app) => {
     if (!failure && !desk.value && to.path === '/settings' && to.query.section && !to.query.task && viewPredecessor()) {
       ensureSectionList(to.fullPath)
     }
-    if (desk.value || to.path !== '/' || !home) return
-    if (home.machine !== null) pickMachineBar(home.machine)
+    if (failure || desk.value || from.path === '/' || to.path !== '/' || !home) return
+    const { machine, scroll } = home
+    home = undefined
+    if (machine !== null) pickMachineBar(machine)
     await nextTick()
-    document.querySelector('#home .scroll')?.scrollTo({ top: home.scroll })
+    document.querySelector('#home .scroll')?.scrollTo({ top: scroll })
   })
   // A linked section is open on top of the Settings list, just as when
   // tapped there. Give the gesture the same first stop as the arrow.
@@ -43,21 +45,20 @@ export default defineNuxtPlugin((app) => {
     router.options.history.push(path)
   }
   async function restore() {
-    if (desk.value || document.hidden) return
+    if (desk.value || document.hidden || hasOpenWindow()) return
     const closing = settleWindows()
     if (closing) await closing
+    // A wake is not a new deep link. Preserve both open windows and an
+    // existing predecessor, even if a notification came from another page.
+    if (hasOpenWindow() || viewPredecessor()) return
     const route = router.currentRoute.value
     if (!isDetailRoute(route.path) && route.path !== '/board' && route.path !== '/settings' && !route.query.task) return
     const stack = router.options.history
-    const back = viewPredecessor()
     // Layer a direct task link over its host, not directly over Home.
     const { task, ...query } = route.query
     const host = task ? router.resolve({ path: route.path, query }).fullPath : route.fullPath
-    if (task && back === host) return
-    if (!back) {
-      stack.replace('/', { back: null })
-      if (host !== '/') stack.push(host)
-    } else if (task) stack.replace(host)
+    stack.replace('/', { back: null })
+    if (host !== '/') stack.push(host)
     if (route.path === '/settings' && query.section) ensureSectionList(host)
     if (task) stack.push(route.fullPath)
   }

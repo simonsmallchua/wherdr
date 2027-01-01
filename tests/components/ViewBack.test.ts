@@ -1,8 +1,11 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { useRouter } from '#app'
 import { useViewBack } from '~/composables/useViewBack'
 
 const original = history.state
+// The page being tested has a real history entry beneath it, not just
+// a restored `back` field on the first entry in a fresh browsing context.
+beforeAll(() => history.pushState(original, ''))
 afterEach(() => {
   history.replaceState(original, '')
   vi.restoreAllMocks()

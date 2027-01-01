@@ -1,4 +1,4 @@
-import { test, expect, type Locator, type Page } from '@playwright/test'
+import { test, expect, type Browser, type Locator, type Page } from '@playwright/test'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { hit44, startCore } from './core'
@@ -67,7 +67,8 @@ const pinned = (page: Page) => page.evaluate(() => {
   return { scrolls: body.scrollHeight > body.clientHeight, middle: gap((body.scrollHeight - body.clientHeight) / 2), end: gap(body.scrollHeight), padding: getComputedStyle(body).paddingBottom }
 })
 
-test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browser }, info) => {
+// A fake core with one project and WH-3: a visual task at its merge step, with three screenshots.
+async function startSheetsCore(browser: Browser) {
   // Three made-up screenshots: two of a computer, one of a phone.
   const shot = async (width: number, height: number, hue: number) => {
     const p = await browser.newPage({ viewport: { width, height } })
@@ -101,6 +102,11 @@ test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browse
         shots: { work: SHOTS.map((file, i) => ({ file, phase: 'after', at: i + 1 })) } },
     })
   })
+  return core
+}
+
+test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browser }, info) => {
+  const core = await startSheetsCore(browser)
   // On a computer, the sheets use the room it gives them.
   const wide = async (p: Page, size: string) => {
     if (size === 'desktop') expect(await p.locator('.hw-sheet').evaluate(e => e.getBoundingClientRect().width)).toBeGreaterThanOrEqual(880)
@@ -215,6 +221,46 @@ test('sheets: no sideways scroll, one scroll, long texts', async ({ page, browse
     const desktop = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     await check(desktop, 'desktop')
     await desktop.close()
+  } finally {
+    await core.stop()
+  }
+})
+
+test('a notification\'s screenshot survives sleep: Back closes the viewer, then the task to Home', async ({ page, browser }) => {
+  const core = await startSheetsCore(browser)
+  try {
+    await core.open(page)
+    await expect(page.locator('#home')).toBeVisible()
+    await expect(page.getByTestId('home-board')).toBeVisible()
+    const home = page.url()
+    // The message the service worker sends on a notification tap (app.vue).
+    await page.evaluate(() => {
+      navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'navigate', url: '/#/board?task=WH-3' } }))
+    })
+    const sheet = page.getByTestId('task-sheet')
+    await expect(sheet).toBeVisible()
+    await page.getByTestId('shot').first().tap()
+    const viewer = page.locator('.lightbox')
+    await expect(viewer).toBeVisible()
+    // The phone sleeps, then wakes.
+    const visibility = (hidden: boolean) => page.evaluate((hidden) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => hidden ? 'hidden' : 'visible' })
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, hidden)
+    await visibility(true)
+    await visibility(false)
+    await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })) })
+    await expect(viewer).toBeVisible()
+
+    await page.goBack()
+    await expect(viewer).toBeHidden()
+    await expect(sheet).toBeVisible()
+    await expect(page).toHaveURL(/#\/board\?task=WH-3$/)
+    await page.goBack()
+    await expect(page).toHaveURL(home)
+    await expect(page.locator('#home')).toBeVisible()
+    await expect(sheet).toBeHidden()
   } finally {
     await core.stop()
   }
