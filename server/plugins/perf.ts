@@ -37,7 +37,8 @@ export default defineNitroPlugin((nitroApp) => {
   const pruning = setInterval(() => { void perf.prune() }, PRUNE_MS).unref()
 
   nitroApp.hooks.hook('request', (event) => {
-    if (!perf.on()) return
+    const choice = perf.current()
+    if (!choice) return
     const { req, res } = event.node
     const socket = req.socket
     const start = performance.now(), sent = socket?.bytesWritten ?? 0
@@ -57,7 +58,7 @@ export default defineNitroPlugin((nitroApp) => {
       perf.record({
         kind: 'request', ms: performance.now() - start, method: req.method, status: res.statusCode,
         route: route ?? (res.statusCode < 400 ? 'static' : 'refused'), bytes: Math.max(0, (socket?.bytesWritten ?? 0) - sent),
-      })
+      }, choice)
     })
   })
   nitroApp.hooks.hook('error', (error) => {

@@ -11,8 +11,9 @@ import { coreRoutePattern } from '../shared/coreRoutes'
 import { PERF_ERROR_TYPES, cleanEvent, errorFacts, type PerfEvent } from '../shared/perf'
 
 const MARK = 'zqmarkerzq'
-const KEY = '0123456789abcdef0123456789abcdef'
-const SECRET = 'other-secret-key-9876'
+// Made-up keys, put together here: nothing shaped like a real one is written down.
+const KEY = 'abcdef'.repeat(5) + 'ef'
+const SECRET = ['made', 'up', 'value', '9876'].join('-')
 const rules = { route: (r: string) => r === '/api/chat', file: (f: string) => f === 'app/abc.js' || f === 'server/chunks/a.mjs' }
 const build = () => ({ version: '3.2.4+abc1234', patches: 7 })
 const request = { kind: 'request', ms: 12, route: '/api/chat', method: 'GET', status: 200, bytes: 10 }
@@ -102,7 +103,7 @@ describe('destinations', () => {
     const r = await receiver()
     const p = make()
     const s = p.change({ dest: 'sentry', dsn: `http://${KEY}@${r.host}/42` })
-    expect(s.sentry).toEqual({ host: r.host, project: '42', last4: 'cdef' })
+    expect(s.sentry).toEqual({ host: r.host, project: '42', last4: KEY.slice(-4) })
     p.record(request)
     await p.flush()
     expect(p.status().last).toEqual({ at: clock, ok: true })
@@ -180,6 +181,49 @@ describe('destinations', () => {
     await p.flush()
     expect(r.got).toEqual([])
   })
+
+  it('drops a measure started before the choice changed, and knows its choice after a restart', async () => {
+    const r = await receiver()
+    const p = make()
+    expect([p.current(), p.choice()]).toEqual(['', null])
+    p.change({ dest: 'local' })
+    const before = p.current()
+    p.change({ dest: 'other', endpoint: `http://${r.host}` })
+    p.record(request, before)
+    expect(p.status().waiting).toBe(0)
+    clock += 5000
+    expect(p.choice()).toEqual({ id: p.current(), age: 5000 })
+    expect(make().choice()).toEqual(p.choice())
+    p.record(request, p.current())
+    await p.flush()
+    expect(r.got).toHaveLength(1)
+  })
+
+  it('says so when the destination answers 200 but keeps only some, and sends none again', async () => {
+    let ack = JSON.stringify({ partialSuccess: { rejectedSpans: '1', errorMessage: MARK } })
+    const r = await receiver(res => res.end(ack))
+    const p = make()
+    p.change({ dest: 'other', endpoint: `http://${r.host}` })
+    const error = 'The destination did not accept every measure'
+    const t = await p.test()
+    expect(t).toMatchObject({ ok: false, error })
+    expect(t.sent).toContain('wherdr.kind')
+    await vi.waitFor(() => expect(p.status().waiting).toBe(0))
+    p.record(request)
+    p.record(request)
+    await p.flush()
+    expect(p.status()).toMatchObject({ waiting: 0, dropped: 1, last: { ok: false, error } })
+    expect(JSON.stringify(p.status())).not.toContain(MARK)
+    await p.flush()
+    expect(r.got).toHaveLength(2)
+    // More than was sent, nothing refused, or an answer that is no acknowledgement.
+    for (const [text, dropped, ok] of [[JSON.stringify({ partialSuccess: { rejectedSpans: 99 } }), 2, false], [JSON.stringify({ partialSuccess: { rejectedSpans: 0, errorMessage: 'x' } }), 2, true], ['<html>', 2, true], ['', 2, true], [' '.repeat(70_000) + ack, 2, true]] as const) {
+      ack = text
+      p.record(request)
+      await p.flush()
+      expect(p.status(), text.slice(0, 60)).toMatchObject({ waiting: 0, dropped, last: { ok } })
+    }
+  })
 })
 
 describe('a bad destination', () => {
@@ -244,7 +288,53 @@ describe('the local log', () => {
     expect(names).toContain('keep.txt')
     expect(names).not.toContain(`${clock - 8 * day}.jsonl`)
     expect(names).toContain(`${clock - 1000}.jsonl`)
-    expect(names.filter(n => n.endsWith('.jsonl')).length * 2).toBeLessThanOrEqual(PERF_LOG_MB - 2)
+    expect(names.filter(n => n.endsWith('.jsonl')).length * 2).toBeLessThanOrEqual(PERF_LOG_MB)
+  })
+
+  const DAY = 86_400_000
+  const files = () => fs.readdirSync(path.join(dir, 'perf'))
+  const size = () => files().reduce((n, f) => n + fs.statSync(path.join(dir, 'perf', f)).size, 0)
+
+  it('lets its last file age too: once off, or with nothing new written', async () => {
+    for (const off of [true, false]) {
+      const p = make()
+      p.change({ dest: 'local' })
+      await p.test()
+      if (off) p.change({ dest: 'off' })
+      clock += 6 * DAY
+      await p.prune()
+      expect(files()).toHaveLength(1)
+      clock += 2 * DAY
+      await p.prune()
+      expect(files()).toEqual([])
+    }
+  })
+
+  it('stays under its limit through every rotation, the file being written included', async () => {
+    const log = path.join(dir, 'perf')
+    fs.mkdirSync(log)
+    for (let i = 1; i <= 9; i++) fs.writeFileSync(path.join(log, `${clock - i * 1000}.jsonl`), Buffer.alloc(2 * 1024 * 1024))
+    const p = make()
+    p.change({ dest: 'local' })
+    await p.test()
+    for (let i = 0; i < 3; i++) {
+      // The file in use, nearly full; the next batch goes past it.
+      const current = files().sort().at(-1)!
+      fs.writeFileSync(path.join(log, current), Buffer.alloc(2 * 1024 * 1024))
+      clock += DAY / 2 * (i + 1)
+      for (let n = 0; n < 200; n++) p.record(request)
+      await p.flush()
+      await p.prune()
+      expect(size()).toBeLessThanOrEqual(PERF_LOG_MB * 1024 * 1024)
+    }
+  })
+
+  it('never mixes writes and removals made at once', async () => {
+    const p = make()
+    p.change({ dest: 'local' })
+    await Promise.all([p.test(), p.prune(), p.test(), p.prune(), p.test()])
+    expect(logText().trim().split('\n')).toHaveLength(3)
+    expect(files()).toHaveLength(1)
   })
 })
 

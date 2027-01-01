@@ -476,7 +476,7 @@ export async function saveFile(path: string, name: string) {
 export async function loadConfig() {
   try {
     appConfig.value = await api<AppConfig>('/api/config')
-    setPerfOn(appConfig.value.perf === true)
+    setPerf(appConfig.value.perf ?? null)
     if (appConfig.value.hostLabel !== undefined) hostLabel.value = appConfig.value.hostLabel
   }
   catch { /* keep the previous one */ }

@@ -5,13 +5,14 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import PerfSettings from '~/components/PerfSettings.vue'
 import type { PerfChange, PerfDest, PerfStatus } from '#shared/perf'
 
-const DSN = 'https://0123456789abcdef0123456789abcdef@sentry.example.invalid/42'
+const KEY = 'abcdef'.repeat(5) + 'ef'
+const DSN = `https://${KEY}@sentry.example.invalid/42`
 let dest: PerfDest = 'off'
 let savedDsn = ''
 let posts: PerfChange[] = []
 const status = (): PerfStatus => ({
-  dest, logDir: '/data/perf', logDays: 7, logMb: 20,
-  sentry: savedDsn ? { host: 'sentry.example.invalid', project: '42', last4: 'cdef' } : null,
+  dest, choice: null, logDir: '/data/perf', logDays: 7, logMb: 20,
+  sentry: savedDsn ? { host: 'sentry.example.invalid', project: '42', last4: KEY.slice(-4) } : null,
   other: null, last: null, waiting: 0, dropped: 0,
   example: { local: 'LOCAL EXAMPLE', remote: 'REMOTE EXAMPLE' },
 })
@@ -65,9 +66,9 @@ describe('PerfSettings', () => {
     await saveDsn(w, DSN)
     await vi.waitFor(() => expect(w.find('[data-testid="perf-saved"]').exists()).toBe(true))
     expect(posts).toEqual([{ dest: 'sentry', dsn: DSN }])
-    expect(w.get('[data-testid="perf-saved"]').text()).toContain('••••••••cdef')
+    expect(w.get('[data-testid="perf-saved"]').text()).toContain(`••••••••${KEY.slice(-4)}`)
     expect(w.html()).not.toContain(DSN)
-    expect(w.html()).not.toContain('0123456789abcdef')
+    expect(w.html()).not.toContain(KEY.slice(0, 16))
   })
 
   it('shows why a DSN is refused and keeps the destination in use', async () => {

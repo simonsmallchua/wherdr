@@ -88,7 +88,8 @@ whole install, every device included:
 - **Other**: sent to any OpenTelemetry OTLP/HTTP endpoint (`/v1/traces` is added when missing),
   with an optional key, in the `Authorization` header as `Bearer <key>` or in a header you name.
 
-Choosing Sentry or Other without a saved address sends nothing until you save one. **Send a test
+Choosing Sentry or Other without a saved address sends nothing until you save one. What was measured
+before a change never goes to the new destination. **Send a test
 event** shows the exact text sent.
 
 Recorded: page load, the time to show a conversation, and the time for a sent reply to appear and

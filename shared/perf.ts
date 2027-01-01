@@ -8,9 +8,15 @@
 export const PERF_DESTS = ['off', 'local', 'sentry', 'other'] as const
 export type PerfDest = typeof PERF_DESTS[number]
 
+/** The destination in use, as pages know it: a new id at each change, and how long ago that was (ms).
+ *  What was measured before a change never goes to the destination chosen by it. */
+export interface PerfChoice { id: string, age: number }
+
 /** GET /api/perf, and the answer of every change. Never a key in full. */
 export interface PerfStatus {
   dest: PerfDest
+  /** Null: off. */
+  choice: PerfChoice | null
   /** Folder of the local log on the wherdr machine. */
   logDir: string
   logDays: number

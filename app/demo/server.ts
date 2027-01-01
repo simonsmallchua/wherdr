@@ -13,7 +13,7 @@ export const DEMO_REFUSAL = 'Demo — nothing runs here. Install wherdr to drive
 
 // Performance tracking as a fresh install has it: off. The demo refuses every change.
 const DEMO_PERF: PerfStatus = {
-  dest: 'off', logDir: `${S.HOME}/.wherdr/perf`, logDays: 7, logMb: 20,
+  dest: 'off', choice: null, logDir: `${S.HOME}/.wherdr/perf`, logDays: 7, logMb: 20,
   sentry: null, other: null, last: null, waiting: 0, dropped: 0,
   example: {
     local: '{"kind":"request","ms":12,"route":"/api/state","method":"GET","status":200,"bytes":4096}',

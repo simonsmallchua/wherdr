@@ -5,6 +5,7 @@ import type { MaxSessionDays } from './sessionLimit'
 import type { UsageLimit } from './usageLimit'
 import type { ScreenInteraction } from './interactiveScreen'
 import type { AgentWaiting } from './agentWaiting'
+import type { PerfChoice } from './perf'
 
 export type AgentStatus = 'working' | 'blocked' | 'done' | 'idle' | 'unknown'
 
@@ -450,7 +451,7 @@ export interface AppConfig {
   // safer default for files shown from conversations (shared/chatFiles.ts).
   publicExposure?: boolean
   // Performance tracking has a destination: the page measures too (app/utils/perfProbe.ts).
-  perf?: boolean
+  perf?: PerfChoice | null
 }
 
 export interface DirEntry { name: string, path: string, git: boolean }

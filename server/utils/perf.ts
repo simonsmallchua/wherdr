@@ -14,7 +14,7 @@ import { writeFileAtomicSync } from './atomicWrite'
 import { HerdrError } from './herdr'
 import { tailnetName } from './hosts'
 import { isLoopbackIp, isTailnetIp } from './network'
-import { PERF_DESTS, cleanEvent, type PerfChange, type PerfDest, type PerfEvent, type PerfRules, type PerfStatus, type PerfTest } from '../../shared/perf'
+import { PERF_DESTS, cleanEvent, type PerfChange, type PerfChoice, type PerfDest, type PerfEvent, type PerfRules, type PerfStatus, type PerfTest } from '../../shared/perf'
 
 export const PERF_QUEUE = 2000
 export const PERF_BATCH = 200
@@ -24,11 +24,13 @@ export const PERF_RETRY_MS = [30_000, 60_000, 120_000, 300_000]
 export const PERF_LOG_DAYS = 7
 export const PERF_LOG_MB = 20
 const SEGMENT_BYTES = 2 * 1024 * 1024
+const ACK_BYTES = 64 * 1024
 const DAY = 86_400_000
 
 interface Sentry { base: string, project: string, key: string }
 interface Other { url: string, header?: string, key?: string }
-interface Saved { dest: PerfDest, sentry?: Sentry, other?: Other }
+// `id`, `since`: this choice of a destination (shared/perf.ts PerfChoice).
+interface Saved { dest: PerfDest, id: string, since: number, sentry?: Sentry, other?: Other }
 interface Build { version: string, patches: number | null }
 
 // A key may cross plain HTTP only where nobody else can read it.
@@ -70,6 +72,7 @@ export function parseEndpoint(c: Pick<PerfChange, 'endpoint' | 'key' | 'header'>
   return { url, header, key }
 }
 
+const newId = () => crypto.randomBytes(8).toString('hex')
 const str = (key: string, v: string) => ({ key, value: { stringValue: v } })
 const int = (key: string, v: number) => ({ key, value: { intValue: String(v) } })
 
@@ -122,6 +125,27 @@ const EXAMPLE: (now: number) => PerfEvent[] = now => [
   { kind: 'error', at: now, type: 'TypeError', where: 'server/index.mjs:1:1' },
 ]
 
+// How many spans the destination says it did not keep (OTLP's partialSuccess): it answers 200 all
+// the same. An answer too long, cut or not JSON says nothing, so the 200 stands.
+async function rejectedSpans(r: Response, sent: number): Promise<number> {
+  const reader = r.body?.getReader()
+  if (!reader) return 0
+  try {
+    const parts: Uint8Array[] = []
+    let size = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > ACK_BYTES) return 0
+      parts.push(value)
+    }
+    const n = Number(JSON.parse(Buffer.concat(parts).toString('utf8'))?.partialSuccess?.rejectedSpans)
+    return n > 0 ? Math.min(Math.ceil(n), sent) : 0
+  } catch { return 0 } finally { void reader.cancel().catch(() => {}) }
+}
+const PARTIAL = 'The destination did not accept every measure'
+
 class Refused extends Error {
   constructor(message: string, readonly retry: boolean) { super(message) }
 }
@@ -140,17 +164,20 @@ export function createPerf(o: { dataDir: string, build: () => Build, rules: Perf
   let timer: ReturnType<typeof setTimeout> | undefined
   // A new choice: what was measured for the old destination never goes to the new one.
   let cut = new AbortController()
+  // The log's writes and removals, one after the other.
+  let logging: Promise<unknown> = Promise.resolve()
   let segment: { file: string, size: number, day: number } | null = null
 
   function load(): Saved {
     try {
-      const s = JSON.parse(fs.readFileSync(file, 'utf8')) as Saved
+      const s = { id: newId(), since: now(), ...JSON.parse(fs.readFileSync(file, 'utf8')) } as Saved
       const ready = s.dest === 'local' || (s.dest === 'sentry' && s.sentry) || (s.dest === 'other' && s.other)
       return { ...s, dest: ready ? s.dest : 'off' }
-    } catch { return { dest: 'off' } }
+    } catch { return { dest: 'off', id: newId(), since: now() } }
   }
 
-  function use(next: Saved) {
+  function use(chosen: Saved) {
+    const next = { ...chosen, id: newId(), since: now() }
     writeFileAtomicSync(file, `${JSON.stringify(next)}\n`)
     fs.chmodSync(file, 0o600)
     saved = next
@@ -190,7 +217,7 @@ export function createPerf(o: { dataDir: string, build: () => Build, rules: Perf
     const { sentry, other } = saved
     const sample = EXAMPLE(now())
     return {
-      dest: saved.dest, logDir, logDays: PERF_LOG_DAYS, logMb: PERF_LOG_MB,
+      dest: saved.dest, choice: choice(), logDir, logDays: PERF_LOG_DAYS, logMb: PERF_LOG_MB,
       sentry: sentry ? { host: new URL(sentry.base).host, project: sentry.project, last4: sentry.key.slice(-4) } : null,
       // A short key is not hinted at: 4 characters would be too much of it.
       other: other ? { origin: new URL(other.url).origin, ...(other.key ? { header: other.header, last4: other.key.length >= 12 ? other.key.slice(-4) : '' } : {}) } : null,
@@ -199,8 +226,13 @@ export function createPerf(o: { dataDir: string, build: () => Build, rules: Perf
     }
   }
 
-  function record(raw: unknown) {
-    if (saved.dest === 'off') return
+  /** The choice in use, or '' when off: a measure that takes time keeps it from its start. */
+  const current = () => saved.dest === 'off' ? '' : saved.id
+  const choice = (): PerfChoice | null => saved.dest === 'off' ? null : { id: saved.id, age: Math.max(0, now() - saved.since) }
+
+  /** `of`: the choice in use when the measure started; dropped if it changed since. */
+  function record(raw: unknown, of = saved.id) {
+    if (saved.dest === 'off' || of !== saved.id) return
     if (queue.length >= PERF_QUEUE) { dropped++; return }
     const e = cleanEvent(raw, o.rules, now())
     if (!e) return
@@ -223,15 +255,17 @@ export function createPerf(o: { dataDir: string, build: () => Build, rules: Perf
     const batch = queue.slice(0, PERF_BATCH)
     sending = true
     let keep = false
+    let rejected = 0
     let error: string | undefined
-    try { await deliver(saved, batch, mine.signal) }
+    try { rejected = (await deliver(saved, batch, mine.signal)).rejected }
     catch (e) {
       error = e instanceof Refused ? e.message : 'The local log could not be written'
       keep = !(e instanceof Refused) || e.retry
     }
     if (mine !== cut) return
     sending = false
-    last = { at: now(), ok: !error, ...(error ? { error } : {}) }
+    last = { at: now(), ok: !error && !rejected, ...(error ? { error } : rejected ? { error: PARTIAL } : {}) }
+    dropped += rejected
     if (!keep) queue.splice(0, batch.length)
     if (error) {
       if (!keep) dropped += batch.length
@@ -240,12 +274,12 @@ export function createPerf(o: { dataDir: string, build: () => Build, rules: Perf
     if (queue.length) plan(error ? retryAt - now() : queue.length >= PERF_BATCH ? 0 : o.flushMs ?? PERF_FLUSH_MS)
   }
 
-  /** Delivers the batch to the destination `to`; returns the exact text that went. */
-  async function deliver(to: Saved, events: PerfEvent[], signal: AbortSignal): Promise<string> {
+  /** Delivers the batch to the destination `to`; returns the exact text that went, and how many of its events were not accepted. */
+  async function deliver(to: Saved, events: PerfEvent[], signal: AbortSignal): Promise<{ text: string, rejected: number }> {
     if (to.dest === 'local') {
       const text = toLines(events, o.build())
       await append(text)
-      return text
+      return { text, rejected: 0 }
     }
     const target = to.dest === 'sentry'
       ? { url: `${to.sentry!.base}/api/${to.sentry!.project}/integration/otlp/v1/traces`, headers: { 'x-sentry-auth': `sentry sentry_key=${to.sentry!.key}` } }
@@ -262,8 +296,8 @@ export function createPerf(o: { dataDir: string, build: () => Build, rules: Perf
       // Never the error's own text: it can name the address.
       throw new Refused(timeout.aborted ? 'The destination did not answer in time' : 'The destination cannot be reached', true)
     }
+    if (r.ok) return { text: body, rejected: await rejectedSpans(r, events.length) }
     void r.body?.cancel().catch(() => {})
-    if (r.ok) return body
     if (r.status >= 300 && r.status < 400) throw new Refused('The destination answered with a redirect, which wherdr does not follow', false)
     if (r.status === 401 || r.status === 403) throw new Refused('The destination refused the key', false)
     throw new Refused(`The destination answered with an error (HTTP ${r.status})`, r.status === 429 || r.status >= 500)
@@ -281,8 +315,8 @@ export function createPerf(o: { dataDir: string, build: () => Build, rules: Perf
     const events: PerfEvent[] = [{ kind: 'test', at: now() }]
     let out: PerfTest
     try {
-      const sent = await deliver(saved, events, mine.signal)
-      out = { ok: true, sent: saved.dest === 'local' ? sent : readable(sent) }
+      const { text, rejected } = await deliver(saved, events, mine.signal)
+      out = { ok: !rejected, ...(rejected ? { error: PARTIAL } : {}), sent: readable(text) }
     } catch (e) { out = { ok: false, error: e instanceof Refused ? e.message : 'The local log could not be written', sent: '' } }
     if (mine === cut) {
       last = { at: now(), ok: out.ok, ...(out.error ? { error: out.error } : {}) }
@@ -299,21 +333,38 @@ export function createPerf(o: { dataDir: string, build: () => Build, rules: Perf
 
   // ------------------------------------------------------------ local log
   // Files of 2 MB or one day at most, so the oldest entries go with a file's removal.
-  async function append(text: string) {
-    const size = Buffer.byteLength(text), day = Math.floor(now() / DAY)
-    if (!segment || segment.day !== day || segment.size + size > SEGMENT_BYTES) {
+  function inLog<T>(job: () => Promise<T>): Promise<T> {
+    const done = logging.then(job, job)
+    logging = done.catch(() => {})
+    return done
+  }
+
+  const append = (text: string) => inLog(async () => {
+    const size = Buffer.byteLength(text)
+    if (segment && (segment.day !== today() || segment.size + size > SEGMENT_BYTES)) segment = null
+    if (!segment) {
       await fs.promises.mkdir(logDir, { recursive: true, mode: 0o700 })
-      await prune()
-      segment = { file: path.join(logDir, `${now()}.jsonl`), size: 0, day }
+      // Room for the whole new file, so the log stays under its limit until the next one.
+      await trim(SEGMENT_BYTES)
+      let at = now()
+      while (fs.existsSync(path.join(logDir, `${at}.jsonl`))) at++
+      segment = { file: path.join(logDir, `${at}.jsonl`), size: 0, day: today() }
     }
     segment.size += size
     await fs.promises.appendFile(segment.file, text, { mode: 0o600 })
-  }
+  })
+
+  const today = () => Math.floor(now() / DAY)
 
   /** Removes the log's files past 7 days, then the oldest ones past the size limit. */
-  async function prune() {
+  const prune = () => inLog(async () => {
+    // Nothing more goes into a file of another day, or once the log is not in use: it ages like the others.
+    if (segment && (segment.day !== today() || saved.dest !== 'local')) segment = null
+    await trim(segment ? SEGMENT_BYTES : 0)
+  })
+
+  async function trim(total: number) {
     const names = (await fs.promises.readdir(logDir).catch(() => [])).filter(n => /^\d+\.jsonl$/.test(n)).sort((a, b) => parseInt(b) - parseInt(a))
-    let total = SEGMENT_BYTES // room for the file being written
     for (const n of names) {
       const f = path.join(logDir, n)
       if (f === segment?.file) continue
@@ -322,5 +373,5 @@ export function createPerf(o: { dataDir: string, build: () => Build, rules: Perf
     }
   }
 
-  return { on: () => saved.dest !== 'off', status, change, forget, record, flush, test, prune }
+  return { on: () => saved.dest !== 'off', current, choice, status, change, forget, record, flush, test, prune }
 }

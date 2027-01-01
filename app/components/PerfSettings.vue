@@ -24,7 +24,7 @@ const header = ref('')
 const items: SettingsChoiceItem<PerfDest>[] = [
   { value: 'off', label: t('Off'), icon: 'i-lucide-circle-off', description: tl('Nothing is measured or kept. Default.') },
   { value: 'local', label: tl('Local log'), icon: 'i-lucide-file-text', description: tl('Kept in files on the wherdr machine. Nothing is sent.') },
-  { value: 'sentry', label: 'Sentry', icon: 'i-lucide-send', description: tl('Sent to your own Sentry project. Errors appear there under Traces, not as Issues.') },
+  { value: 'sentry', label: tl('Sentry'), icon: 'i-lucide-send', description: tl('Sent to your own Sentry project. Errors appear there under Traces, not as Issues.') },
   { value: 'other', label: tl('Other'), icon: 'i-lucide-radio-tower', description: tl('Sent to any OpenTelemetry (OTLP/HTTP) endpoint.') },
 ]
 const inUse = computed(() => items.find(i => i.value === status.value?.dest)?.label ?? '')
@@ -36,7 +36,7 @@ const lastTime = computed(() => status.value?.last ? new Date(status.value.last.
 
 function apply(next: PerfStatus) {
   status.value = next
-  setPerfOn(next.dest !== 'off')
+  setPerf(next.choice)
 }
 
 function resetForm() {
@@ -126,7 +126,7 @@ async function test() {
 
       <form v-if="remote === 'sentry' && showForm" class="perf-form" @submit.prevent="submit">
         <label class="perf-field">
-          <span>DSN</span>
+          <span>{{ tl('DSN') }}</span>
           <UInput v-model="dsn" type="password" size="lg" class="mono perf-input" autocomplete="off" autocapitalize="none" autocorrect="off" :spellcheck="false" maxlength="512" data-testid="perf-dsn" />
         </label>
         <div class="perf-actions">
@@ -137,7 +137,7 @@ async function test() {
       <form v-else-if="remote === 'other' && showForm" class="perf-form" @submit.prevent="submit">
         <label class="perf-field">
           <span>{{ tl('Endpoint') }}</span>
-          <UInput v-model="endpoint" size="lg" class="mono perf-input" placeholder="https://…" autocomplete="off" autocapitalize="none" autocorrect="off" :spellcheck="false" inputmode="url" maxlength="2048" data-testid="perf-endpoint" />
+          <UInput v-model="endpoint" size="lg" class="mono perf-input" :placeholder="tl('https://…')" autocomplete="off" autocapitalize="none" autocorrect="off" :spellcheck="false" inputmode="url" maxlength="2048" data-testid="perf-endpoint" />
           <small class="muted">{{ tl("'/v1/traces' is added when missing.") }}</small>
         </label>
         <label class="perf-field">
@@ -146,7 +146,7 @@ async function test() {
         </label>
         <label class="perf-field">
           <span>{{ tl('Header name (optional)') }}</span>
-          <UInput v-model="header" size="lg" class="mono perf-input" placeholder="Authorization" autocomplete="off" autocapitalize="none" autocorrect="off" :spellcheck="false" maxlength="128" data-testid="perf-header" />
+          <UInput v-model="header" size="lg" class="mono perf-input" :placeholder="tl('Authorization')" autocomplete="off" autocapitalize="none" autocorrect="off" :spellcheck="false" maxlength="128" data-testid="perf-header" />
         </label>
         <div class="perf-actions">
           <UButton type="submit" color="primary" size="lg" class="perf-button" :label="tl('Save')" :loading="busy" :disabled="!canSave" />
