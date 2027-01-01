@@ -6,17 +6,11 @@
 // coordinators; hidden when nothing waits. Under its title, the id badges of the
 // first ones in their projects' colors, on one line ending with … when they do
 // not all fit. A tap opens ReviewSheet (shown by app.vue), one at a time.
-import type { ToHandle } from '#shared/pm/board'
-
-const all = ref<ToHandle[]>([])
+const all = useHandle() // one read for this card and NeedsYouCard
 // Tasks that need the user now have their own card (NeedsYouCard): not counted twice.
 const tasks = computed(() => all.value.filter(x => !x.needsHuman && projectOnBar(x.project) && (x.needsPerson || !taskAgentWorking(x.id))))
-const load = () => api<ToHandle[]>('/api/pm/handle').then((v) => { all.value = Array.isArray(v) ? v : []; markHomeLoad('handle', true) }, () => markHomeLoad('handle', false))
-let timer: ReturnType<typeof setInterval> | undefined
-// Read while the card is on screen: a hidden page waits for the next tick it is shown.
-onMounted(() => { load(); timer = setInterval(() => { if (!document.hidden) load() }, 15_000) })
-onBeforeUnmount(() => clearInterval(timer))
-watch(taskSheetTick, load) // an action in a task's sheet or the review sheet
+const load = () => readHandle().then(ok => markHomeLoad('handle', ok))
+onMounted(load)
 watch(homeRetryTick, () => { if (homeFirstLoad.handle !== 'ok') load() }) // the home list's Try again
 </script>
 

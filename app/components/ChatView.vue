@@ -212,15 +212,17 @@ async function apply(update: () => void, keepScroll = false) {
   // A reset crossed the tick: the new conversation owns the bookkeeping.
   if (staleGen(gen)) return
   rendered.value = true
-  if (hiddenBlocks.value) revealLater()
+  if (roomShort()) revealLater()
   // Back to a conversation already read: same position (see readingPosition.ts),
-  // once its session is known; further up than what is shown: everything first.
+  // once its session is known; further up than what is shown: the blocks up to it first.
   let restoreTop: number | null = null
   if (restoring && chat.value.file && box.value) {
     restoring = false
-    if (hiddenBlocks.value && restoredScrollTop(props.pane.id, chat.value.file, box.value.scrollHeight) === 0) await revealAll()
-    // The reveal may have crossed a reset: the new conversation positions itself.
-    if (staleGen(gen) || !box.value) return
+    while (hiddenBlocks.value && restoredScrollTop(props.pane.id, chat.value.file, box.value.scrollHeight) === 0) {
+      await revealMore(MORE_BLOCKS * 2)
+      // The reveal may have crossed a reset: the new conversation positions itself.
+      if (staleGen(gen) || !box.value) return
+    }
     restoreTop = restoredScrollTop(props.pane.id, chat.value.file, box.value.scrollHeight)
   }
   if (!jumping && searching.value) applySearchMarks()
@@ -296,6 +298,8 @@ onMounted(() => {
     const b = box.value
     if (b && stick) pin(b)
     else keepAnchor()
+    // A fold closed, a taller window: too little left above to scroll to the rest.
+    if (roomShort()) revealLater()
   })
   if (box.value) ro.observe(box.value)
   // Content that grows afterwards (images loaded, blocks expanded).
@@ -336,7 +340,7 @@ function onScroll() {
   lastTop = b.scrollTop
   if (!stick) findAnchor()
   // Infinite scrolling upwards: the blocks not shown yet, then the older pages.
-  if (hiddenBlocks.value) { if (b.scrollTop < 1500) revealMore(MORE_BLOCKS * 2) }
+  if (hiddenBlocks.value) { if (b.scrollTop < ROOM_ABOVE) revealMore(MORE_BLOCKS * 2) }
   else if (b.scrollTop < 400 && rendered.value) loadOlder()
 }
 // The jump button (UChatMessages) follows the end again at once, even while it grows.
@@ -371,14 +375,17 @@ function keepAnchor() {
 // ------------------------------------------------------------ bottom first
 // A conversation opens with its last FIRST_BLOCKS blocks only: creating the ~160
 // blocks of a page at once held the main thread for a second or more, for 5 on
-// screen. The ones above follow a few at a time while the page is idle, or at
-// once when scrolling up to them; search, a search result and "show original"
-// show them all first. `shown` counts the blocks rendered from the bottom.
+// screen. The ones above come when scrolling up to them (while the page is idle,
+// only until there is ROOM_ABOVE to scroll); search, a search result and "show
+// original" show them all first. `shown` counts the blocks rendered from the bottom.
 const FIRST_BLOCKS = 30
 const MORE_BLOCKS = 10
+const ROOM_ABOVE = 1500
 const shown = ref(Infinity)
 const hiddenBlocks = computed(() => Math.max(0, blocks.value.length - shown.value))
 const visibleBlocks = computed(() => (hiddenBlocks.value ? blocks.value.slice(hiddenBlocks.value) : blocks.value))
+// Blocks wait above and the ones shown (short, or folded) leave little to scroll.
+const roomShort = () => hiddenBlocks.value > 0 && (!box.value || box.value.scrollHeight - box.value.clientHeight < ROOM_ABOVE)
 // A coordinator's workflow changes: each card (ProposalCard) under the last
 // reply of the turn that proposed it (utils/proposalPlace.ts), the one waiting
 // last; its turn with no reply yet, the conversation's end (one not in view
@@ -424,18 +431,18 @@ async function revealMore(n: number) {
   if (b) b.scrollTop = b.scrollHeight - fromBottom
 }
 const revealAll = () => revealMore(Infinity)
-// The next few, once the page is idle (not while scrolling: a block added above
-// would stop an iPhone's momentum).
+// The next few, once the page is idle (not while the reader scrolls: a block added
+// above would stop an iPhone's momentum; following the end, a scroll is the app's own).
 function revealLater() {
   if (revealTimer || unmounted) return
   revealTimer = true
   const run = () => {
     revealTimer = false
-    if (unmounted || !hiddenBlocks.value) return
+    if (unmounted || !roomShort()) return
     // Keep the first visible commit small even when the skeleton's minimum
     // duration outlasts the network response.
-    if (skeleton.value || Date.now() - lastScroll < 400 || document.hidden) return revealLater()
-    revealMore(MORE_BLOCKS).then(() => { if (hiddenBlocks.value) revealLater() })
+    if (skeleton.value || (!stick && Date.now() - lastScroll < 400) || document.hidden) return revealLater()
+    revealMore(MORE_BLOCKS).then(() => { if (roomShort()) revealLater() })
   }
   const idle = (globalThis as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback
   if (idle) idle(run, { timeout: 3000 })
@@ -702,6 +709,17 @@ onMounted(() => {
   Promise.all([loadChat(), restoreChat()]).then(jumpToResult)
 })
 watch(pageVisible, (v) => { if (v) loadChat() })
+// The live connection is back: a read sent before it (the phone just woke, its
+// network still down) may hang until its deadline, so a new one replaces it. Not
+// the app's first connection, nor the first read of a conversation.
+let linked = eventsOpen.value && !offlineView.value
+watch(() => eventsOpen.value && !offlineView.value, (live) => {
+  if (!live) return
+  if (!linked) { linked = true; return }
+  if (document.hidden || chat.value.tailStart === null) return
+  tailLoader.invalidate()
+  loadChat()
+})
 
 // ------------------------------------------------------------ rendu
 // Short tool nouns: written as pairs because "Read" or "Search" mean something else elsewhere.
@@ -2222,7 +2240,8 @@ onUnmounted(() => emit('unanswered', 0))
 watch(() => openCards(items.value).join(' '), s => emit('opens', s ? s.split(' ') : []), { immediate: true })
 onUnmounted(() => emit('opens', []))
 // Reminder tapped: scrolls to the first question still unanswered and flashes it.
-function gotoUnanswered() {
+async function gotoUnanswered() {
+  if (unanswered.value && !msgEl(unanswered.value.key) && hiddenBlocks.value) await revealAll()
   const msg = unanswered.value ? msgEl(unanswered.value.key) : null
   const text = draftText.value
   const src = sourceAt(msg)
@@ -2269,8 +2288,10 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
     <!-- The end kept on this device while the network is slow to answer: said, over the list (nothing moves). -->
     <span v-if="cachedTag && savedAt" class="cached-tag chat-cached" role="status">{{ tl(`Read at ${fmtTime(savedAt)}`, `Lu à ${fmtTime(savedAt)}`) }}</span>
     <div ref="box" class="chat" @scroll.passive="onScroll" @wheel.passive="onUserScroll" @touchmove.passive="onUserScroll" @pointerdown="onPointerDown" @click.capture="onJump">
+      <!-- Opened at its end or its saved place by apply(), not by the component: its own scroll to the
+           bottom 100 ms after mounting lost the saved place. -->
       <UChatMessages
-        :status="working ? 'streaming' : 'ready'" :should-auto-scroll="false"
+        :status="working ? 'streaming' : 'ready'" :should-auto-scroll="false" :should-scroll-to-bottom="false"
         :auto-scroll="{ color: 'neutral', variant: 'outline' }"
         auto-scroll-icon="i-lucide-arrow-down"
         :ui="MSGS_UI"

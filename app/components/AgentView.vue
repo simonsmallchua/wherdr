@@ -128,7 +128,7 @@ const workspace = computed(() => herdrState.value.workspaces.find(w => w.id === 
 const ownTitle = computed(() => Boolean(props.cell || (tabEnt.value && tabEnt.value.panes.length > 1)))
 // A coordinator's conversation is titled by its name, a task agent's by its task
 // (read once here when the list never showed); the session title stays the subtitle.
-onMounted(() => { if (!Object.keys(taskAgents.value).length) loadTaskAgents() })
+onMounted(() => { if (!Object.keys(taskAgents.value).length) openTaskAgents() })
 const badge = computed(() => paneBadge(pane.value))
 const headTitle = computed(() => (pane.value ? paneCoordinatorName(pane.value) || paneTaskTitle(pane.value, !badge.value) || desktopHeaderTitle(pane.value, workspace.value, ownTitle.value) : herdrState.value.ok ? '—' : ''))
 const subtitle = computed(() => {

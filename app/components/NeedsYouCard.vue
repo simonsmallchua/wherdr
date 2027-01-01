@@ -5,18 +5,10 @@
 // projects the home tab shows (useMachineBar.projectOnBar). Each row: its id
 // badge in the project's color, its title, what is needed and where (the url
 // as a plain, ellipsized hint). A tap opens the task's sheet. Hidden when
-// nothing needs the user. Reads like ReviewCard (same poll); ReviewCard owns
-// the home load mark.
-import type { ToHandle } from '#shared/pm/board'
-
-const all = ref<ToHandle[]>([])
+// nothing needs the user. Reads the same list as ReviewCard (useHandle.ts);
+// ReviewCard owns the home load mark.
+const all = useHandle()
 const tasks = computed(() => all.value.filter(x => x.needsHuman && projectOnBar(x.project)))
-const load = () => api<ToHandle[]>('/api/pm/handle').then((v) => { all.value = Array.isArray(v) ? v : [] }, () => {})
-let timer: ReturnType<typeof setInterval> | undefined
-// Read while the card is on screen: a hidden page waits for the next tick it is shown.
-onMounted(() => { load(); timer = setInterval(() => { if (!document.hidden) load() }, 15_000) })
-onBeforeUnmount(() => clearInterval(timer))
-watch(taskSheetTick, load) // an action in a task's sheet or the review sheet
 </script>
 
 <template>

@@ -7,16 +7,21 @@ import { taskAgentTitle } from '~/utils/taskAgentRow'
 export const taskAgents = ref<Record<string, TaskAgent>>({})
 // The rows' durations and wait deadlines follow this clock, even if a read is slow.
 export const taskAgentsNow = ref(Date.now())
+let reading: Promise<void> | undefined
+// A view that opens: the read already on its way, else a new one.
+export const openTaskAgents = () => reading ?? loadTaskAgents()
 // An unchanged answer leaves the rows as they are.
 export function loadTaskAgents() {
   taskAgentsNow.value = Date.now()
-  return api<Record<string, TaskAgent>>('/api/pm/agents')
+  const done = api<Record<string, TaskAgent>>('/api/pm/agents', undefined, AbortSignal.timeout(8000))
     .then((v) => {
       taskAgentsNow.value = Date.now()
       const next = v && typeof v === 'object' && !Array.isArray(v) ? v : {}
       if (JSON.stringify(next) !== JSON.stringify(taskAgents.value)) taskAgents.value = next
       markHomeLoad('agents', true)
     }, () => markHomeLoad('agents', false))
+    .finally(() => { if (reading === done) reading = undefined })
+  return (reading = done)
 }
 
 // By its address, else by its task and role labels (a re-attached or resumed terminal).
@@ -28,6 +33,6 @@ export const paneTaskTitle = (p?: Pane | null, withKey = true) => (p ? taskAgent
 // While the list is on screen: read now, then every 30 s while the page shows.
 export function useTaskAgentsLoader() {
   let timer: ReturnType<typeof setInterval> | undefined
-  onMounted(() => { loadTaskAgents(); timer = setInterval(() => { if (!document.hidden) loadTaskAgents() }, 30_000) })
+  onMounted(() => { openTaskAgents(); timer = setInterval(() => { if (!document.hidden) loadTaskAgents() }, 30_000) })
   onBeforeUnmount(() => clearInterval(timer))
 }

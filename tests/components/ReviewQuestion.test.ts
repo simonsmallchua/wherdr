@@ -32,21 +32,36 @@ it('sends a choice or another answer; the whole question renders as Markdown, fo
   expect([w.find('[data-testid="review-question-tldr"]').exists(), w.find('[data-testid="review-question-full"]').attributes('open')]).toEqual([false, ''])
 })
 
-it('reads every task list again as soon as a task\'s agent goes back to work (answered elsewhere)', async () => {
+it('reads every task list again once a task\'s agent goes back to work (answered elsewhere), the flips coalesced', async () => {
   vi.useFakeTimers()
-  watchTaskAgents()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5) // this tab's share of the delay: 1.5 s
   const pane = (status: string) => ({ id: 'w:1', task: 'HO-1', status }) as unknown as Pane
-  herdrState.value = { ok: true, panes: [pane('idle')], workspaces: [] }
-  await nextTick()
+  const flip = async (status: string) => { herdrState.value = { ok: true, panes: [pane(status)], workspaces: [] }; await nextTick() }
+  // The app opens while the agent works: the lists read as they mount, not again.
+  herdrState.value = { ok: false, panes: [], workspaces: [] }
+  watchTaskAgents()
+  const opened = taskSheetTick.value
+  await flip('working')
+  vi.advanceTimersByTime(5000)
+  expect(taskSheetTick.value).toBe(opened)
+  await flip('idle')
+  vi.advanceTimersByTime(5000)
   const from = taskSheetTick.value
-  herdrState.value = { ok: true, panes: [pane('working')], workspaces: [] }
+  await flip('working')
+  vi.advanceTimersByTime(1499)
+  expect(taskSheetTick.value).toBe(from) // the server saves it first
+  vi.advanceTimersByTime(1)
+  expect(taskSheetTick.value).toBe(from + 1) // one read
+  // Constant churn: one read at most 5 s after the first flip, one more after the last.
+  for (let i = 0; i < 15; i++) { await flip(i % 2 ? 'working' : 'idle'); vi.advanceTimersByTime(400) }
+  expect(taskSheetTick.value).toBe(from + 2)
+  vi.advanceTimersByTime(1500)
+  expect(taskSheetTick.value).toBe(from + 3)
+  herdrState.value = { ok: true, panes: [pane('idle'), { ...pane('working'), id: 'w:2', task: undefined }], workspaces: [] }
   await nextTick()
-  expect(taskSheetTick.value).toBe(from + 1) // at once
-  vi.advanceTimersByTime(2000)
-  expect(taskSheetTick.value).toBe(from + 2) // and once the answer is saved
-  herdrState.value = { ok: true, panes: [pane('working'), { ...pane('working'), id: 'w:2', task: undefined }], workspaces: [] }
-  await nextTick()
-  expect(taskSheetTick.value).toBe(from + 2) // not a session without a task
+  vi.advanceTimersByTime(5000)
+  expect(taskSheetTick.value).toBe(from + 3) // not a session without a task
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 
