@@ -65,6 +65,14 @@ const matches = (pattern: string[], rest: string) => {
   return parts.length === pattern.length && pattern.every((p, i) => p.startsWith(':') ? parts[i] !== '' : p === parts[i])
 }
 
+/** The route's pattern ('/api/client-plugins/:id/:file'), without anything of the path that is not wherdr's own; null for an unknown one. */
+export function coreRoutePattern(path: string): string | null {
+  const rest = /^\/api\/([^?#]*)/.exec(path)?.[1]
+  if (rest === undefined) return null
+  const own = exact.has(rest) || readOnly.includes(rest) ? rest : patterns.find(p => matches(p, rest))?.join('/')
+  return own ? `/api/${own}` : null
+}
+
 /** `path`: '/api/state', with or without a query string; `method`: 'GET' unless told. */
 export function coreRouteAllowed(path: string, method = 'GET'): boolean {
   const m = /^\/api\/([^?#]*)/.exec(path)

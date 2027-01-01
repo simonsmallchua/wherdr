@@ -449,6 +449,8 @@ export interface AppConfig {
   // Publicly reachable (every network accepted, or Tailscale Funnel): the
   // safer default for files shown from conversations (shared/chatFiles.ts).
   publicExposure?: boolean
+  // Performance tracking has a destination: the page measures too (app/utils/perfProbe.ts).
+  perf?: boolean
 }
 
 export interface DirEntry { name: string, path: string, git: boolean }

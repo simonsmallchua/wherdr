@@ -2,6 +2,7 @@
 // app's /api/* calls and feeds the live state, from scenario.ts. Nothing here
 // talks to a network or runs a command; agents "answer" with scripted turns.
 import type { ChatItem, HerdrState, Pane, QueuedMessage } from '#shared/types'
+import type { PerfStatus } from '../../shared/perf'
 import { NOTIFICATION_EVENTS } from '../../shared/notificationRules'
 import { applySettingsPatch, cleanSettingsPatch, type SettingsMap } from '../../shared/settings'
 import { applySent, applyToggle, sanitizeChecklist, type ChecklistItem, type ChecklistMark, type ChecklistState } from '../../shared/checklist'
@@ -9,6 +10,16 @@ import * as S from './scenario'
 import { DemoPm } from './pm'
 
 export const DEMO_REFUSAL = 'Demo — nothing runs here. Install wherdr to drive your own agents.'
+
+// Performance tracking as a fresh install has it: off. The demo refuses every change.
+const DEMO_PERF: PerfStatus = {
+  dest: 'off', logDir: `${S.HOME}/.wherdr/perf`, logDays: 7, logMb: 20,
+  sentry: null, other: null, last: null, waiting: 0, dropped: 0,
+  example: {
+    local: '{"kind":"request","ms":12,"route":"/api/state","method":"GET","status":200,"bytes":4096}',
+    remote: '{"name":"request","duration_ms":12,"attributes":{"route":"/api/state","method":"GET","status":200,"bytes":4096}}',
+  },
+}
 
 const DEMO_DIRS: Record<string, string[]> = {
   '': ['code', 'Documents', 'notes'],
@@ -361,6 +372,7 @@ export class DemoServer {
         case '/api/auth/status': return ok({ enabled: false, unlocked: true, devices: [] })
         case '/api/config': return ok({ kinds: ['claude', 'codex', 'omp'], home: S.HOME, os: 'Darwin', dirs: [`${S.HOME}/code/acme-api`, `${S.HOME}/code/acme-web`], push: { enabled: false, key: null, devices: 0 } })
         case '/api/quotas': return ok(S.quotas(now))
+        case '/api/perf': return ok(DEMO_PERF)
         case '/api/commands': return ok({ agent: this.pane(paneId)?.agent ?? null, commands: [
           { name: 'compact', desc: 'Summarize the conversation to free up context', kind: 'command' },
           { name: 'context', desc: 'Show how much of the context window is used', kind: 'command' },

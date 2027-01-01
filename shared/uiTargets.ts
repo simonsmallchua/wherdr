@@ -23,6 +23,7 @@ export const UI_TARGETS = {
   'notifications.device': { link: '#/settings?section=notifications', label: 'Notifications › This device' },
   'phone.app-start': { link: '#/settings?section=phone', label: 'Phone › App start' },
   'security.passkey': { link: '#/settings?section=security', label: 'Security › Passkey' },
+  'about.performance': { link: '#/settings?section=about', label: 'About › Performance tracking' },
   'machines.add': { link: '#/settings?section=machines', label: 'Machines › Add machine' },
   'phone.setup': { link: '#/settings?section=phone', label: 'Phone › Use it on your phone' },
   'projects.setup': { link: '#/settings?section=projects', label: 'Projects › Add project' },

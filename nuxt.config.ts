@@ -7,6 +7,7 @@ import { lazyChunks, PRECACHE_GLOBS, RUNTIME_ONLY_GLOBS } from './shared/precach
 import { execFileSync } from 'node:child_process'
 import { v3Version } from './shared/v3Version'
 import { BOOT_THEME_KEY } from './shared/bootTheme'
+import pkg from './package.json'
 
 // Demo build (`VITE_WHERDR_DEMO=1 nuxt generate`, served at wherdr.dev/demo/):
 // the same app, static, with no server at all — app/demo/ answers the API in
@@ -20,10 +21,15 @@ const buildCommit = (() => {
   try { return execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return process.env.GITHUB_SHA }
 })()
 
+// How many commits (patches) this build adds to its release, for performance tracking; -1: unknown (no release tag here).
+const patches = (() => {
+  try { return Number(execFileSync('git', ['rev-list', '--count', `v${pkg.version}..HEAD`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })) } catch { return -1 }
+})()
+
 export default defineNuxtConfig({
   ssr: false,
   // Server and app run on herdr-core only (the demo answers the API itself).
-  runtimeConfig: { public: { core: !demo, version: v3Version(buildCommit) } },
+  runtimeConfig: { patches, public: { core: !demo, version: v3Version(buildCommit) } },
   modules: demo ? ['@nuxt/ui'] : ['@nuxt/ui', '@vite-pwa/nuxt'],
   plugins: demo ? ['~/demo/plugin.client'] : [],
   // No server code in the demo build (nothing to prerender against, nothing that

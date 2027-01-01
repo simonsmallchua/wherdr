@@ -424,12 +424,14 @@ export async function api<T = Record<string, unknown>>(path: string, body?: unkn
   const opts: RequestInit = body === undefined
     ? { signal, ...(last ? { headers: { 'if-none-match': last.tag } } : {}) }
     : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal }
+  const asked = performance.now()
   const r = await fetch(path, opts)
-  if (r.status === 304 && last) return last.data as T
+  if (r.status === 304 && last) { perfRequest(path, 'GET', r, asked); return last.data as T }
   // Aborted mid-body (deadline): a failure, not an empty answer (`{}` from the
   // status check would read as "lock off").
   let raw = false
   const data = await r.json().catch(() => { signal?.throwIfAborted(); raw = true; return {} })
+  perfRequest(path, body === undefined ? 'GET' : 'POST', r, asked)
   // Session expired or app locked: back through the passkey, but only once the
   // server confirms it (a single 401 is not enough to drop the user's screen).
   if (r.status === 401 && data.code === 'locked' && !path.startsWith('/api/auth/')) confirmLock()
@@ -474,6 +476,7 @@ export async function saveFile(path: string, name: string) {
 export async function loadConfig() {
   try {
     appConfig.value = await api<AppConfig>('/api/config')
+    setPerfOn(appConfig.value.perf === true)
     if (appConfig.value.hostLabel !== undefined) hostLabel.value = appConfig.value.hostLabel
   }
   catch { /* keep the previous one */ }

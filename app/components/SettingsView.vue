@@ -708,6 +708,7 @@ onMounted(() => {
             <p class="settings-version">wherdr {{ appVersion }} · herdr-core</p>
             <button type="button" class="settings-action solo" @click="reloadApp"><UIcon name="i-lucide-refresh-cw" />{{ t('Reload app') }}</button>
           </div>
+          <PerfSettings />
         </div>
         </div>
       </div>

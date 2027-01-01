@@ -115,6 +115,13 @@ only the routes listed in `shared/coreRoutes.ts` answer.
   Settings. It is never sent back to a browser (Settings shows its last 4 characters), never
   logged, and scrubbed from OpenRouter's error messages. The server relays at most 2 takes at
   once and 10 per client per minute (`rate_limited` beyond). Dictation on the device sends nothing.
+- <a id="performance-tracking"></a>**Performance tracking** (Settings › About, off by default):
+  only wherdr's own timings, resource use and error types, never content (the list is in
+  [Performance tracking](configuration.md#performance-tracking)). *Local log* stays in
+  `DATA_DIR/perf/`; *Sentry* and *Other* send it to the address you give, which sees the
+  connection's IP address as with any request. The DSN, endpoint and key stay on the server in
+  `DATA_DIR/perf.json` (mode 600), are never sent back to a browser (only the last 4 characters
+  of a key), and redirects are never followed.
 
 See [SECURITY.md](../SECURITY.md) to report a vulnerability.
 

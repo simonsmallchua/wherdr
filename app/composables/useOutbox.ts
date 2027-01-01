@@ -1,10 +1,11 @@
 // Messages of each conversation shown before the server confirms them (see
 // utils/outbox.ts). Sends of a conversation go out one after the other, in
 // the order they were typed, whatever each one takes on the server.
-import { reactive, watch } from 'vue'
+import { nextTick, reactive, watch } from 'vue'
 import type { ChatItem, Pane, QueuedMessage } from '#shared/types'
 import { type OutboxItem, type RecentSend, SendTimeout, TAB_BEAT_MS, addSending, adoptHeld, askReceipt, beat, chainSend, dropLanded, failLocal, fromSaved, isRepeat, mergeSaved, newOutboxId, prune, recentSends, removedElsewhere, resend, returnHeld, settle, tabOwns, toSave } from '~/utils/outbox'
 import { tl } from '~/utils/i18n'
+import { perfStart } from '~/utils/perfProbe'
 import { sendMessage } from './useActions'
 import { ApiError, api, herdrState, toast } from './useHerdr'
 import { useDraft } from './useDraft'
@@ -196,8 +197,13 @@ export function reportSendError(err: unknown) {
 // A message: its bubble at once ("Sending…"), then the send.
 export function outboxSend(p: Pane | undefined, paneId: string, text: string): Promise<QueuedMessage | null> {
   const id = newOutboxId()
+  const shown = perfStart('reply_shown'), confirmed = perfStart('reply_confirmed')
   update(paneId, l => addSending(l, id, text, Date.now()))
-  return deliver(p, paneId, id, text)
+  void nextTick(shown)
+  const sent = deliver(p, paneId, id, text)
+  // Held on the server or not confirmed: not sent yet, so no time to give.
+  sent.then((q) => { if (!q?.state) confirmed() }, () => {})
+  return sent
 }
 
 // Retry of a message the server never got (or may have: the server never

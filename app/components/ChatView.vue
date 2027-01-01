@@ -114,6 +114,8 @@ function invalidate() {
 }
 // Late Command Code tool outcomes waiting for their call page to load.
 const pendingUpdates = new Map<string, ToolUpdate>()
+// Performance tracking: from the open to the first messages drawn.
+let opened = perfStart('conversation_open')
 function resetChat(reason: ChatResponse['reason'] | null = null) {
   invalidate()
   pendingUpdates.clear()
@@ -210,6 +212,7 @@ async function apply(update: () => void, keepScroll = false) {
   // A reset crossed the tick: the new conversation owns the bookkeeping.
   if (staleGen(gen)) return
   rendered.value = true
+  if (items.value.length) opened()
   if (roomShort()) revealLater()
   // Back to a conversation already read: same position (see readingPosition.ts),
   // once its session is known; further up than what is shown: the blocks up to it first.
@@ -548,6 +551,8 @@ async function loadStep(current: () => boolean): Promise<boolean> {
       // Conversation opened before its first reply: that reply is new.
       synced = true
       followed = true
+      // An answer too: nothing here is waiting to be read again.
+      if (!ready) refreshed()
       return false
     }
     unavailable.value = null
@@ -632,6 +637,7 @@ let openPaneId = props.pane.id
 watch(() => identityOf(props.pane), () => {
   if (box.value && rendered.value) saveReadingPosition(openPaneId, chat.value.file, box.value)
   openPaneId = props.pane.id
+  opened = perfStart('conversation_open')
   resetChat()
   tailLoader.invalidate()
   if (!offlineView.value) loadChat()

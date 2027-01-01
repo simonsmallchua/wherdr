@@ -23,11 +23,17 @@ export function useConnectionNotice(refreshing?: Ref<boolean>) {
   return { shown, recovered }
 }
 
+// How many views still show what they had before a break. Performance tracking's
+// reconnect time ends once there is none (plugins/perf.client.ts).
+export const viewsBehind = ref(0)
+
 // A successful read started before the break cannot vouch for the current view.
 // The caller supersedes in-flight reads when the connection comes back.
 export function useViewRefresh(reload: () => void) {
   const interrupted = computed(() => connecting.value || reconnecting.value || netDown.value)
   const refreshing = ref(interrupted.value)
+  watch(refreshing, (behind, was) => { if (behind !== Boolean(was)) viewsBehind.value += behind ? 1 : -1 }, { immediate: true, flush: 'sync' })
+  onScopeDispose(() => { if (refreshing.value) viewsBehind.value-- })
   watch(interrupted, (down) => {
     if (down) refreshing.value = true
     else reload()

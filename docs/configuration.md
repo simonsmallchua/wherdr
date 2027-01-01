@@ -51,7 +51,7 @@ unit: see [Installation](installation.md#keep-it-running)), read at each start.
 | `HERDR_WEB_ALLOWED_HOSTS` | *(empty)* | Other private hostnames or IP addresses wherdr answers under, comma-separated, besides `APP_URL`, this machine's addresses and what `tailscale serve` publishes. Restart wherdr after a change. See [Security](security.md#security). |
 | `TAILNET_REFRESH_MS` | `30000` | How often wherdr reads again what `tailscale serve` publishes for its port. |
 | `PASSKEY_USER` | `wherdr` | User name stored with the passkeys. |
-| `DATA_DIR` | `./data` | VAPID keys, push subscriptions, passkeys, recent folders, and `settings.json`: the display settings that follow you across devices (theme, machine tabs and groups, home list, file browser preferences). Screen-dependent ones (content width, sidebar width, terminal size and rendering), the last tab or filter and drafts stay in each browser. |
+| `DATA_DIR` | `./data` | VAPID keys, push subscriptions, passkeys, recent folders, and `settings.json`: the display settings that follow you across devices (theme, machine tabs and groups, home list, file browser preferences). Screen-dependent ones (content width, sidebar width, terminal size and rendering), the last tab or filter and drafts stay in each browser. With [Performance tracking](#performance-tracking), also `perf.json` and `perf/`. |
 | `AGENT_KINDS` | all known agents | Agents offered in **New** (only installed ones are shown). |
 | `UPLOAD_DIR` | `~/.cache/herdr-web/uploads` | Where photos sent to agents are stored (deleted after 7 days). |
 | `ATTACH_DIR` | `~/.cache/herdr-web/files` | Where other files attached to messages are stored, on the agent's machine (mode 600, deleted after 7 days). |
@@ -75,6 +75,35 @@ In the app, **Settings** has these sections: Appearance, Conversation, Terminal,
 and About. **Settings** holds display preferences such as theme, typing effect and what the
 home screen shows; these follow you across devices through `settings.json`. Notifications, terminal text size and renderer remain device-specific. The passkey lock is
 managed under Settings › Security.
+
+<a id="performance-tracking"></a>**Performance tracking** (Settings › About › Performance
+tracking) measures how fast wherdr is. It is off by default, and one choice applies to the
+whole install, every device included:
+
+- **Off**: nothing is measured or kept.
+- **Local log**: files in `DATA_DIR/perf/` on the wherdr machine, 20 MB and 7 days at most.
+  Nothing is sent.
+- **Sentry**: sent to your project, from its DSN. Errors appear there under Traces, not as Issues. Each server
+  request is a span, so a busy wherdr uses your Sentry span quota.
+- **Other**: sent to any OpenTelemetry OTLP/HTTP endpoint (`/v1/traces` is added when missing),
+  with an optional key, in the `Authorization` header as `Bearer <key>` or in a header you name.
+
+Choosing Sentry or Other without a saved address sends nothing until you save one. **Send a test
+event** shows the exact text sent.
+
+Recorded: page load, the time to show a conversation, and the time for a sent reply to appear and
+to be confirmed; the time to reconnect (from the page coming back, or losing the connection, until
+it is up to date again); each server request's route pattern, duration, status and size; for each
+request the page makes, its time split into server time and network time (route pattern, method and
+status only); server stalls, memory and CPU; the wherdr version and patch count; phone or desktop; an error's type and place in
+wherdr's code. Never recorded: messages, prompts, answers, task titles or content, reports, file
+names or paths, project or machine names, terminal output, full addresses, query strings, bodies,
+headers, cookies, keys, user names, e-mail or IP addresses, screen recordings. Settings shows an
+example. The receiver of Sentry or Other sees the connection's IP address, as with any request.
+
+The choice, DSN, endpoint and key are kept in `DATA_DIR/perf.json` (mode 600). Redirects are never
+followed. Up to 2,000 measures wait to be delivered; beyond that they are dropped. A failing
+endpoint is retried after 30 s, then less often, up to every 5 min.
 
 <a id="settings-beside-the-conversation"></a>On a computer window at least 1280 px wide, **Settings** opened from a conversation (the
 gear, ⌘ , or a `#/settings?section=…` link) open as a panel on the right of the
