@@ -2,7 +2,7 @@
 // The usage window's History: one coordinator's or task's memory and CPU over a period, then
 // what used the most in it (GET /api/pm/usage-history). Loaded only once opened. Drawn as
 // plain SVG: UChart's focus snaps to readings, so it could not say that a time has none.
-import type { UsageHistory, UsagePoint, UsageRange, UsageTop } from '#shared/pm/usageHistory'
+import { USAGE_INTERVAL, type UsageHistory, type UsagePoint, type UsageRange, type UsageTop } from '#shared/pm/usageHistory'
 import { gb } from '#shared/pm/memory'
 import { usageHistoryDaysSetting } from '~/composables/useCoordinators'
 
@@ -91,20 +91,19 @@ const ticks = computed(() => {
     return { x: x(at), label: format.format(at), anchor: !i ? 'start' : i === count ? 'end' : 'middle' }
   })
 })
-// Each run starts with a new move. A move alone paints nothing, so mark single readings separately.
+// Points join only without a break between them. Each run starts with a new move. A move alone paints nothing, so mark single readings separately.
 function series(key: Exclude<keyof UsagePoint, 'at'>, max: number) {
-  const { points, step } = history.value!
-  let path = '', last = -Infinity
+  const { points } = history.value!
+  const joined = (i: number) => points[i - 1]?.[key] !== undefined && points[i]?.[key] !== undefined && points[i]!.at <= points[i - 1]!.to
+  let path = ''
   const marks: { x: number, y: number }[] = []
   for (const [i, point] of points.entries()) {
     const value = point[key]
     if (value === undefined) continue
     const px = x(point.at), y = bottom - (bottom - top) * value / max
-    const start = point.at - last > step
-    const next = points[i + 1]
-    if (start && (!next || next[key] === undefined || next.at - point.at > step)) marks.push({ x: px, y })
+    const start = !joined(i)
+    if (start && !joined(i + 1)) marks.push({ x: px, y })
     else path += `${start ? 'M' : 'L'}${px.toFixed(2)} ${y.toFixed(2)}`
-    last = point.at
   }
   return { path, marks }
 }
@@ -116,9 +115,14 @@ const charts = computed(() => (['mb', 'cores'] as const).map(key => {
   return { title: key === 'mb' ? tl('Memory') : tl('CPU'), grid, lines: [series(peak, max), series(key, max)] }
 }))
 function pick(at: number) {
-  const { from, step, to } = history.value!
-  const index = Math.max(0, Math.min(Math.floor((to - from) / step), Math.round((at - from) / step)))
-  cursor.value = from + index * step
+  const { from, to } = history.value!
+  cursor.value = Math.floor(Math.max(from, Math.min(to, at)) / USAGE_INTERVAL) * USAGE_INTERVAL
+}
+// The arrows go from point to point, and stop once in each gap.
+function move(by: 1 | -1) {
+  const { from, points } = history.value!
+  const stops = [from, ...points.flatMap((p, i) => (points[i + 1] && points[i + 1]!.at <= p.to ? [p.at] : [p.at, p.to]))].filter(at => by * (at - cursor.value) > 0)
+  if (stops.length) pick(by > 0 ? Math.min(...stops) : Math.max(...stops))
 }
 function point(e: PointerEvent) {
   const { from, to } = history.value!
@@ -126,8 +130,8 @@ function point(e: PointerEvent) {
   pick(from + (to - from) * offset / plot.value)
 }
 const reading = computed(() => {
-  const p = history.value!.points.find(p => p.at === cursor.value)
-  const time = new Date(cursor.value).toLocaleString(language, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  const p = history.value!.points.find(p => p.at <= cursor.value && cursor.value < p.to)
+  const time = new Date(p?.at ?? cursor.value).toLocaleString(language, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
   return p ? tl(`${time} · Average ${gb(p.mb)}, ${cpu(p.cores)} · Peak ${gb(p.mbPeak)}, ${cpu(p.coresPeak)}`) : tl(`${time} · No reading`)
 })
 </script>
@@ -150,7 +154,7 @@ const reading = computed(() => {
         <svg
           width="100%" height="124" tabindex="0" role="img"
           :aria-label="tl(`${chart.title} average and peak for ${name(history.entry) || history.entry.id} on ${history.entry.machine}. Use the left and right arrows to read values.`)"
-          @pointerdown="point" @pointermove="point" @keydown.left.prevent="pick(cursor - history.step)" @keydown.right.prevent="pick(cursor + history.step)"
+          @pointerdown="point" @pointermove="point" @keydown.left.prevent="move(-1)" @keydown.right.prevent="move(1)"
         >
           <g v-for="tick in chart.grid" :key="tick.y">
             <text :x="left - 6" :y="tick.y + 4" text-anchor="end">{{ tick.label }}</text>

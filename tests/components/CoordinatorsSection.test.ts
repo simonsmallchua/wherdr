@@ -7,7 +7,7 @@ import { readBody, setResponseStatus } from 'h3'
 import CoordinatorsSection from '~/components/CoordinatorsSection.vue'
 import { nextTick } from 'vue'
 import { appConfig, coarse, curPane, desk, herdrState, hiddenAgents } from '~/composables/useHerdr'
-import { alfred, coordinatorOrder, coordinatorUsage, coordinators, coordinatorsHidden, coordinatorsShow, loadCoordinators, paneCoordinatorName, readCoordinatorsShow, stopWokenCoordinators } from '~/composables/useCoordinators'
+import { alfred, coordinatorOrder, coordinatorUsage, coordinators, coordinatorsHidden, coordinatorsShow, loadCoordinators, paneCoordinatorName, readCoordinatorsShow, stopWokenCoordinators, usageHistoryDaysSetting } from '~/composables/useCoordinators'
 import { answerConfirm, confirmState, menuState } from '~/composables/useUi'
 import { reviewContext, reviewOpen } from '~/composables/useReview'
 import { paneNotificationsMuted } from '~/composables/useNotificationRules'
@@ -19,6 +19,7 @@ const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }))
 mockNuxtImport('navigateTo', () => navigate)
 
 const posts: unknown[] = []
+registerEndpoint('/api/pm/usage-history', () => ({ from: 0, to: 300_000, step: 300_000, top: [], points: [] }))
 registerEndpoint('/api/pm/usage', () => ({ total: { mb: 2560, cores: 1 }, lines: [{ machine: 'host', mb: 512, cores: 0.04 }, { task: 'CO-1', title: 'Add a page', role: 'worker', machine: 'host', mb: 2048 }, { task: 'CO-1', title: 'Add a page', role: 'reviewer', machine: 'laptop', offline: true }], apart: [{ name: 'dev server', machine: 'host', mb: 100 }] }))
 let views: CoordinatorView[] = []
 let startError = ''
@@ -50,7 +51,7 @@ beforeEach(() => { navigate.mockClear() })
 afterEach(async () => {
   w?.unmount(); w = null; coordinatorOrder.value = []; coordinatorsHidden.value = []
   appConfig.value = initialConfig; hiddenAgents.value = initialHidden; startError = ''
-  coordinatorUsage.value = true; posts.length = 0; navigate.mockReset(); document.body.innerHTML = ''
+  coordinatorUsage.value = true; usageHistoryDaysSetting.value = 0; posts.length = 0; navigate.mockReset(); document.body.innerHTML = ''
   await loadCoordinators(); coordinators.value = []
 })
 
@@ -635,4 +636,37 @@ it('shows each row\'s memory, which opens one line per agent while the row still
   coordinatorUsage.value = false
   await nextTick()
   expect(w.findAll('[data-testid="coordinator-usage"]')).toHaveLength(0)
+})
+
+it('leads to the history from a row with nothing running, only while one is kept', async () => {
+  herdrState.value = { ok: true, workspaces: [], panes: [] }
+  views = [view('CO')]
+  w = await mountSuspended(CoordinatorsSection, { attachTo: document.body })
+  await vi.waitFor(() => expect(w!.findAll('[data-testid="coordinator-row"]')).toHaveLength(1))
+  const button = () => w!.find('[data-testid="coordinator-usage"]')
+  expect(button().exists()).toBe(false)
+  usageHistoryDaysSetting.value = 7
+  await nextTick()
+  expect(button().text()).toBe('History')
+  await button().trigger('click')
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="usage-sheet"]')?.textContent).toContain('No readings in this period.'))
+  expect(posts).toEqual([])
+  coordinatorUsage.value = false
+  await nextTick()
+  expect(button().exists()).toBe(false)
+})
+
+it('still leads to the history when Show leaves no row', async () => {
+  herdrState.value = { ok: true, workspaces: [], panes: [] }
+  views = [view('CO')]
+  coordinatorsShow.value = 'working'
+  try {
+    w = await mountSuspended(CoordinatorsSection, { attachTo: document.body })
+    await vi.waitFor(() => expect(w!.find('[data-testid="coordinators-none"]').exists()).toBe(true))
+    expect(w.find('[data-testid="coordinators-history"]').exists()).toBe(false)
+    usageHistoryDaysSetting.value = 7
+    await nextTick()
+    await w.get('[data-testid="coordinators-history"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="usage-sheet"]')?.textContent).toContain('No readings in this period.'))
+  } finally { coordinatorsShow.value = 'all' }
 })

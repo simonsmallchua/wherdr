@@ -92,7 +92,7 @@ export class DemoPm {
         cpu += cores
         mbPeak = Math.max(mbPeak, peak)
         coresPeak = Math.max(coresPeak, cores * 1.3)
-        if (selected) points.push({ at, mb, mbPeak: peak, cores, coresPeak: cores * 1.3 })
+        if (selected) points.push({ at, to: at + step, mb, mbPeak: peak, cores, coresPeak: cores * 1.3 })
       }
       top.push({ id, machine, ...(title ? { task: true, title } : {}), mb: memory / n, mbPeak, cores: cpu / n, coresPeak, cpuHours: cpu * step / 3_600_000 })
     }

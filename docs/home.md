@@ -168,12 +168,13 @@ coordinators* (on by default, on every device), to turn it off.
 Off by default. *Settings › Appearance › Home screen › Usage history* keeps the memory and CPU of
 each coordinator and each task, with its machine, for 7, 14 or 30 days. The usage window then has
 **Now** and **History**: a chart of one coordinator or task over 24 hours, 7 days or 30 days (when
-more than 7 are kept), average and peak, and what used the most in that period, in every project;
+more than 7 are kept), average and peak (a coordinator with nothing running shows **History** in
+place of its figures, which opens it directly), and what used the most in that period, in every project;
 tap one to chart it. A break in the line means it was not running or could not be read (wherdr
 stopped, its machine offline), never zero. History loads only when you open it.
 
 wherdr saves the figures it already reads once a minute, as one average and one peak every 5
-minutes, in `DATA_DIR/usage-history/`: one file per day (UTC), at most 2 MB each, only ids, machine
+minutes, with the number of readings and the processor time behind them, in `DATA_DIR/usage-history/`: one file per day (UTC), at most 2 MB each, only ids, machine
 names, numbers and times. Older days are deleted by themselves; choosing fewer days deletes the
 older ones within a minute. Off, or with the figures on coordinators turned off, nothing more is saved and
 the days already saved are deleted as they pass 30 days. A damaged line or file is skipped.

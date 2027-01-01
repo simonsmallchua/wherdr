@@ -7,13 +7,15 @@ import { gb } from '#shared/pm/memory'
 import { openTaskSheet } from '~/composables/useTaskSheet'
 import { usageHistoryDaysSetting } from '~/composables/useCoordinators'
 
-const props = defineProps<{ project: string, name: string }>()
+// past: opens on History (nothing runs to show now).
+const props = defineProps<{ project: string, name: string, past?: boolean }>()
 const open = defineModel<boolean>('open', { default: false })
 const view = ref('now')
 const views = [{ label: tl('Now'), value: 'now' }, { label: tl('History'), value: 'history' }]
 watch([open, usageHistoryDaysSetting], ([visible, days]) => {
   if (!visible || !days) view.value = 'now'
 })
+watch(open, (v) => { if (v && props.past && usageHistoryDaysSetting.value) view.value = 'history' }, { immediate: true })
 const detail = ref<UsageDetail | null>(null)
 const error = ref('')
 let asked = 0

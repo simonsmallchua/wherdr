@@ -23,7 +23,9 @@ registerEndpoint('/api/pm/usage-history', async (e) => {
   requests.push(query)
   if (query.id === 'WEB-1' && delayedTask) await delayedTask
   if (fail) { setResponseStatus(e, 400); return { error: 'History unavailable' } }
-  const points = query.id ? [1, 2, 4, 5, 7].map(i => ({ at: step * i, mb: 1024, mbPeak: 2048, cores: 1, coresPeak: 3 })) : []
+  // Half hours with a break: the reading at 11:55, then the one at 12:25.
+  if (query.range === '7d' && query.id === 'DEMO') return { from: 0, to: step * 24, step: step * 6, top, points: [5, 11].map(i => ({ at: step * i, to: step * (i + 1), mb: 1024, mbPeak: 2048 })) }
+  const points = query.id ? [1, 2, 4, 5, 7].map(i => ({ at: step * i, to: step * (i + 1), mb: 1024, mbPeak: 2048, cores: 1, coresPeak: 3 })) : []
   return { from: 123, to: step * 8, step, top: empty ? [] : top, points }
 })
 let w: VueWrapper
@@ -73,6 +75,18 @@ it('charts the coordinator’s highest peak, breaks the lines at gaps and reads 
   expect(w.get('[aria-live]').text()).toContain('No reading')
   await w.get('svg').trigger('keydown', { key: 'ArrowLeft' })
   expect(w.get('[aria-live]').text()).toContain('Average 1.0 GB, 1.0 cores · Peak 2.0 GB, 3.0 cores')
+})
+
+it('never joins two points across a break in wider steps', async () => {
+  usageHistoryDaysSetting.value = 7
+  w = await mountSuspended(UsageHistory, { props: { project: 'DEMO' } })
+  await w.get('[data-value="7d"]').trigger('click')
+  await vi.waitFor(() => expect(w.get('svg[role="img"]').findAll('rect')).toHaveLength(4))
+  expect(w.get('svg[role="img"]').findAll('path').map(p => p.attributes('d') ?? '').join('')).toBe('')
+  await w.get('svg').trigger('keydown', { key: 'ArrowLeft' })
+  expect(w.get('[aria-live]').text()).toContain('No reading')
+  await w.get('svg').trigger('keydown', { key: 'ArrowLeft' })
+  expect(w.get('[aria-live]').text()).toContain('Average 1.0 GB')
 })
 
 it('changes the ranking, charts another task and keeps it when the period changes', async () => {

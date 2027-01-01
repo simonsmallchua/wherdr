@@ -152,18 +152,27 @@ const counted = (c: CoordinatorView) => !!live(c).waiting.length || (!c.workspac
 const needs = (c: CoordinatorView) => { const { working, waiting } = live(c); return waiting.length ? tl(`${waiting.length} ${waiting.length === 1 ? 'needs' : 'need'} you`) : tl(`${working} working`) }
 // Its memory and CPU figures (none while the setting is off) and the sheet behind it.
 const usageOf = (c: CoordinatorView) => (coordinatorUsage.value ? c.usage : undefined)
-const lined = (c: CoordinatorView) => counted(c) || !!usageOf(c)
+// While a history is kept, a row with nothing running still leads to it.
+const pastOnly = (c: CoordinatorView) => !c.main && !usageOf(c) && coordinatorUsage.value && !!usageHistoryDaysSetting.value
+const usable = (c: CoordinatorView) => !!usageOf(c) || pastOnly(c)
+const lined = (c: CoordinatorView) => counted(c) || usable(c)
 const coresOf = (c: CoordinatorView) => { const cores = usageOf(c)?.cores; return cores === undefined ? '' : coresText(cores) }
-const figures = (c: CoordinatorView) => [usageText(usageOf(c)!), coresOf(c)].filter(Boolean).join(', ')
+const usageLabel = (c: CoordinatorView) => (pastOnly(c) ? tl(`Show memory and CPU history of ${coordinatorName(c)}`) : tl(`Show memory and CPU use of ${coordinatorName(c)}: ${[usageText(usageOf(c)!), coresOf(c)].filter(Boolean).join(', ')}`))
 // In two short lines: the memory, then the machines left out, else the cores.
-const figureLines = (c: CoordinatorView) => {
+const figureLines = (c: CoordinatorView): { is: string, far?: string, text: string }[] => {
+  if (pastOnly(c)) return [{ is: 'memory', text: tl('History') }]
   const { mb, offline } = usageOf(c)!, off = offline?.length ? offline.join(', ') : ''
   return [
     ...(mb !== undefined || !off ? [{ is: 'memory', text: usageText({ mb }) }] : []),
     ...(off ? [{ is: 'offline', far: off, text: tl('offline') }] : coresOf(c) ? [{ is: 'cores', text: coresOf(c) }] : []),
-  ] as { is: string, far?: string, text: string }[]
+  ]
 }
 const usageFor = ref('')
+const usagePast = ref(false)
+function openUsage(c: CoordinatorView) {
+  usagePast.value = pastOnly(c)
+  usageFor.value = c.project
+}
 const usageOpen = computed({ get: () => !!usageFor.value && coordinatorUsage.value, set: (v) => { if (!v) usageFor.value = '' } })
 watch(coordinatorUsage, (v) => { if (!v) usageFor.value = '' })
 const startError = (c: CoordinatorView) => coordinatorStartErrors.value[c.project]
@@ -304,7 +313,7 @@ onUnmounted(() => clearInterval(timer))
         <template #item-label="{ item }"><UTooltip :text="item.tip" :content="{ side: 'right' }"><span class="pick-option">{{ item.label }}</span></UTooltip></template>
       </UDropdownMenu>
     </h2>
-    <p v-if="!visible.length" class="muted coord-none" data-testid="coordinators-none">{{ SHOW[coordinatorsShow].none }}</p>
+    <p v-if="!visible.length" class="muted coord-none" data-testid="coordinators-none">{{ SHOW[coordinatorsShow].none }} <UButton v-if="rows.some(pastOnly)" color="neutral" variant="link" class="coord-past" data-testid="coordinators-history" @click="openUsage(rows.find(pastOnly)!)">{{ tl('Usage history') }}</UButton></p>
     <div v-else ref="list" :class="{ dragging: !!dnd.drag.value }">
       <UCollapsible v-for="g in groups" :key="g.key" :open="g.key === 'main' || hiddenOpen" :ui="{ content: 'coord-fold' }" @update:open="v => (hiddenOpen = v)">
         <template v-if="g.key === 'hidden'" #default>
@@ -332,7 +341,7 @@ onUnmounted(() => clearInterval(timer))
             >
               <i class="coord-dot" aria-hidden="true" />
               <span class="coord-text"><b v-if="c.main">{{ coordinatorName(c) }}</b><b v-else class="coord-name"><ProjectBadge :text="c.label ?? c.project" :color="c.color" /><span data-testid="coordinator-name">{{ coordinatorName(c) }}</span></b><small :class="{ failed: failed(c), under: lined(c) }" :title="coordinatorPane(c) ? undefined : startError(c)">{{ state(c) }}{{ counted(c) ? ` · ${needs(c)}` : '' }}</small></span>
-              <span v-if="usageOf(c)" class="coord-usage" aria-hidden="true"><span v-for="l in figureLines(c)" :key="l.is" :class="l.is"><span v-if="l.far" class="far">{{ l.far }}&nbsp;</span>{{ l.text }}</span></span>
+              <span v-if="usable(c)" class="coord-usage" aria-hidden="true"><span v-for="l in figureLines(c)" :key="l.is" :class="l.is"><span v-if="l.far" class="far">{{ l.far }}&nbsp;</span>{{ l.text }}</span></span>
               <span v-if="coordinatorNotStarted(c)" class="coord-start" data-testid="coordinator-start"><UIcon name="i-lucide-play" />{{ startError(c) ? tl('Start again') : tl('Start') }}</span>
               <UIcon v-else :name="coordinatorPane(c) ? 'i-lucide-chevron-right' : 'i-lucide-play'" class="coord-go" />
             </button>
@@ -343,7 +352,7 @@ onUnmounted(() => clearInterval(timer))
                 <span v-if="live(c).waiting.length" class="coord-part"><WorkspaceCounts :counts="countsOf(c)!" only="waiting" @open="ids => openWaiting(ids, c.project, !c.workspace)" /><span v-if="!c.workspace && live(c).working" class="coord-sep" aria-hidden="true"> · </span></span>
                 <span v-if="!c.workspace && live(c).working" class="coord-part"><WorkspaceCounts :counts="countsOf(c)!" only="working" /></span>
               </span></span>
-              <button v-if="usageOf(c)" type="button" class="coord-usage" data-testid="coordinator-usage" :aria-label="tl(`Show memory and CPU use of ${coordinatorName(c)}: ${figures(c)}`)" @pointerdown.stop @click="usageFor = c.project"><span v-for="l in figureLines(c)" :key="l.is" :class="l.is"><span v-if="l.far" class="far">{{ l.far }}&nbsp;</span>{{ l.text }}</span></button>
+              <button v-if="usable(c)" type="button" class="coord-usage" data-testid="coordinator-usage" :aria-label="usageLabel(c)" @pointerdown.stop @click="openUsage(c)"><span v-for="l in figureLines(c)" :key="l.is" :class="l.is"><span v-if="l.far" class="far">{{ l.far }}&nbsp;</span>{{ l.text }}</span></button>
               <span v-if="coordinatorNotStarted(c)" class="coord-start" aria-hidden="true"><UIcon name="i-lucide-play" />{{ startError(c) ? tl('Start again') : tl('Start') }}</span>
               <UIcon v-else name="i-lucide-play" class="coord-go" />
             </div>
@@ -377,7 +386,7 @@ onUnmounted(() => clearInterval(timer))
     <p v-if="error" class="error coord-error">{{ error }}</p>
   </section>
 
-  <CoordinatorUsageSheet v-model:open="usageOpen" :project="usageFor" :name="coordinatorNameOf(usageFor)" />
+  <CoordinatorUsageSheet v-model:open="usageOpen" :project="usageFor" :name="coordinatorNameOf(usageFor)" :past="usagePast" />
 
   <AppSheet v-model:open="stoppedOpen" :title="stopped ? coordinatorName(stopped) : ''">
     <div class="sheet-form coord-stopped" data-testid="coordinator-stopped">
@@ -417,6 +426,7 @@ onUnmounted(() => clearInterval(timer))
 .coord-title::before { flex: 0 1 18px; }
 .coord-title .count { letter-spacing: .04em; }
 .coord-none { margin: 0; font-size: 13px; }
+.coord-past { min-height: 44px; }
 .coord-row { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border: 1px solid var(--line); border-top-width: 0; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
 .coord-row::before { content: ''; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 2px; background: transparent; }
 .coord-row.sel { background: var(--surface-2); }
