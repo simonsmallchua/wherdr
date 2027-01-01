@@ -26,3 +26,9 @@ export interface UsageDetail { total?: UsageTotal, lines: UsageLine[], apart: { 
 
 // Settings › Appearance › Home screen: on unless turned off.
 export const usageShown = (s: Pick<SettingsMap, 'coordinatorUsage'>) => s.coordinatorUsage !== '0'
+
+// Days of it kept for the chart (shared/pm/usageHistory.ts), a choice beside it: none unless chosen.
+export const USAGE_HISTORY_DAYS = [7, 14, 30] as const
+export const USAGE_HISTORY_MAX_DAYS = 30
+export const readHistoryDays = (raw: string | null | undefined): number => USAGE_HISTORY_DAYS.find(d => String(d) === raw) ?? 0
+export const usageHistoryDays = (s: Pick<SettingsMap, 'coordinatorUsage' | 'usageHistoryDays'>) => (usageShown(s) ? readHistoryDays(s.usageHistoryDays) : 0)

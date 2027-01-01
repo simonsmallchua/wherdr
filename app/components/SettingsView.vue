@@ -12,6 +12,7 @@ import { ENGINES } from '~/utils/dictation/registry'
 import { DEFAULT_MAX_SESSION_DAYS, MAX_SESSION_DAYS, type MaxSessionDays } from '#shared/sessionLimit'
 import { APP_START_DEFAULT, readAppStart, writeAppStart, type AppStart } from '#shared/appStart'
 import { chatFilesLevel, type ChatFilesLevel } from '#shared/chatFiles'
+import { USAGE_HISTORY_DAYS } from '#shared/pm/usageView'
 import { projectTarget, uiTarget, uiTargetName, type UiTargetId } from '#shared/uiTargets'
 import { followElement, showHalo, waitForElement } from '~/utils/uiHalo'
 
@@ -153,6 +154,8 @@ function back(event: MouseEvent) {
 const countersOn = showCounters
 const quotasOn = showQuotas
 const usageOn = coordinatorUsage
+const historyDays = computed({ get: () => String(usageHistoryDaysSetting.value), set: (v) => { usageHistoryDaysSetting.value = Number(v) } })
+const historyItems = computed(() => [{ label: t('Off'), value: '0' }, ...USAGE_HISTORY_DAYS.map(d => ({ label: tl(`${d} days`), value: String(d) }))])
 const autoReorderOn = autoReorderReady
 const encryptedOn = encryptedText
 const agentClipboardOn = agentClipboard
@@ -490,6 +493,11 @@ onMounted(() => {
               <span><b>{{ t('Show memory and CPU usage on coordinators') }}</b><small>{{ t('Show the memory and processor use of each coordinator and its tasks on the home screen.') }}</small></span>
               <USwitch v-model="usageOn" size="xl" />
             </label>
+            <div v-if="usageOn" class="settings-group usage-history-setting" data-testid="usage-history-setting">
+              <h3>{{ t('Usage history') }}</h3>
+              <SettingsChoice v-model="historyDays" :items="historyItems" :label="t('Usage history')" />
+              <p class="muted settings-hint">{{ t('Keep the memory and processor use of each coordinator and task for this long, as a chart. Tap a coordinator’s figures on the home screen, then History. Older days are deleted.') }}</p>
+            </div>
             <MachineBarSettings />
           </div>
 

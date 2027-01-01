@@ -10,6 +10,7 @@ import { MEMORY_CAP, sameGuards, type Turn } from './coordinator'
 import { READY_SORTS } from '../spaces'
 import { NOTES_COMMANDS, NOTES_RULE, parseNotes, type NotesCommand } from '../notes'
 import { THEMES, THEME_MODES } from '../../app/utils/themes'
+import { USAGE_HISTORY_DAYS } from './usageView'
 import { validateWorkflowRenames } from './workflowNames'
 
 // The settings Alfred may change, each with the values the app reads (any
@@ -19,7 +20,7 @@ const ON_OFF = ['1', '0']
 export const SETTING_VALUES: Partial<Record<SyncedSetting, readonly string[]>> = {
   'theme': THEMES.map(t => t.id), 'themeMode': THEME_MODES,
   'machineBar': ON_OFF,
-  'showCounters': ON_OFF, 'showQuotas': ON_OFF, 'coordinatorUsage': ON_OFF, 'quotaDisplay': ['left', 'used'],
+  'showCounters': ON_OFF, 'showQuotas': ON_OFF, 'coordinatorUsage': ON_OFF, 'usageHistoryDays': ['0', ...USAGE_HISTORY_DAYS.map(String)], 'quotaDisplay': ['left', 'used'],
   'autoReorderReady': ON_OFF, 'readySort': READY_SORTS,
   'typewriterSpeed': ['off', 'fast', 'medium', 'slow'], 'encryptedText': ON_OFF, 'defaultViewMode': ['chat', 'term'],
   'wherdr.files.hidden': ON_OFF, 'wherdr.files.md': ['rendered', 'source'],
@@ -27,7 +28,7 @@ export const SETTING_VALUES: Partial<Record<SyncedSetting, readonly string[]>> =
 // Where each one is in Settings: "Show me" on its proposal card highlights it.
 export const SETTING_TARGETS: Partial<Record<SyncedSetting, UiTargetId>> = {
   theme: 'appearance.theme', themeMode: 'appearance.theme', machineBar: 'appearance.home-screen',
-  showCounters: 'appearance.home-screen', showQuotas: 'appearance.home-screen', coordinatorUsage: 'appearance.home-screen',
+  showCounters: 'appearance.home-screen', showQuotas: 'appearance.home-screen', coordinatorUsage: 'appearance.home-screen', usageHistoryDays: 'appearance.home-screen',
   autoReorderReady: 'appearance.home-screen', quotaDisplay: 'appearance.quotas',
   typewriterSpeed: 'conversation.typewriter', encryptedText: 'conversation.typewriter',
   defaultViewMode: 'conversation.default-pane',

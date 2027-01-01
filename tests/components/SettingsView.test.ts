@@ -463,3 +463,35 @@ it('Appearance: Show memory and CPU usage on coordinators is on by default and s
     unregister()
   }
 })
+
+it('Appearance: Usage history is off by default, syncs its days, and goes with the usage switch', async () => {
+  settingsSync.receive({ coordinatorUsage: null, usageHistoryDays: null })
+  const posts: { settings: SettingsPatch }[] = []
+  const unregister = registerEndpoint('/api/settings', {
+    method: 'POST',
+    handler: async (e) => {
+      posts.push(await readBody(e))
+      return { settings: cleanSettings(Object.fromEntries(SYNCED_SETTINGS.map(k => [k, localStorage.getItem(k)]))) }
+    },
+  })
+  const w = await mountSuspended(SettingsView, { route: '/settings?section=appearance', global })
+  try {
+    const choice = () => w.find('[data-testid="usage-history-setting"]')
+    const chosen = () => choice().findAll('[data-value]').filter(b => b.attributes('data-state') === 'on').map(b => b.text())
+    expect(chosen()).toEqual(['Off'])
+    await choice().get('[data-value="14"]').trigger('click')
+    expect(chosen()).toEqual(['14 days'])
+    expect(await settingsSync.flush()).toBe(true)
+    expect(posts.pop()!.settings).toMatchObject({ usageHistoryDays: '14' })
+    await choice().get('[data-value="0"]').trigger('click')
+    expect(await settingsSync.flush()).toBe(true)
+    expect(posts.pop()!.settings).toMatchObject({ usageHistoryDays: null })
+    settingsSync.receive({ coordinatorUsage: '0' })
+    await nextTick()
+    expect(choice().exists()).toBe(false)
+  } finally {
+    w.unmount()
+    settingsSync.receive({ coordinatorUsage: null, usageHistoryDays: null })
+    unregister()
+  }
+})

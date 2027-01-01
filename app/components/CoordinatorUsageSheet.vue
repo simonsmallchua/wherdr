@@ -5,9 +5,15 @@
 import type { UsageDetail, UsageLine } from '#shared/pm/usageView'
 import { gb } from '#shared/pm/memory'
 import { openTaskSheet } from '~/composables/useTaskSheet'
+import { usageHistoryDaysSetting } from '~/composables/useCoordinators'
 
 const props = defineProps<{ project: string, name: string }>()
 const open = defineModel<boolean>('open', { default: false })
+const view = ref('now')
+const views = [{ label: tl('Now'), value: 'now' }, { label: tl('History'), value: 'history' }]
+watch([open, usageHistoryDaysSetting], ([visible, days]) => {
+  if (!visible || !days) view.value = 'now'
+})
 const detail = ref<UsageDetail | null>(null)
 const error = ref('')
 let asked = 0
@@ -29,16 +35,16 @@ function retry() {
   void load()
 }
 let timer: ReturnType<typeof setInterval> | undefined
-watch([open, () => props.project], ([v]) => {
+watch([open, () => props.project, view], ([v]) => {
   clearInterval(timer)
   asked++
-  if (!v) return
+  if (!v || view.value !== 'now') return
   detail.value = null
   error.value = ''
   void load()
   timer = setInterval(() => { if (pageVisible.value) void load() }, 30_000)
 }, { immediate: true })
-watch(pageVisible, (v) => { if (v && open.value) void load() })
+watch(pageVisible, (v) => { if (v && open.value && view.value === 'now') void load() })
 onBeforeUnmount(() => clearInterval(timer))
 
 // The coordinator's own line first, then the lines of each task together.
@@ -66,7 +72,9 @@ const figures = (u: { mb?: number, cores?: number, offline?: unknown }) => u.off
 <template>
   <AppSheet v-model:open="open" :title="tl(`${name} · Usage`)">
     <div class="usage" data-testid="usage-sheet">
-      <template v-if="!detail && !error">
+      <SettingsChoice v-if="usageHistoryDaysSetting" v-model="view" class="usage-view" :label="tl('Usage')" :items="views" />
+      <LazyUsageHistory v-if="view === 'history'" :key="project" :project="project" />
+      <template v-else-if="!detail && !error">
         <USkeleton v-for="i in 3" :key="i" class="usage-skel" />
       </template>
       <p v-else-if="!detail" class="usage-note">{{ error }} <UButton color="neutral" variant="link" @click="retry">{{ t('Try again') }}</UButton></p>
@@ -102,6 +110,7 @@ const figures = (u: { mb?: number, cores?: number, offline?: unknown }) => u.off
 
 <style scoped>
 .usage { display: grid; grid-template-columns: minmax(0, 1fr); padding-bottom: 8px; }
+.usage-view { margin: 5px 0 12px; }
 .usage-skel { height: 40px; margin-bottom: 8px; }
 .usage-row { display: grid; grid-template-columns: minmax(0, 1fr) 56px 76px; align-items: baseline; gap: 10px; margin: 0; padding: 6px 0; font-size: 14px; overflow-wrap: anywhere; }
 .usage-row small { margin-left: 6px; color: var(--muted); font: 12px/1.4 var(--mono); }

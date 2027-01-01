@@ -2409,6 +2409,7 @@ body.kb .composer { padding-bottom: 8px; }
 .settings-section-title { display: none; }
 .settings-version { font: 500 12px/1.5 var(--mono); color: var(--muted); }
 .settings-group { margin: 0 0 30px; }
+.settings-group.usage-history-setting { margin-top: 30px; }
 /* Notifications: while this device has no subscription, its card comes first. */
 .notify-section { display: flex; flex-direction: column; }
 .notify-section > .notify-device.first { order: -1; }

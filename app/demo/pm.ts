@@ -8,6 +8,7 @@ import { summaryOf } from '../../shared/pm/boardSummary'
 import { publicTask, taskPlan, type Task } from '../../shared/pm/run'
 import { MAIN, type CoordinatorView } from '../../shared/pm/coordinator'
 import type { UsageDetail, UsageLine, UsageTotal } from '../../shared/pm/usageView'
+import { USAGE_RANGES, type UsageHistory, type UsagePoint, type UsageRange, type UsageTop } from '../../shared/pm/usageHistory'
 import { dismiss, hideOf, show, snooze, snoozeEnd, type Hidden } from '../../shared/pm/reviewHide'
 import { prView } from '../../shared/statusBlock'
 import * as P from './projects'
@@ -71,11 +72,45 @@ export class DemoPm {
     return { total, lines, apart: project === 'WEB' ? [{ name: 'vite preview', machine: 'studio', mb: 240 }] : [] }
   }
 
+  private usageHistory(q: URLSearchParams): UsageHistory {
+    const { ms, step } = USAGE_RANGES[q.get('range') as UsageRange] ?? USAGE_RANGES['24h']
+    const to = Math.floor(this.clock.now() / step) * step, from = to - ms
+    const top: UsageTop[] = [], points: UsagePoint[] = []
+    const add = (id: string, machine: string, title?: string) => {
+      const selected = q.get('id') === id && q.get('machine') === machine
+      const heavy = id === 'API-12'
+      let n = 0, memory = 0, cpu = 0, mbPeak = 0, coresPeak = 0
+      for (let at = from; at < to; at += step) {
+        const hour = new Date(at).getHours()
+        if (hour < 6) continue
+        const wave = 1 + Math.sin(at / 2_000_000 + id.length) * 0.25 + Math.cos(at / 720_000) * 0.12
+        const mb = Math.round((heavy ? 3200 : title ? 840 : 420) * wave)
+        const cores = (heavy ? 2.4 : title ? 0.6 : 0.12) * wave
+        const peak = Math.round(mb * 1.2)
+        n++
+        memory += mb
+        cpu += cores
+        mbPeak = Math.max(mbPeak, peak)
+        coresPeak = Math.max(coresPeak, cores * 1.3)
+        if (selected) points.push({ at, mb, mbPeak: peak, cores, coresPeak: cores * 1.3 })
+      }
+      top.push({ id, machine, ...(title ? { task: true, title } : {}), mb: memory / n, mbPeak, cores: cpu / n, coresPeak, cpuHours: cpu * step / 3_600_000 })
+    }
+    for (const p of this.projects) {
+      const machine = p.key === 'DOCS' ? 'mac-mini' : 'studio'
+      add(p.key, machine)
+      for (const task of this.tasks) if (task.project === p.key) add(task.id, machine, task.title)
+    }
+    top.sort((a, b) => b.mbPeak - a.mbPeak)
+    return { from, to, step, top, points }
+  }
+
   get(path: string, q: URLSearchParams): Reply | null {
     switch (path) {
       case '/api/alfred': return ok({ name: 'Alfred', program: 'claude', ran: 'claude', terminal: P.ALFRED_AT })
       case '/api/pm/coordinators': return ok(this.coordinators())
       case '/api/pm/usage': return ok(this.usage(q.get('project') ?? ''))
+      case '/api/pm/usage-history': return ok(this.usageHistory(q))
       case '/api/pm/overview': return ok({ enabled: true, projects: this.projects, templates: [{ id: 'standard', version: 1 }] })
       case '/api/pm/project': return this.projects.some(p => p.key === q.get('key'))
         ? ok({ workflow: P.TEMPLATE, log: [] })

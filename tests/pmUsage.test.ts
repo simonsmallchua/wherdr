@@ -183,6 +183,31 @@ describe('the sampler', () => {
   })
 })
 
+describe('the history', () => {
+  it('gets each good look by task, processor use but across a gap, and the days kept', async () => {
+    const w = world()
+    const passes: number[] = [], looks: unknown[] = []
+    const history = { tick: (_: number, days: number) => { passes.push(days) }, record: (at: number, lines: { id: string, machine: string }[], ms?: number) => { looks.push([at, ms, lines.map(l => `${l.id}@${l.machine}`).filter(x => x.startsWith('LIB'))]) } }
+    const look = (now: number) => sampleUsage(w.deps, now, async () => w.setting, history)
+    w.setting = { usageHistoryDays: '7' }
+    await look(0)
+    w.failing = true
+    await look(60_000)
+    w.failing = false
+    await look(120_000)
+    await look(600_000)
+    // One call per good look of a machine: the failed one of the laptop gives none.
+    const laptop = (looks as [number, number | undefined, string[]][]).filter(l => l[2].length)
+    expect(laptop).toEqual([[0, undefined, ['LIB-1@laptop']], [120_000, 120_000, ['LIB-1@laptop']], [600_000, undefined, ['LIB-1@laptop']]])
+    expect(looks).toHaveLength(7)
+    w.on = false
+    await look(660_000)
+    w.setting = {}
+    await look(720_000)
+    expect(passes).toEqual([7, 7, 7, 7, 7, 0])
+  })
+})
+
 describe('processor use', () => {
   const p = (pid: number, ppid: number, own: number, reaped = 0, start = 'a') => ({ pid, ppid, pgid: pid, age: 0, comm: 'x', kb: 0, start, own, reaped }) as LookProc
   const used = (before: LookProc[], after: LookProc[]) => Object.fromEntries(cpuSince(lookTimes(before), after))

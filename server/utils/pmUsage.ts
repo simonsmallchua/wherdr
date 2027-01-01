@@ -1,11 +1,12 @@
 // The one look per machine and minute (shared/pm/usage.ts): it raises the
 // running runs' memory peaks (pmPeaks.ts) and, unless the setting is off,
-// keeps in memory what each coordinator and its tasks' agents take there.
-// Nothing is saved: after a restart, nothing shows until the first look.
+// keeps in memory what each coordinator and its tasks' agents take there:
+// after a restart, nothing shows until the first look. Only the history, off
+// unless chosen, is saved, from the same looks (pmUsageHistory.ts).
 import { PEAK_SCRIPT } from '../../shared/pm/peaks'
 import { MAIN } from '../../shared/pm/coordinator'
 import { USAGE_SCRIPT, addSpan, attribute, byLine, coresOf, cpuSince, lookTimes, parseLook, usageTotal, type CpuSpan, type LookProc, type LookTimes } from '../../shared/pm/usage'
-import { usageShown, type UsageDetail, type UsageLine } from '../../shared/pm/usageView'
+import { usageHistoryDays, usageShown, type UsageDetail, type UsageLine } from '../../shared/pm/usageView'
 import { coordinatorKey, handledBy } from '../../shared/pm/workspace'
 import type { Project } from '../../shared/pm/project'
 import type { Task } from '../../shared/pm/run'
@@ -14,6 +15,7 @@ import { readSettings } from './settings'
 import { exec, runOn, type PmLaunchDeps } from './pmLaunch'
 import { raisePeaks } from './pmPeaks'
 import type { PmStore } from './pmStore'
+import type { UsageRecorder } from './pmUsageHistory'
 
 // A machine online whose look fails keeps its figures this long.
 const STALE_MS = 3 * 60_000
@@ -31,10 +33,13 @@ export const forgetUsage = () => { looks.clear(); ended.clear() }
 
 const lineId = (l: Line) => `${l.project} ${l.task ?? ''} ${l.role ?? ''}`
 
-export async function sampleUsage(deps: PmLaunchDeps, now = Date.now(), settings: typeof readSettings = readSettings) {
+export async function sampleUsage(deps: PmLaunchDeps, now = Date.now(), settings: typeof readSettings = readSettings, history?: Pick<UsageRecorder, 'tick' | 'record'>) {
   const { store } = deps
+  const set = await settings()
+  // Even when nothing is measured below: what is due gets written, old days go.
+  history?.tick(now, usageHistoryDays(set))
   if (!(await store.enabled())) return forgetUsage()
-  const shown = usageShown(await settings())
+  const shown = usageShown(set)
   if (!shown) forgetUsage()
   const machines = deps.machines()
   const hostOf = (key: string) => machines.find(x => x.key === key)?.baseKey ?? key
@@ -137,6 +142,9 @@ export async function sampleUsage(deps: PmLaunchDeps, now = Date.now(), settings
     }
     const rings = new Map<string, CpuSpan[]>()
     if (since) for (const [id, { secs }] of sums) rings.set(id, addSpan(prev.rings?.get(id) ?? [], { from: prev.at!, to: now, secs }))
+    // A look long after the one before spans a gap: no processor use from it.
+    const ms = since && now - prev.at! <= STALE_MS ? now - prev.at! : undefined
+    history?.record(now, [...sums].map(([id, l]) => ({ id: l.task ?? l.project, machine: l.machine, kb: l.kb, secs: since ? l.secs : 0 })), ms)
     looks.set(host, {
       at: now,
       times: lookTimes(procs),

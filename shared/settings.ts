@@ -21,6 +21,8 @@ export const SYNCED_SETTINGS = [
   'showCounters', 'showQuotas', 'quotaDisplay',
   // '0': no memory and CPU use on the coordinators' rows, nor its sampling (shared/pm/usageView.ts), read by the server
   'coordinatorUsage',
+  // Days of that use kept for its chart: '7', '14' or '30'; missing or anything else: none (usageHistoryDays in shared/pm/usageView.ts), read by the server
+  'usageHistoryDays',
   'autoReorderReady', 'readySort', 'hiddenAgents', 'agentOrder',
   // Named agents: a name for a command per machine (shared/pm/namedAgents.ts), read by the engine
   'namedAgents',
