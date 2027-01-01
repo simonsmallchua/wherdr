@@ -3,8 +3,8 @@
 // Codex once it is ready, one at a time. A message stays listed until it was
 // typed: a failed send keeps it for the next try. A timed-out send may have
 // reached Codex, so it is never typed again: it stays listed as failed
-// ('unseen') and the device that sent it puts it back into the message field
-// for the user to check. A first message behind a startup dialog is held but
+// ('unseen') and the device keeps its delivery id for a safe Retry.
+// A first message behind a startup dialog is held but
 // typed by coreCreate.ts (`manual`) until it hands it over. When Codex is gone instead (exited,
 // or stopped by its update) they are dropped here, and the device that sent
 // them puts them back into the message field (app/composables/useOutbox.ts).

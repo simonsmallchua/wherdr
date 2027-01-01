@@ -7,7 +7,7 @@
 // shared/queuedMatch.ts). Claude's queue only keeps "[Image #1]": an entry of
 // it gets the photos of wherdr's record of the same message, from the server
 // (`sent`) or remembered here.
-import type { ChatItem, ClaudeQueueEntry, ClaudeScreen } from '../../shared/types'
+import type { ChatItem, ClaudeQueueEntry, ClaudeScreen, PastedSpan } from '../../shared/types'
 import type { OutboxItem } from './outbox'
 import { type QueuedPhase, queuedPhases } from '../../shared/queuedPhase'
 import { fieldHolds, photosLanded, photosOnly, uploadNames, withoutImageTags, withoutUploads } from '../../shared/queuedMatch'
@@ -80,23 +80,42 @@ export function rememberSent(paneId: string, list: OutboxItem[]): OutboxItem[] {
 // line it reads into an image: the transcript then has the text alone and
 // `images` (WHR-660). An image count does not tell photos apart (the same
 // caption with other photos would match): a photo counted as an image only
-// counts when the server confirmed it typed this very send (`receipt`:
-// Pane.delivered; a paste it is unsure of is not enough), never for photos alone.
+// counts when the server confirmed it typed this very send (`receipt` true:
+// Pane.delivered), never for photos alone. A send the server pasted but could
+// not confirm (`receipt` a PastedSpan: Pane.unconfirmed, an error after the
+// paste while the app lost the answer, WHR-858) counts too, only for a line
+// Claude wrote while that very send ran, from its paste to its end (the server
+// cuts it at the next paste into that terminal, and lists no send whose end it
+// does not know): an earlier screenshot with that caption, or a later one, is
+// another message. A paste left in Claude's field after it is not counted: it
+// stays "Not confirmed".
 // Stricter than pendingQueue's display match, since the record is then
 // deleted (useOutbox.ts outboxLanded): a false match would lose a message that
 // truly failed.
 export const LANDED_SKEW_MS = 10000
+export type Receipt = boolean | Pick<PastedSpan, 'from' | 'to'>
 const bareText = (text: string) => normText(withoutImageTags(withoutUploads(text)))
-function samePhotos(names: string[], i: ChatItem, sent: string, receipt: boolean): boolean {
+function samePhotos(names: string[], i: ChatItem, sent: string, receipt: Receipt): boolean {
   const found = uploadNames(i.text)
   if (found.some(n => !names.includes(n))) return false
-  return found.length === names.length || (receipt && Boolean(sent) && found.length + (i.images || 0) === names.length)
+  if (found.length === names.length) return true
+  const ts = Date.parse(i.ts!)
+  const counted = receipt === true || (typeof receipt === 'object' && ts >= receipt.from && ts <= receipt.to)
+  return counted && Boolean(sent) && found.length + (i.images || 0) === names.length
 }
-export function landedIn(q: Pick<OutboxItem, 'text' | 'at'>, items: ChatItem[], receipt = false): boolean {
+// A send the server refused outright ("Not sent", "Already sent at…": not
+// `lost`, not `unsure`, no receipt) was never typed: only a line written from
+// its own time counts, so the same short answer sent just before ("yes" then
+// "yes") never takes it for landed (WHR-801).
+const refused = (q: Pick<OutboxItem, 'state' | 'local' | 'lost' | 'unsure'>, receipt: Receipt) =>
+  q.state === 'failed' && Boolean(q.local) && !q.lost && !q.unsure && !receipt
+export function landedIn(q: Pick<OutboxItem, 'text' | 'at' | 'state' | 'local' | 'lost' | 'unsure'>, items: ChatItem[], receipt: Receipt = false): boolean {
   const names = uploadNames(q.text)
   const sent = bareText(q.text)
   if (!q.at || (!names.length && !sent)) return false
-  return items.some(i => i.role === 'user' && Boolean(i.ts) && Date.parse(i.ts!) >= q.at! - LANDED_SKEW_MS
+  // A read during the send may still be followed by a refusal.
+  const from = q.at - (refused(q, receipt) || (q.state === 'sending' && !receipt) ? 0 : LANDED_SKEW_MS)
+  return items.some(i => i.role === 'user' && Boolean(i.ts) && Date.parse(i.ts!) >= from
     && bareText(i.text) === sent && samePhotos(names, i, sent, receipt))
 }
 
@@ -126,6 +145,7 @@ export function pendingQueue(o: {
   items: ChatItem[]
   screen: ClaudeScreen | null
   memory?: OutboxItem[]
+  unconfirmed?: PastedSpan[]
   // Agent idle with nothing holding it back: Claude has emptied its queue.
   idle?: boolean
   // Text left in Claude's own input field (Pane.draft).
@@ -134,8 +154,14 @@ export function pendingQueue(o: {
   // Already in the conversation (the server has not noticed yet): we do not
   // show two copies. "! cmd" appears there as a command without "!" (omp:
   // also "!!cmd", "$ code").
+  // Held: not typed yet, never in the transcript. Refused or failed here: only
+  // the strict match (landedIn), since an earlier message that merely holds
+  // its text would hide it for good (WHR-801). The loose match is for a send
+  // still going or accepted, whose transcript line may carry more.
   const inChat = (q: OutboxItem) => {
-    const after = (i: ChatItem) => !q.at || !i.ts || Date.parse(i.ts) >= q.at - 10000
+    if (q.state === 'held') return false
+    if (q.local || q.state === 'failed') return landedIn(q, o.items, o.unconfirmed?.find(s => s.id === q.id))
+    const after = (i: ChatItem) => !q.at || !i.ts || Date.parse(i.ts) >= q.at - (q.state === 'sending' ? 0 : LANDED_SKEW_MS)
     if (photosOnly(q.text)) return o.items.some(i => after(i) && photosLanded(q.text, i))
     const sent = withoutUploads(q.text)
     const nb = normText(q.text.replace(/^\s*(?:!!?|\$\$?)\s*/, '')).slice(0, 60)
@@ -202,9 +228,9 @@ export function pendingQueue(o: {
       raw: q.text,
       mine: !q.id.startsWith('cc-'),
       // Held or failed on the server: never typed yet, so never "sent". Answered
-      // with no record (herdr-core types it at once, see outbox.ts settle) while
-      // the agent is idle: the agent has it, it is just not in the transcript yet.
-      phase: q.state || inAgentQueue || inInput ? 'queued' : q.settledAt && o.idle && !o.screen && !q.id.startsWith('cc-') ? 'sent' : phases[i]!,
+      // with no record (herdr-core types it at once, see outbox.ts settle):
+      // sent, unless the agent's own queue or input still has it.
+      phase: q.state || inAgentQueue || inInput ? 'queued' : q.settledAt && phases[i] !== 'running' ? 'sent' : phases[i]!,
       state: q.state || null,
       ...(q.local ? { local: true } : {}),
       ...(q.lost ? { lost: true } : {}),
@@ -231,6 +257,7 @@ export const inputShown = (list: Pick<PendingMessage, 'raw' | 'inInput' | 'state
 // What a waiting message is waiting on (see waitingOn in ChatView.vue).
 export type WaitingOn = 'stopped' | 'question' | 'working' | 'sending' | 'installing'
 export type PendingLabel =
+  | { kind: 'sent' }
   | { kind: 'sending' }
   | { kind: 'stopped' }
   | { kind: 'installing' }
@@ -239,17 +266,15 @@ export type PendingLabel =
   | { kind: 'queued' }
   | { kind: 'input' }
 
-// The tag under a waiting message: only what the app knows (WHR-471). Until
-// the message is in the agent's transcript (then it is no longer waiting), it
-// is "sending", whatever the server's send call returned or the screen shows:
-// never "read". A message the agent holds in its own queue says so (read from
+// "Sent" confirms delivery, never that the agent read it. A message the
+// agent holds in its own queue says so (read from
 // its transcript queue). Left in the agent's input field: "sending" while the
 // server still submits it (`serverSending`, Pane.sending: its Enters), "Not
 // sent" only once the server is done and it is still there.
 export function pendingLabel(q: Pick<PendingMessage, 'phase' | 'state' | 'inAgentQueue' | 'inInput'>, waitFor: WaitingOn, agent: string | null | undefined, serverSending = false): PendingLabel {
   if (q.state === 'sending') return { kind: 'sending' }
   if (q.inInput) return serverSending ? { kind: 'sending' } : { kind: 'input' }
-  if (q.phase === 'sent' && !q.inAgentQueue) return { kind: 'sending' }
+  if (q.phase === 'sent' && !q.inAgentQueue) return { kind: 'sent' }
   if (waitFor === 'stopped') return { kind: 'stopped' }
   if (waitFor === 'installing') return { kind: 'installing' }
   if (waitFor === 'question') return { kind: 'question' }

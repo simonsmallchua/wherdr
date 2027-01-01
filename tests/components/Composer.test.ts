@@ -9,7 +9,7 @@ import { UApp } from '#components'
 import Composer from '~/components/Composer.vue'
 import { coarse, eventsOpen } from '~/composables/useHerdr'
 import { kbOpen } from '~/composables/useViewport'
-import { outboxFor } from '~/composables/useOutbox'
+import { claimSend, outboxFor } from '~/composables/useOutbox'
 import type { Pane } from '#shared/types'
 
 // An agent kind without a model picker: the test stays on the field and the send button.
@@ -131,6 +131,8 @@ describe('Composer send', () => {
     await w.find('button.prompt-send').trigger('click')
     await vi.waitFor(() => expect((field.element as HTMLTextAreaElement).value).toBe('Fix the cache'))
     expect(outboxFor('w1:tb')).toEqual([])
+    // Sent again at once: never refused as "Already sent" (WHR-801).
+    expect(claimSend('w1:tb', 'Fix the cache')).toBe(true)
     w.unmount()
   })
 

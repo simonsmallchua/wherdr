@@ -132,6 +132,9 @@ export interface CoreDraft {
   lines: number
 }
 
+// A send the server pasted, from its paste (`from`) to its end (`to`), ms.
+export interface PastedSpan { id: string, from: number, to: number }
+
 export interface Pane {
   coreAddress?: string // Authoritative hc address; interface IDs are presentation only.
   coreCreated?: number
@@ -179,6 +182,8 @@ export interface Pane {
   queued?: QueuedMessage[]
   // Ids of the app's messages the server typed there lately (server/utils/delivered.ts).
   delivered?: string[]
+  // Pasted but not confirmed, with the interval in which the agent may have taken it.
+  unconfirmed?: PastedSpan[]
   prompt?: Choices
   // Live wait in this pane, independent of the account-wide quota gauges.
   usageLimit?: UsageLimit

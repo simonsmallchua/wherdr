@@ -190,6 +190,33 @@ test('core smoke: home, conversation attach and key bar, terminal attach', async
     await expect(reply).toBeVisible()
     await expect(page.locator('.interactive-terminal')).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath('devin-idle-computer.png') })
+
+    // Lose the HTTP answer *after* the server typed it. With live receipts
+    // delayed too and the read inconclusive, Retry must reuse the original ID.
+    holding = true
+    const ids: string[] = []
+    await page.route('**/api/prompt', async (route) => {
+      ids.push(route.request().postDataJSON().client_id)
+      if (ids.length > 1) return route.continue()
+      const accepted = await route.fetch()
+      expect(accepted.ok()).toBe(true)
+      await route.abort('connectionreset')
+    })
+    const checked: (string | null)[] = []
+    await page.route('**/api/delivery?*', (route) => {
+      checked.push(new URL(route.request().url()).searchParams.get('client_id'))
+      return route.fulfill({ json: { delivery: 'unknown', reply: 'unknown' } })
+    })
+    const text = 'Review the latest change'
+    await page.locator('textarea:visible').first().fill(text)
+    await page.locator('button.prompt-send:visible').click()
+    const tag = page.locator('.queued-tag')
+    await expect(tag).toContainText('Not confirmed')
+    await tag.getByRole('button', { name: 'Retry' }).click()
+    await expect(tag).toHaveText('Sent')
+    expect(ids).toEqual([expect.stringMatching(/^w-/), ids[0]])
+    expect(checked).toEqual([ids[0]])
+    expect(core.calls.filter(c => c.method === 'terminal.send').map(c => c.params.text)).toEqual([text])
   } finally {
     await core.stop()
   }

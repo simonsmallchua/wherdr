@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { getQuery, getRequestHeader, readBody, sendNoContent, setResponseHeader } from 'h3'
 import BoardView from '~/components/BoardView.vue'
-import { herdrState } from '~/composables/useHerdr'
+import { connecting, herdrState, netDown } from '~/composables/useHerdr'
 import { answerConfirm, confirmState, menuState } from '~/composables/useUi'
 import { boardColumns, cardOf, type Board } from '#shared/pm/board'
 import { boardTagPart, summaryOf } from '#shared/pm/boardSummary'
@@ -121,6 +121,34 @@ it('going back to the board paints its last cards before the read answers', asyn
     expect(w.get('[data-testid="board-loading"]').text()).toContain('Loading')
   }
   finally { hang = false }
+})
+
+it('marks old cards through a reconnect until both summaries are current', async () => {
+  const w = await mount()
+  vi.useFakeTimers()
+  try {
+    netDown.value = true
+    await nextTick()
+    expect(w.text()).toContain('Offline')
+    connecting.value = true
+    netDown.value = false
+    await vi.advanceTimersByTimeAsync(550)
+    expect(w.text()).toContain('Showing older cards')
+    doneHang = true
+    boardAsks.length = 0
+    connecting.value = false
+    await vi.advanceTimersByTimeAsync(50)
+    expect(boardAsks).toContain('summary:done')
+    expect(w.text()).toContain('Updating board')
+    expect(w.text()).not.toContain('Up to date')
+    doneHang = false
+    taskSheetTick.value++
+    await vi.advanceTimersByTimeAsync(50)
+    expect(w.text()).toContain('Up to date')
+  } finally {
+    netDown.value = connecting.value = false
+    vi.useRealTimers()
+  }
 })
 
 it('a poll tick skips while the board read is in flight', async () => {

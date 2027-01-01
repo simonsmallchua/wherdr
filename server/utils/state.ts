@@ -41,7 +41,7 @@ import { shownTaskId } from '../../shared/pm/projectKey'
 import { isLoginPrompt, LABEL } from '../../shared/pm/run'
 import { cleanTitle } from '../../shared/paneTitle'
 import { createHeld, heldFile } from './coreHeld'
-import { coreInputDeps, coreSend } from './coreInput'
+import { coreInputDeps, coreSend, isSending } from './coreInput'
 import { onSubmittingChange } from './submitting'
 
 const fsp = fs.promises
@@ -230,6 +230,8 @@ export async function poll() {
   for (const p of current.panes) {
     const ids = p.coreAddress ? deliveredMemory().ids(p.coreAddress) : []
     if (ids.length) p.delivered = ids
+    const pasted = p.coreAddress ? deliveredMemory().pasted(p.coreAddress, isSending) : []
+    if (pasted.length) p.unconfirmed = pasted
   }
   const coreStatus = new Map(current.panes.map(p => [p.id, p.status]))
   await coreScreens().enrich(current.panes).catch(() => {})

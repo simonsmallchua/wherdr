@@ -88,8 +88,6 @@ const savedAt = ref<number | null>(null)
 const readOnly = computed(() => offlineView.value || paneStale(props.pane))
 // A Command Code end kept on this device may show: offline, or until the live state is in.
 const copyAllowed = computed(() => readOnly.value || connecting.value)
-// The end kept on this device, still not read again after 600 ms: "Read at" over the list.
-const cachedTag = useDelayedFlag(computed(() => savedAt.value !== null && !readOnly.value && !netDown.value && !connecting.value), 600, 0)
 // Nothing kept and the end still loading: its shapes, after 300 ms (ChatSkeleton).
 const skeleton = useDelayedFlag(computed(() => !rendered.value && !unavailable.value && !loadError.value))
 // The conversation belongs to one process identity: the same id showing
@@ -546,8 +544,6 @@ async function loadStep(current: () => boolean): Promise<boolean> {
         if (!m.clear) return false
       }
       resetChat(r.reason || 'unsupported')
-      // No conversation to check: a message sending at the reload goes back to its field.
-      outboxLanded(pane, [])
       integration.value = r.reason === 'no_integration' ? r.integration || null : null
       // Conversation opened before its first reply: that reply is new.
       synced = true
@@ -560,7 +556,10 @@ async function loadStep(current: () => boolean): Promise<boolean> {
     // The transcript as it was at `startedAt`: sent messages it lacks may go (see utils/outbox.ts).
     if (!ready) outboxRead(pane, startedAt)
     if (misses.value.misses || misses.value.errors) misses.value = noMisses()
-    if (r.unchanged) return false
+    if (r.unchanged) {
+      if (!r.stale && !ready) refreshed()
+      return false
+    }
     savedAt.value = null
     // New session (/clear, new agent), or a bottom read from another byte:
     // we start again from the bottom (utils/chatTail.ts), keeping what is
@@ -607,6 +606,7 @@ async function loadStep(current: () => boolean): Promise<boolean> {
     outboxLanded(pane, items.value)
     // Paint the prepared tail first, then revalidate using its token and cursor.
     if (ready) return true
+    if (!r.stale) refreshed()
   } catch (err) {
     if (stale()) return false
     if (!items.value.length) loadError.value = (err as Error).name === 'TimeoutError'
@@ -617,6 +617,13 @@ async function loadStep(current: () => boolean): Promise<boolean> {
 }
 const tailLoader = createTailLoader(loadStep)
 const loadChat = tailLoader.load
+function replaceRead() {
+  tailLoader.invalidate()
+  loadChat()
+}
+const { refreshing, refreshed } = useViewRefresh(() => {
+  if (!document.hidden) replaceRead()
+})
 // Another conversation in the same spot: its end kept on this device is not a
 // copy of the one now shown, and what scroll position was saved belongs to the
 // one we are leaving. Everything reloads — including what the pane-id watcher
@@ -708,17 +715,18 @@ onMounted(() => {
   // The network at once, the kept end alongside (shown only if it comes first).
   Promise.all([loadChat(), restoreChat()]).then(jumpToResult)
 })
-watch(pageVisible, (v) => { if (v) loadChat() })
-// The live connection is back: a read sent before it (the phone just woke, its
-// network still down) may hang until its deadline, so a new one replaces it. Not
-// the app's first connection, nor the first read of a conversation.
+watch(pageVisible, (v) => {
+  if (!v || connecting.value || reconnecting.value || netDown.value) return
+  if (refreshing.value) replaceRead()
+  else loadChat()
+})
+// A socket replaced without a visible outage can still leave a hung read.
+// During recovery useViewRefresh already replaces it, after the live state.
 let linked = eventsOpen.value && !offlineView.value
 watch(() => eventsOpen.value && !offlineView.value, (live) => {
   if (!live) return
   if (!linked) { linked = true; return }
-  if (document.hidden || chat.value.tailStart === null) return
-  tailLoader.invalidate()
-  loadChat()
+  if (!refreshing.value && !document.hidden && chat.value.tailStart !== null) replaceRead()
 })
 
 // ------------------------------------------------------------ rendu
@@ -1791,13 +1799,13 @@ function liveScreen(): ClaudeScreen | null {
 const liveShell = computed(() => (screen.value && screen.value.shell) || null)
 const queuedList = computed<ReturnType<typeof queuedNow>>(old => keepIfSame(old, queuedNow()))
 function queuedNow() {
-  const mine = withOutbox([], readOnly.value ? [] : props.localQueued)
+  const mine = withOutbox([], props.localQueued)
   const memory = rememberSent(paneId.value, mine)
   const replies = blocks.value.filter(b => b.k === 'assistant')
   // Agent idle, nothing holding it: Claude's own queue is empty by now.
   const idle = waitFor.value === 'sending'
   // A wake or card note waiting in Claude's queue is never a bubble: a small row (queuedNotes).
-  return pendingQueue({ mine, claude: chat.value.queue || [], items: items.value, screen: screen.value, memory, idle, input: props.pane.draft?.text }).map((q) => {
+  return pendingQueue({ mine, claude: chat.value.queue || [], items: items.value, screen: screen.value, memory, idle, input: props.pane.draft?.text, unconfirmed: props.pane.unconfirmed }).map((q) => {
     const { text, files } = userMessageParts(q.raw)
     const parsed = parseReply(text)
     return {
@@ -1811,7 +1819,9 @@ function queuedNow() {
     }
   })
 }
-const queuedBubbles = computed(() => queuedList.value.filter(q => !q.note))
+const queuedBubbles = computed(() => queuedList.value.filter(q => !q.note && q.phase !== 'running'))
+// The bubble already shows this paste while Claude submits it (WHR-867).
+const unsentHere = computed(() => !readOnly.value && hasDraft.value && !(props.pane.sending && inputShown(queuedList.value, props.pane.draft?.text)))
 // An answer of a `choices` card on its way, or cancelled: the card follows (syncChoices).
 watch([() => queuedBubbles.value.map(q => q.raw).join('\0'), connecting, readOnly], () => nextTick(syncChoices), { flush: 'post' })
 // wherdr's own notes in Claude's queue (a card's outcome, a wake), tagged like
@@ -1822,20 +1832,23 @@ const queuedNotes = computed(() => queuedList.value.filter(q => q.note))
 const pendingParts = (q: { body: string }) => [{ type: 'text' as const, text: q.body || ' ' }]
 // A message the server never got: "Cancel" puts the app's copy back into the
 // field, "Retry" sends it again.
+// Its text back in the field, free to go again at once (never "Already sent").
 function cancelQueued(q: { id: string, raw: string }) {
-  restoreDraft(useDraft(props.pane.id), outboxDrop(props.pane.id, q.id) || q.raw)
+  const text = outboxDrop(props.pane.id, q.id) || q.raw
+  releaseSend(props.pane.id, text)
+  restoreDraft(useDraft(props.pane.id), text)
   emit('restored')
 }
 const retrying = ref<string | null>(null)
 // "Send anyway" for a message refused as already sent (its `repeatAt`).
 async function retryQueued(q: { id: string, repeatAt?: number }) {
-  if (retrying.value || connecting.value) return
+  if (retrying.value || connecting.value || readOnly.value) return
   retrying.value = q.id
   haptic()
   try {
     await outboxRetry(props.pane, props.pane.id, q.id, Boolean(q.repeatAt))
   } catch (err) {
-    toast((err as Error).message, true)
+    reportSendError(err)
   } finally {
     retrying.value = null
   }
@@ -1845,8 +1858,7 @@ const failedLabel = (q: { lost?: boolean, repeatAt?: number }) => (q.repeatAt ? 
 function queuedLabel(q: Pick<PendingMessage, 'phase' | 'state' | 'inAgentQueue' | 'inInput' | 'raw'>) {
   const l = pendingLabel(q, waitFor.value, props.pane.agent, props.pane.sending)
   switch (l.kind) {
-    // Not in the transcript yet: on its way, never "read" (WHR-471); a photo
-    // the server still waits on to become an image says so (WHR-454).
+    case 'sent': return t('Sent')
     case 'sending': return uploadNames(q.raw).length && (q.state === 'sending' || props.pane.sending) ? t('Sending… adding the photo') : t('Sending…')
     case 'input': return t('Not sent yet · waiting in the agent’s input')
     case 'stopped': return t('Queued · ') + t('agent stopped')
@@ -2282,11 +2294,9 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
   </div>
 
   <div class="chat-wrap" data-wherdr="conversation">
-    <OfflineNote v-if="readOnly || netDown" :label="readOnly ? t('Offline reading') : undefined" :at="savedAt" />
-    <OfflineNote v-else-if="isStale(misses) && !connecting" :label="t('Conversation not up to date — reconnecting…')" />
-    <ConnectingTag />
-    <!-- The end kept on this device while the network is slow to answer: said, over the list (nothing moves). -->
-    <span v-if="cachedTag && savedAt" class="cached-tag chat-cached" role="status">{{ tl(`Read at ${fmtTime(savedAt)}`, `Lu à ${fmtTime(savedAt)}`) }}</span>
+    <OfflineNote v-if="readOnly || netDown" :label="t('Offline reading')" :at="savedAt" />
+    <ConnectingTag v-if="!unavailable && !loadError" view="conversation" :kept="rendered" :offline="readOnly" :refreshing="refreshing"
+      :stale="isStale(misses)" :loading="savedAt !== null" />
     <div ref="box" class="chat" @scroll.passive="onScroll" @wheel.passive="onUserScroll" @touchmove.passive="onUserScroll" @pointerdown="onPointerDown" @click.capture="onJump">
       <!-- Opened at its end or its saved place by apply(), not by the component: its own scroll to the
            bottom 100 ms after mounting lost the saved place. -->
@@ -2619,11 +2629,11 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
             <UIcon name="i-lucide-reply" /><span>{{ t('Reply') }}</span>
           </button>
         </Teleport>
-        <div v-if="queuedList.length || liveRun || (!readOnly && hasDraft)" class="queued-list">
+        <div v-if="queuedList.length || liveRun || unsentHere" class="queued-list">
           <!-- "!" command running: live output read from the screen. Messages sent meanwhile go under it. -->
           <ChatShellRun v-if="liveRun && liveRunAt === null" :tool="liveRun" :agent="agent" live />
-          <!-- Already sent (visible as sent on screen), not yet in the transcript. -->
-          <div v-for="q in queuedBubbles.filter(x => x.phase === 'sent')" :key="q.id" class="msg-user-wrap">
+          <!-- Keep the same bubble and photos through Sending, Sent and Retry. -->
+          <div v-for="q in queuedBubbles" :key="q.id" class="msg-user-wrap">
             <button v-if="q.reply" type="button" class="msg-quote" :aria-label="t('Show original message')" @click="gotoOrigin(q.origin)">
               <UIcon name="i-lucide-corner-left-up" class="msg-quote-time" /><span class="msg-quote-time">{{ q.reply.time }}</span><span class="msg-quote-text">{{ q.reply.excerpt }}</span>
             </button>
@@ -2631,25 +2641,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
             <UChatMessage
               :id="`q:${q.id}`" role="user" side="right" variant="soft"
               :parts="pendingParts(q)"
-              :ui="pendingUi(`msg msg-user msg-pending sent${sentSplit(q.body, q.pasted).text ? '' : ' msg-no-text'}`)"
-            >
-              <template #content>
-                <UserText :text="q.body" :pasted="q.pasted" />
-              </template>
-            </UChatMessage>
-            <div class="queued-tag sent" :role="queuedSending(q) ? 'status' : undefined">
-              <UIcon :name="queuedSending(q) ? 'i-lucide-loader-circle' : 'i-lucide-clock'" :class="{ spin: queuedSending(q) }" /><span>{{ queuedLabel(q) }}</span>
-            </div>
-          </div>
-          <div v-for="q in queuedBubbles.filter(x => x.phase === 'queued')" :key="q.id" class="msg-user-wrap">
-            <button v-if="q.reply" type="button" class="msg-quote" :aria-label="t('Show original message')" @click="gotoOrigin(q.origin)">
-              <UIcon name="i-lucide-corner-left-up" class="msg-quote-time" /><span class="msg-quote-time">{{ q.reply.time }}</span><span class="msg-quote-text">{{ q.reply.excerpt }}</span>
-            </button>
-            <MsgAttachments :srcs="q.srcs" :files="q.files" :text="q.body" :pasted="q.pasted" :missing="q.missing" @file="openPathMenu" />
-            <UChatMessage
-              :id="`q:${q.id}`" role="user" side="right" variant="soft"
-              :parts="pendingParts(q)"
-              :ui="pendingUi(`msg msg-user msg-pending queued${sentSplit(q.body, q.pasted).text ? '' : ' msg-no-text'}`)"
+              :ui="pendingUi(`msg msg-user msg-pending ${q.phase}${sentSplit(q.body, q.pasted).text ? '' : ' msg-no-text'}`)"
             >
               <template #content>
                 <UserText :text="q.body" :pasted="q.pasted" />
@@ -2657,15 +2649,15 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
             </UChatMessage>
             <div v-if="q.state === 'failed' && !q.inInput" class="queued-tag failed" role="alert">
               <UIcon name="i-lucide-circle-alert" /><span>{{ failedLabel(q) }}</span>
-              <button type="button" class="queued-cancel" :disabled="Boolean(retrying) || connecting" @click="retryQueued(q)">
+              <button type="button" class="queued-cancel" :disabled="Boolean(retrying) || connecting || readOnly" @click="retryQueued(q)">
                 <UIcon :name="retrying === q.id ? 'i-lucide-loader-circle' : q.repeatAt ? 'i-lucide-send' : 'i-lucide-rotate-cw'" :class="{ spin: retrying === q.id }" />{{ q.repeatAt ? tl('Send anyway') : t('Retry') }}
               </button>
               <button type="button" class="queued-cancel" @click="cancelQueued(q)">
                 <UIcon name="i-lucide-undo-2" />{{ t('Cancel') }}
               </button>
             </div>
-            <div v-else class="queued-tag" :role="queuedSending(q) ? 'status' : undefined">
-              <UIcon :name="queuedSending(q) ? 'i-lucide-loader-circle' : 'i-lucide-clock'" :class="{ spin: queuedSending(q) }" /><span>{{ queuedLabel(q) }}</span>
+            <div v-else class="queued-tag" :class="{ sent: q.phase === 'sent' }" role="status">
+              <UIcon :name="queuedSending(q) ? 'i-lucide-loader-circle' : q.phase === 'sent' ? 'i-lucide-check' : 'i-lucide-clock'" :class="{ spin: queuedSending(q) }" /><span>{{ queuedLabel(q) }}</span>
             </div>
           </div>
           <div v-for="q in queuedNotes" :key="q.id" class="wake card-note queued-note" data-testid="queued-note">
@@ -2676,7 +2668,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
             </div>
           </div>
           <!-- herdr-core: text left unsent in Claude's own input box, Claude's queue. -->
-          <UnsentInput v-if="!readOnly && hasDraft" :pane="unsentPane" :shown="inputShown(queuedList, pane.draft?.text)" />
+          <UnsentInput v-if="unsentHere" :pane="unsentPane" :shown="inputShown(queuedList, pane.draft?.text)" />
           <CodexRestartCard v-if="!readOnly && pane.stopped" :pane-id="pane.id" />
         </div>
 
@@ -2693,3 +2685,10 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
     </AppSheet>
   </div>
 </template>
+
+<style scoped>
+.queued-tag .queued-cancel { min-height: 44px; min-width: 44px; }
+@media (prefers-reduced-motion: no-preference) {
+  .queued-list :deep(.msg-bubble), .queued-list :deep(.msg-atts) { transition: background-color .15s, border-color .15s, opacity .15s; }
+}
+</style>

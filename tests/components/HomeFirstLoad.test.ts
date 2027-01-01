@@ -5,7 +5,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import HomeView from '~/components/HomeView.vue'
-import { cachedAt, connecting, eventsOpen, herdrState } from '~/composables/useHerdr'
+import { cachedAt, connecting, eventsOpen, herdrState, netDown, reconnecting } from '~/composables/useHerdr'
 import { coordinators, loadCoordinators } from '~/composables/useCoordinators'
 import { homeFirstLoad, homeListReady } from '~/composables/useHomeLoad'
 import type { Pane } from '#shared/types'
@@ -32,6 +32,8 @@ afterEach(() => {
   homeListReady.value = false
   cachedAt.value = null
   connecting.value = false
+  reconnecting.value = false
+  netDown.value = false
   coordinatorsFail = false
   Object.assign(homeFirstLoad, { alfred: 'pending', coordinators: 'pending', handle: 'pending', agents: 'pending', quotas: 'pending' })
 })
@@ -75,6 +77,21 @@ it('shows skeletons until every section is read, then the whole list at once, an
   await open('coordinators')
   await refresh
   w.unmount()
+})
+
+it('Retry keeps the offline list visible even before the reconnect label appears', async () => {
+  cachedAt.value = Date.now()
+  netDown.value = true
+  const w = await home()
+  try {
+    const sections = w.get('[data-testid="home-sections"]').element as HTMLElement
+    expect(sections.style.display).not.toBe('none')
+    netDown.value = false
+    connecting.value = reconnecting.value = true
+    await w.vm.$nextTick()
+    expect(sections.style.display).not.toBe('none')
+    expect(w.get('.home-top').text()).not.toMatch(/reconnecting/i)
+  } finally { w.unmount() }
 })
 
 // Opened on a slow network: the agents kept on this device, once "Connecting…" shows.

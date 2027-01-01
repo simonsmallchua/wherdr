@@ -30,6 +30,7 @@ function retry() {
   opening.value = true
   load()
 }
+const loadFailed = ref(false)
 // The filters, also from an in-app link (/board?project=CO&tag=ui,
 // shared/appLinks.ts), read again when the board is already open.
 const route = useRoute()
@@ -61,6 +62,7 @@ watch(() => route.query.task, (id) => { if (typeof id === 'string') open.value =
 
 let reading = 0 // board reads in flight
 let latest = 0 // the newest read: an older one answering late (a poll's, before a delete) is dropped
+const { refreshing, refreshed } = useViewRefresh(load)
 let stored: { active?: BoardSummary, done?: SummaryCard[] } = {} // what this view stored last
 async function load() {
   const n = ++latest
@@ -68,15 +70,21 @@ async function load() {
   try {
     const a = await api<BoardSummary>('/api/pm/board?view=summary&cards=active')
     if (n !== latest) return
-    active.value = a; error.value = ''; loadCoordinators()
+    active.value = a; error.value = ''; loadFailed.value = false; loadCoordinators()
     await nextTick()
     const d = (await api<BoardSummary>('/api/pm/board?view=summary&cards=done')).cards
     if (n !== latest) return
     // An unchanged read (304) returns the same objects: nothing to store again.
     if (active.value !== stored.active || d !== stored.done) storeBoard(stored = { active: active.value!, done: d })
     done.value = d
+    refreshed()
   }
-  catch (e) { if (n === latest) error.value = (e as Error).message }
+  catch (e) {
+    if (n === latest) {
+      loadFailed.value = true
+      error.value = (e as Error).message
+    }
+  }
   finally {
     reading--
     if (n === latest) opening.value = false
@@ -241,10 +249,13 @@ const toReview = computed(() => (data.value?.cards ?? []).filter(c => reviewWait
       <UButton icon="i-lucide-server" color="neutral" variant="ghost" size="lg" class="icon-btn" :to="machinesLink" :aria-label="tl('Machines')" :title="tl('Machines')" data-testid="board-machines" />
       <CoordinatorButton v-if="coordinator" :c="coordinator" open />
     </header>
+    <OfflineNote v-if="netDown" :label="data ? t('Offline · Showing older cards') : t('Offline')" />
+    <ConnectingTag view="board" :kept="!!data" :refreshing="refreshing" />
     <div class="board-body">
     <label v-if="workspace" class="board-unfold muted"><USwitch v-model="unfold" size="lg" data-testid="board-unfold" />{{ tl('Sub-tasks in their columns too') }}</label>
-    <p v-if="error" class="error board-note">{{ error }} <UButton v-if="!data" color="neutral" variant="link" @click="retry">{{ t('Try again') }}</UButton></p>
-    <p v-else-if="opening" class="muted board-note board-loading" role="status" data-testid="board-loading">
+    <p v-if="error && !netDown" class="error board-note">{{ error }} <UButton v-if="loadFailed" color="neutral" variant="link" @click="retry">{{ t('Try again') }}</UButton></p>
+    <!-- The connection status speaks for a disrupted read. -->
+    <p v-else-if="opening && !refreshing" class="muted board-note board-loading" role="status" data-testid="board-loading">
       <UIcon name="i-lucide-loader-circle" class="spin" aria-hidden="true" />{{ t('Loading board…') }}
     </p>
     <p v-else-if="data && !data.cards.length" class="muted board-note">{{ tl('No task yet.', 'Aucune tâche pour l’instant.') }}</p>
@@ -328,7 +339,9 @@ const toReview = computed(() => (data.value?.cards ?? []).filter(c => reviewWait
 }
 .board-top :deep(.board-select) { min-width: 0; flex: 0 1 auto; }
 .board-note { padding: 12px 16px; }
-.board-loading { display: flex; align-items: center; gap: 8px; }
+/* A short read says nothing and moves nothing: the line takes its room after 300 ms. */
+.board-loading { display: flex; align-items: center; gap: 8px; animation: board-late 0s .3s backwards; }
+@keyframes board-late { from { height: 0; padding-block: 0; overflow: hidden; opacity: 0; } }
 .board-unfold { flex: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-bottom: 1px solid var(--line); font-size: 13px; cursor: pointer; }
 .board-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
 .board-lanes { flex: 1 0 auto; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; padding-bottom: var(--safe-bottom, 0px); }

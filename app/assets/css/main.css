@@ -2714,7 +2714,7 @@ body.kb .composer { padding-bottom: 8px; }
 .offline-note-text { flex: 1; min-width: 0; }
 .offline-retry { position: relative; flex: none; margin: -4px -4px -4px 0; padding: 5px 9px; border: 1px solid color-mix(in srgb, var(--ochre) 45%, transparent); color: inherit; font: inherit; letter-spacing: .1em; cursor: pointer; } /* overflow-safe: .offline-note has 14px side padding */
 .offline-retry:hover { background: color-mix(in srgb, var(--ochre) 14%, transparent); }
-.offline-retry::before { content: ''; position: absolute; inset: -8px -6px; }
+.offline-retry::before { content: ''; position: absolute; inset: -10px -6px; }
 .home-offline { margin: 0 0 16px; border: 1px solid var(--line); }
 .offline-terminal { flex: 1; justify-content: center; }
 .offline-image { display: flex; width: 100px; min-height: 74px; align-items: center; justify-content: center; padding: 8px; border: 1px solid var(--line); color: var(--text-3); background: var(--bg-2); font: 600 9px/1.4 var(--mono); letter-spacing: .05em; text-transform: uppercase; text-align: center; }

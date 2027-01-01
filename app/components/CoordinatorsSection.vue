@@ -85,6 +85,11 @@ async function run(c: CoordinatorView, fn: () => Promise<unknown>) {
   catch (e) { showError(c, e) }
   finally { busy.value = '' }
 }
+const sendAgain = (c: CoordinatorView) => run(c, async () => {
+  const r = await api<{ queued: number, unconfirmed?: number }>('/api/pm/coordinator-start', { project: c.project, resend: true })
+  if (!r.queued && r.unconfirmed) error.value = tl('Still not confirmed: read its conversation before writing it again. Nothing was sent.')
+  await loadCoordinators()
+})
 // A failed start is said on its row, not a second time under the list.
 const showError = (c: CoordinatorView, e: unknown) => {
   const message = (e as Error).message
@@ -127,7 +132,7 @@ const sub = (c: CoordinatorView) => {
   const program = kindLabel((c.ran ?? coordinatorAgent(c))?.program)
   if (!p && startError(c)) return `${tl('Did not start')}: ${startError(c)}`
   if (p && paneOfflineLabel(p)) return paneOfflineLabel(p)
-  if (c.undelivered) return tl('First message not delivered: Send again in its menu')
+  if (c.undelivered) return c.undelivered.unsure ? tl('First message not confirmed: Check delivery in its menu') : tl('First message not delivered: Send again in its menu')
   if (p) return `${program} · ${statusLabel(p)}`
   if (coordinatorStopped(c)) return `${program} · ${c.idleStopped ? tl('Stopped while idle') : tl('Stopped')}`
   return `${program} · ${tl('Not started')}`
@@ -190,8 +195,8 @@ const menu = (c: CoordinatorView) => (): MenuItem[] => {
   const p = coordinatorPane(c)
   return [
     // Its first message never reached its session (coordinatorFirst.ts): typed again once it is
-    // ready; its session ended: a new conversation that gets it.
-    ...(c.undelivered ? [{ label: tl('Send again'), icon: 'i-lucide-send', run: () => run(c, async () => { await api('/api/pm/coordinator-start', { project: c.project, resend: true }); await loadCoordinators() }) }, { kind: 'separator' as const }] : []),
+    // ready; its session ended: a new conversation that gets it. Maybe typed: only looked for.
+    ...(c.undelivered ? [{ ...(c.undelivered.unsure ? { label: tl('Check delivery'), icon: 'i-lucide-search-check' } : { label: tl('Send again'), icon: 'i-lucide-send' }), run: () => sendAgain(c) }, { kind: 'separator' as const }] : []),
     ...coordinatorPlaceItems(c),
     { kind: 'separator' },
     { label: t('Rename…'), icon: 'i-lucide-pencil', run: () => startRename(c) },

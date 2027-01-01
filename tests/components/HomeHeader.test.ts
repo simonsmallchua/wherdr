@@ -4,7 +4,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import HomeView from '~/components/HomeView.vue'
-import { connecting, eventsOpen, herdrState, netDown } from '~/composables/useHerdr'
+import { connecting, eventsOpen, herdrState, netDown, reconnecting } from '~/composables/useHerdr'
+import { homeListReady } from '~/composables/useHomeLoad'
 import { machineBarOn } from '~/composables/useMachineBar'
 import { newAgentMachine, newAgentOpen } from '~/composables/useUi'
 import type { MachineInfo, Pane } from '#shared/types'
@@ -74,6 +75,31 @@ describe('home list header', () => {
       await vi.waitFor(() => expect(w.find('.home-top').text()).toMatch(/offline/i))
       expect(w.find('.state-away').text()).toMatch(/offline/i)
     } finally { connecting.value = false; netDown.value = false; w.unmount() }
+  })
+
+  it('a short cut is silent; a visible reconnect gives way to a brief confirmation', async () => {
+    const w = await mountHome()
+    const label = () => w.get('.home-top .eyebrow').text()
+    homeListReady.value = true
+    vi.useFakeTimers()
+    try {
+      reconnecting.value = true
+      await vi.advanceTimersByTimeAsync(200)
+      expect(label()).toBe('wherdr v3')
+      reconnecting.value = false
+      await vi.advanceTimersByTimeAsync(600)
+      expect(label()).toBe('wherdr v3')
+
+      reconnecting.value = true
+      await vi.advanceTimersByTimeAsync(600)
+      expect(label()).toContain('Reconnecting…')
+      expect(label()).toContain('Not up to date')
+      reconnecting.value = false
+      await vi.advanceTimersByTimeAsync(100)
+      expect(label()).toBe('Up to date')
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(label()).toBe('wherdr v3')
+    } finally { w.unmount(); reconnecting.value = false; homeListReady.value = false; vi.useRealTimers() }
   })
 
   it('an offline machine gets one line with Reconnect', async () => {

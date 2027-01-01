@@ -237,7 +237,9 @@ Claude Code, Codex, Devin, Command Code, Antigravity and Hermes Agent terminals 
   the whole list lines up with the running jobs, else nothing is pressed. It never kills a process: when Claude is working, text waits in its
   field or its list does not show that job, nothing is pressed and the sheet says to use the
   Terminal tab. Other agents show no such line.
-- **Composer**: send messages while the agent works (queued: the agent's own queue when it takes
+- **Composer**: a reply appears immediately as **Sending…**. **Sent** means it went through,
+  not that the agent has read it. **Not sent** keeps the message with **Retry** and **Cancel**.
+  Send messages while the agent works (queued: the agent's own queue when it takes
   them, else held by wherdr and sent when the turn ends; a matching Retry from any device uses the
   existing send while it runs or its receipt while retained. A send whose answer was lost reads **Not confirmed**,
   and a message with photos or a long text already sent there asks first, **Already sent at

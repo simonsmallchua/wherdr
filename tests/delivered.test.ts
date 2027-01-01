@@ -33,6 +33,31 @@ describe('delivered: the server memory of what it typed', () => {
     expect(again.sentAt('m/t1', LONG)).toBeUndefined()
   })
 
+  it('lists the sends pasted with no receipt, once over, from their paste to their end or the next paste', () => {
+    let now = T0
+    const mem = createDelivered(memoryStore(), () => now)
+    // Restart mid-send (no end known): never listed.
+    mem.begin('m/t1', 'w-d', 'restart mid-send')
+    now = T0 + 1000
+    mem.begin('m/t1', 'w-a', 'look')
+    now = T0 + 30_000
+    mem.end('w-a')
+    // No margin after its end: a screenshot typed in the terminal a second later is another message.
+    expect(mem.pasted('m/t1')).toEqual([{ id: 'w-a', from: T0 + 1000, to: T0 + 30_000 }])
+    // Any later paste noted before its end cuts the span, receipt or not.
+    now = T0 + 20_000
+    mem.begin('m/t1', 'w-c', 'next')
+    now = T0 + 40_000
+    mem.record('m/t1', 'w-c', 'next')
+    expect(mem.pasted('m/t1')).toEqual([{ id: 'w-a', from: T0 + 1000, to: T0 + 20_000 }])
+    // Still running: not yet.
+    mem.begin('m/t1', 'w-b', 'look again')
+    mem.end('w-b')
+    expect(mem.pasted('m/t1', id => id === 'w-b').map(s => s.id)).toEqual(['w-a'])
+    expect(mem.pasted('m/t2')).toEqual([])
+    expect(mem.ids('m/t1')).toEqual(['w-c'])
+  })
+
   it('stays bounded, the oldest go first', () => {
     const mem = createDelivered(memoryStore(), () => T0)
     for (let i = 0; i <= DELIVERED_MAX; i++) mem.record('m/t1', `w-${i}`, `text ${i}`)

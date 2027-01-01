@@ -1,6 +1,7 @@
 // Global app state: live agents (WebSocket /ws/events), device
 // settings, lock, API calls. Module singletons (client app).
 import { createSocketProbe } from '~/utils/socketProbe'
+import { backoff } from '~/utils/backoff'
 import { refreshNotificationTray } from '~/utils/notificationTray'
 import { DESK_QUERY, SIDE_PANEL_QUERY, SLIM_QUERY, TABLET_QUERY, provesHardwareKeyboard } from '~/utils/layoutMode'
 import type { AppConfig, AuthStatus, HerdrState, MachineConfig, MachineInfo, Pane, Quotas } from '#shared/types'
@@ -60,6 +61,9 @@ export const cachedAt = ref<number | null>(null)
 // state shows with a quiet "Connecting…" (ConnectingTag). It ends with the live
 // state, or offline (netDown) once the wait is over.
 export const connecting = ref(false)
+// Display only: a cut can leave the last state on screen and the send gate
+// open during linkGrace. Opening a replacement socket alone is not recovery.
+export const reconnecting = ref(false)
 export const offlineView = computed(() => cachedAt.value !== null && !connecting.value)
 // The live connection as views show it: a cut shorter than the "Connection
 // lost" delay (a server restart for an update) leaves every view as it was,
@@ -520,6 +524,7 @@ function setNetDown(down: boolean) {
     netDown.value = false
     linkGrace.value = false
     connecting.value = false
+    reconnecting.value = false
     lostNet = false
     restartUntil = 0
     return
@@ -550,12 +555,14 @@ function goOffline() {
   linkGrace.value = false
   if (herdrState.value.ok && lastStateAt) cachedAt.value = lastStateAt
   connecting.value = false
+  reconnecting.value = false
 }
 // The wait for a live state starts (anew): connecting, then offline if none comes.
 function awaitLive() {
   if (!navigator.onLine) return goOffline()
   netDown.value = false
   connecting.value = true
+  reconnecting.value = herdrState.value.ok
   if (herdrState.value.ok) linkGrace.value = true
   armNetTimer(CONNECT_GRACE_MS)
 }
@@ -762,9 +769,10 @@ export function connectEvents() {
     // Refused because of the lock (session expired) rather than a network cut?
     confirmLock()
     if (locked.value) return
+    if (evFed && !netDown.value && !restarting() && !document.hidden) reconnecting.value = true
     setNetDown(true)
     // A restarting server is retried every half second, to be back as soon as it is.
-    evTimer = setTimeout(connectEvents, restarting() ? 500 : Math.min(8000, 500 * 2 ** evRetry++))
+    evTimer = setTimeout(connectEvents, restarting() ? 500 : backoff(500, 8000, evRetry++))
   }
 }
 // The Retry button: a new wait on a new socket, since the current one may be open but silent.

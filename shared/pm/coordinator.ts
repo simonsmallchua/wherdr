@@ -117,7 +117,8 @@ export interface CoordinatorView {
   // Stopped by its "Stop after … hours idle": a tap takes its conversation up again.
   idleStopped?: true
   // undelivered: its first message never reached its session, and why (Send again).
-  undelivered?: { why: string, at: number }
+  // unsure: every one of them may have reached it (no receipt).
+  undelivered?: { why: string, at: number, unsure?: true }
   // proposal: the change waiting for the user, as a person reads it too (template: the
   // workflow it proposes, drawn with its changes); answers: the last ones, oldest first.
   proposal?: Omit<Proposal, 'template' | 'base' | 'renameBase'> & { template?: Template }, answers?: ProposalAnswer[]

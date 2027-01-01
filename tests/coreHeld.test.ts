@@ -62,7 +62,7 @@ describe('a message sent while Codex installs or updates itself', () => {
     await new Promise(r => setTimeout(r, 0))
     held.apply(ready())
     await new Promise(r => setTimeout(r, 0))
-    // Timed out: listed as 'unseen' (its device puts it back into the field), never sent again.
+    // Timed out: listed as 'unseen', never sent again.
     const before = tries
     const after = ready()
     held.apply(after)
@@ -83,9 +83,11 @@ describe('a message sent while Codex installs or updates itself', () => {
     const later = [pane({ installing: undefined })]
     held.apply(later)
     expect(later[0]!.queued).toMatchObject([{ id: 'w-abc', reason: 'unseen' }])
-    // Reloaded against the same Codex: back into the field, never lost.
-    const box = fromSaved(saved).boxes.p1!
-    expect(returnHeld(box, later[0]!.queued!, false)).toEqual({ kept: [], back: ['Hi'] })
+    // Reloaded against the same Codex: retry with its original id, not a new draft.
+    const box = fromSaved(saved).p1!
+    const { kept, back } = returnHeld(box, later[0]!.queued!, false)
+    expect(back).toEqual([])
+    expect(prune(kept, later[0]!.queued!, t)).toMatchObject([{ id: 'w-abc', text: 'Hi', state: 'failed', local: true, lost: true }])
   })
   it('a send whose core connection dropped may have reached Codex: never typed again', async () => {
     let tries = 0

@@ -211,12 +211,14 @@ export async function coreSend(deps: CoreInputDeps, b: { pane_id?: unknown, text
     paste: () => mem.begin(terminal, id, text),
     none: () => mem.drop(id),
     done: () => mem.record(terminal, id, text),
-  }).finally(() => sending.delete(id))
+  }).finally(() => { sending.delete(id); mem.end(id) })
   sending.set(id, { terminal, text, at, run })
   return run
 }
 const unconfirmedDelivery = () => Object.assign(new HerdrError('delivery_unconfirmed', 'Delivery was not confirmed: check the terminal before sending again'), { unconfirmed: true })
 const sending = new Map<string, { terminal: string, text: string, at: number, run: ReturnType<typeof sendOnce> }>()
+// Still being sent here (its record `sending` is not over yet).
+export const isSending = (id: string) => sending.has(id)
 
 // Read only the evidence tied to this ID and terminal. The pane's current
 // status and its transcript do not link a turn or a reply to a client ID.

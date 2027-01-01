@@ -127,7 +127,9 @@ start failed, say) shows *Not started* with **Start**, which launches it with it
 after a failed start its row says *Did not start* and herdr-core's reason in full, with
 **Start again**. One whose first message never reached its session
 (running or stopped) says *First message not delivered*, and its menu starts with *Send again*
-(a new conversation when its session ended). Its menu (right click on a computer, long press on a
+(a new conversation when its session ended). If delivery is uncertain instead,
+*Check delivery* checks the conversation without sending the message twice.
+Its menu (right click on a computer, long press on a
 phone, where it opens as a sheet) offers, in order: *Open the board* (filtered on its project),
 *Project settings* (its General tab), *Autopilot* (its tab, with a check while autopilot is on),
 *Rename…* (an inline field; empty gives it its project's name back), *Mute notifications* /

@@ -77,7 +77,7 @@ import { STRATEGY_LABELS } from '../../shared/pm/placement'
 import { projectPace } from './pmPace'
 import { sameFilesText } from '../../shared/pm/files'
 import type { CoordinatorRecord, PmStore } from './pmStore'
-import { ALFRED, OWN_FILES, alfredFiles, alfredName, isAlfredProgram, startPrompt } from '../../shared/pm/alfred'
+import { ALFRED, OWN_FILES, alfredFiles, alfredName, isAlfredProgram, isStartPrompt, startPrompt } from '../../shared/pm/alfred'
 import { APP_URL_FILE, DATA_DIR, ENV_APP_URL, HOME } from './env'
 import { findDocsDir, readDocs } from './wherdrDocs'
 import { projectsDataDir, projectsHome } from '../../bin/lib/userpath.mjs'
@@ -984,7 +984,7 @@ export async function coordinatorsView(store: PmStore): Promise<CoordinatorView[
       project: p.key, name: p.name, ...('coordinatorName' in p && p.coordinatorName ? { coordinatorName: p.coordinatorName } : {}), ...('machine' in p ? { machines: allowedMachines(p) } : {}), ...(paused.length ? { paused } : {}), ...(busy.length ? { busy } : {}), ...('git' in p && p.git === false ? { git: false as const } : {}), ...(c?.agent ? { agent: agentOf(c.agent) ?? FALLBACK } : {}), ...('from' in p && p.from ? { template: p.from.template } : {}),
       ...(c?.ran ? { ran: agentOf(c.ran) ?? FALLBACK } : {}), ...(c?.terminal ? { terminal: c.terminal } : {}),
       ...(c?.terminal && c.rested?.idle && c.rested.terminal === c.terminal ? { idleStopped: true as const } : {}),
-      ...(c?.undelivered && !c.undelivered.queued ? { undelivered: { why: c.undelivered.why, at: c.undelivered.at } } : {}),
+      ...(c?.undelivered && !c.undelivered.queued ? { undelivered: { why: c.undelivered.why, at: c.undelivered.at, ...(c.undelivered.unsure && !c.undelivered.texts.length ? { unsure: true as const } : {}) } } : {}),
       ...(c?.proposal ? { proposal: { diff: c.proposal.diff, at: c.proposal.at, changes, template: c.proposal.template, by: c.proposal.by ?? (p.key === MAIN ? 'main' : p.key), ...(c.proposal.said ? { said: c.proposal.said } : {}), ...(c.proposal.saidAt ? { saidAt: c.proposal.saidAt } : {}), ...(c.proposal.renames ? { id: c.proposal.id, renames: c.proposal.renames } : {}) } } : {}),
       ...('label' in p && p.label ? { label: p.label } : {}), ...('color' in p && p.color ? { color: p.color } : {}),
       ...(answersOf(c).length ? { answers: answersOf(c) } : {}),
@@ -1225,10 +1225,10 @@ async function launch(deps: Deps, key: string, agent: StartAgent, urls: Coordina
     : git && fresh && isDefaultWorkflow(await deps.store.workflow(key)) ? [FIRST_REPLY] : []
   // First messages its last session never got (coordinatorFirst.ts): given again, once.
   // Alfred's start prompt is made anew at each start: an old one is not given again.
-  // One it may have got stays on the record, for Send again alone.
+  // One it may have got stays on the record, never given again: only such a prompt of Alfred's, alone, is dropped.
   const lost = undeliveredOf(before), notGiven = (x: string) => !first.includes(x) && !proposes.includes(x)
   const pending = c.prompt.length ? [] : (lost?.texts ?? []).filter(notGiven)
-  const unsure = c.prompt.length ? [] : (lost?.unsure ?? []).filter(notGiven)
+  const unsure = (lost?.unsure ?? []).filter(x => !(c.prompt.length && isStartPrompt(x) && !x.includes('\n\n')))
   const prompt = [...c.prompt, ...first, ...proposes, ...pending, ...notes]
   const startProposal = (x: string) => x === FIRST_REPLY || x === WORKSPACE_FIRST
   const fromUser = user || [...proposes, ...pending].some(startProposal) || (pending.length > 0 && !!lost?.user)

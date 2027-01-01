@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import ChatView from '~/components/ChatView.vue'
 import { cachedAt, connecting, herdrState, netDown } from '~/composables/useHerdr'
+import { claimSend } from '~/composables/useOutbox'
 import type { ChatItem, Pane } from '#shared/types'
 
 const pane: Pane = { id: 'w1:p1', workspace: 'w1', tab: 'w1:t1', tabLabel: null, agent: 'claude', name: null, label: null, status: 'idle', title: null, cwd: '/tmp/demo', agentSession: null }
@@ -113,8 +114,10 @@ describe('choice buttons in the conversation', () => {
       await w.setProps({ localQueued: [{ id: 'o1', text: sent[0]!, at: Date.now(), state: 'failed', local: true }] })
       await expect.poll(() => w.find('.w-choices').classes()).toContain('done')
       expect(w.findAll('.w-choices button').map(b => b.attributes('aria-pressed'))).toEqual(['true', 'false', 'false'])
+      expect(claimSend(pane.id, sent[0]!)).toBe(true)
       const cancel = w.findAll('.queued-cancel').find(b => b.text().includes('Cancel'))!
       await cancel.trigger('click')
+      expect(claimSend(pane.id, sent[0]!)).toBe(true)
       await w.setProps({ localQueued: [] })
       await expect.poll(() => live(w.find('.w-choices'))).toBe(true)
     } finally { w.unmount() }

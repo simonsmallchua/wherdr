@@ -79,7 +79,7 @@ describe('first messages of coordinators', () => {
     await expect.poll(() => f.sent).toEqual([['N', 'hi']])
   })
 
-  it('a send core did not confirm is never typed again: not delivered, left to Send again', async () => {
+  it('a send core did not confirm is never typed again: kept unconfirmed', async () => {
     const f = fake({ E: 0 })
     const call = f.deps.call
     let tries = 0
@@ -91,28 +91,81 @@ describe('first messages of coordinators', () => {
     expect(tries).toBe(1)
     expect(f.recs.get('E')!.undelivered).toMatchObject({ texts: ['propose'], unsure: ['prompt'], why: expect.stringContaining('did not confirm') })
     expect(f.recs.get('E')!.undelivered!.queued).toBeUndefined()
-    // Another message that gets there leaves the unsure one to Send again.
+    // Another message that gets there leaves the unsure one unconfirmed.
     f.deps.call = call
     f.sent.length = 0
     expect(await deliverFirst(f.deps, 'E', 'E', ['propose'])).toBe('sent')
     expect(f.recs.get('E')!.undelivered).toMatchObject({ texts: [], unsure: ['prompt'], why: expect.stringContaining('did not confirm') })
+    // Check delivery with no receipt types nothing and keeps it.
     f.sent.length = 0
-    expect(await resendFirst(f.deps, 'E', async () => {})).toEqual({ queued: 1 })
-    await expect.poll(() => f.sent).toEqual([['E', 'prompt']])
-    await expect.poll(() => f.recs.get('E')!.undelivered).toBeUndefined()
+    expect(await resendFirst(f.deps, 'E', async () => {})).toEqual({ queued: 0, unconfirmed: 1 })
+    expect(f.sent).toEqual([])
+    expect(f.recs.get('E')!.undelivered).toMatchObject({ texts: [], unsure: ['prompt'] })
+  })
+
+  // A session whose conversation holds what `got` lists; terminal.send ends in a timeout.
+  function unconfirmed(got: string[]) {
+    const f = fake({ E: 0 })
+    const call = f.deps.call
+    Object.assign(f.deps, {
+      panes: () => [{ coreAddress: 'E' }],
+      chat: async () => got.map(text => ({ role: 'user', text, ts: new Date().toISOString() })),
+      call: async (m: string, p: { terminal: string, text?: string }, t: number) => {
+        if (m !== 'terminal.send') return call(m, p, t)
+        f.sent.push([p.terminal, p.text!])
+        throw new CoreError('timeout', 'timeout')
+      },
+    })
+    return f
+  }
+
+  it('a send core did not confirm but its conversation holds counts as sent: no failure, typed once', async () => {
+    const f = unconfirmed(['prompt'])
+    expect(await deliverFirst(f.deps, 'E', 'E', ['prompt'])).toBe('sent')
+    expect(f.sent).toEqual([['E', 'prompt']])
+    expect(f.recs.get('E')!.undelivered).toBeUndefined()
+  })
+
+  it('Check delivery clears one its conversation holds by now; another text with the same start is no receipt', async () => {
+    const got = ['prompt and more'], f = unconfirmed(got)
+    expect(await deliverFirst(f.deps, 'E', 'E', ['prompt'])).toBe('failed')
+    expect(f.recs.get('E')!.undelivered).toMatchObject({ unsure: ['prompt'] })
+    got.push('prompt')
+    f.sent.length = 0
+    expect(await resendFirst(f.deps, 'E', async () => {})).toEqual({ queued: 0 })
+    expect(f.sent).toEqual([])
+    expect(f.recs.get('E')!.undelivered).toBeUndefined()
+  })
+
+  it('a restart during a send never types that message again, kept unconfirmed: the rest goes on', async () => {
+    const f = fake({ G: 0 })
+    f.recs.get('G')!.undelivered = { ...queuedFirst(['one', 'two']), sending: true }
+    await resumeFirst(f.deps as never)
+    await expect.poll(() => f.sent).toEqual([['G', 'two']])
+    await expect.poll(() => f.recs.get('G')!.undelivered).toMatchObject({ texts: [], unsure: ['one'] })
   })
 
   it.each([
     ['', { texts: ['propose'], unsure: ['prompt'], why: 'x', at: 1 }],
     [', saved by an older wherdr', { texts: ['prompt', 'propose'], why: 'herdr-core did not confirm it was typed: check the conversation before sending it again', at: 1 }],
-  ])('Send again to an ended session gives its start the unsure message too, and keeps it unsure when that start fails%s', async (_, undelivered) => {
+  ])('Send again to an ended session starts one for the untyped messages only, the unsure one kept, a failed start too%s', async (_, undelivered) => {
     const f = fake({}, ['D'])
     f.recs.get('D')!.undelivered = undelivered
-    let given: unknown
-    await expect(resendFirst(f.deps, 'D', async () => { given = f.recs.get('D')!.undelivered; throw new Error('offline') })).rejects.toThrow('offline')
-    expect(given).toMatchObject({ texts: ['prompt', 'propose'] })
-    expect(given).not.toHaveProperty('unsure')
-    expect(f.recs.get('D')!.undelivered).toMatchObject({ texts: ['propose'], unsure: ['prompt'] })
+    await expect(resendFirst(f.deps, 'D', async () => { throw new Error('offline') })).rejects.toThrow('offline')
+    expect(f.recs.get('D')!.undelivered).toEqual(undelivered)
+    const restart = vi.fn(async () => {})
+    expect(await resendFirst(f.deps, 'D', restart)).toEqual({ restarted: true, queued: 1, unconfirmed: 1 })
+    expect(restart).toHaveBeenCalledOnce()
+    expect(f.sent).toEqual([])
+  })
+
+  it('Send again types only what was never typed, even the same words as an unsure one, and two taps type it once', async () => {
+    const f = fake({ M: 0 })
+    f.recs.get('M')!.undelivered = { texts: ['same'], unsure: ['same'], why: 'x', at: 1 }
+    const both = await Promise.all([resendFirst(f.deps, 'M', async () => {}), resendFirst(f.deps, 'M', async () => {})])
+    expect(both).toEqual([{ queued: 1, unconfirmed: 1 }, { queued: 1, unconfirmed: 1 }])
+    await expect.poll(() => f.recs.get('M')!.undelivered).toMatchObject({ texts: [], unsure: ['same'], at: 1 })
+    expect(f.sent).toEqual([['M', 'same']])
   })
 
   it('a fresh start with its messages on its command line: watched until up, a failed status query retried', async () => {
@@ -136,6 +189,16 @@ describe('first messages of coordinators', () => {
     f.recs.set('U', { project: 'U', tokenHash: '', terminal: 'U', undelivered: { texts: ['hello'], why: 'x', at: 1, user: true } })
     await resendFirst(f.deps, 'U', async () => {})
     await vi.waitFor(() => expect(f.recs.get('U')!.wroteAt).toBeTypeOf('number'))
+  })
+
+  it('a command line never seen up may have got there: kept as the one message submitted, unconfirmed, never given again', async () => {
+    const f = fake({ T: 0 })
+    f.deps.call = async () => { throw new Error('unreachable') }
+    f.deps.queueWatchMs = 20
+    expect(await deliverFirst(f.deps, 'T', 'T', ['prompt', 'propose'], () => {}, true, true)).toBe('failed')
+    expect(f.recs.get('T')!.undelivered).toMatchObject({ texts: [], unsure: ['prompt\n\npropose'], user: true })
+    expect(await resendFirst(f.deps, 'T', async () => {})).toEqual({ queued: 0, unconfirmed: 1 })
+    expect(f.sent).toEqual([])
   })
 
   it('a trust dialog left for the user (--add-dir, no core status) holds the start past queueWatchMs, said in its log', async () => {
@@ -163,7 +226,8 @@ describe('first messages of coordinators', () => {
       f.deps.call = (async (m: string) => m === 'terminal.get' ? { state: 'live', status } : m === 'terminal.read' ? { text } : {}) as never
       const t0 = Date.now()
       expect(await deliverFirst(f.deps, 'R', 'R', ['propose'], () => {}, inArgv)).toBe('failed')
-      expect(f.recs.get('R')!.undelivered).toMatchObject({ texts: ['propose'], why: expect.stringContaining('was not ready after') })
+      // On its command line it may have got there; never typed, it did not.
+      expect(f.recs.get('R')!.undelivered).toMatchObject({ ...(inArgv ? { texts: [], unsure: ['propose'] } : { texts: ['propose'] }), why: expect.stringContaining('was not ready after') })
       expect(f.recs.get('R')!.undelivered!.queued).toBeUndefined()
       return { ms: Date.now() - t0, log: f.log.map(l => l[1]) }
     }
@@ -186,7 +250,7 @@ describe('first messages of coordinators', () => {
     f.deps.store.updateCoordinator = async (k, change) => { const c = await update(k, change); if (c) saved.push(c.undelivered?.texts); return c }
     f.recs.get('C')!.undelivered = queuedFirst(['one', 'two'])
     expect(await deliverFirst(f.deps, 'C', 'C', ['one', 'two'])).toBe('sent')
-    expect(saved).toEqual([['two'], undefined])
+    expect(saved).toEqual([['one', 'two'], ['two'], ['two'], undefined])
     // A restart: G still runs and gets what is left (its first lookup times out); H's session ended, given up and logged.
     const g = fake({ G: 0 }, ['H'], ['G'])
     g.recs.get('G')!.undelivered = queuedFirst(['two'])

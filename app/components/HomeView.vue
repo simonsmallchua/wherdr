@@ -37,9 +37,6 @@ const atHome = () => homeRoute.path === '/' || homeRoute.path === ''
 // shows again.
 const homeShown = computed(() => desk.value || atHome())
 
-const everOpen = ref(false)
-watch(eventsOpen, (v) => { if (v) everOpen.value = true })
-
 // Hidden under a conversation on the phone, the list keeps the state it last
 // showed instead of re-rendering on every push, and catches up when it shows.
 // wherdr's own splits go with it (the cards' mini-maps).
@@ -76,10 +73,12 @@ watch([() => st.value.ok, homeShown], ([ok, shown]) => { if (ok && shown && !hom
 onBeforeUnmount(() => clearTimeout(homeDeadline))
 // Or once connecting lasts long enough to be said: the agents alone, the other
 // sections joining in one paint when all are read, or giving way to the error.
-const connectingShown = useDelayedFlag(connecting, CONNECTING_TAG_MS)
+const { shown: connectingShown, recovered } = useConnectionNotice()
 const savedShown = ref(false)
-watch(connectingShown, (v) => { if (v && cachedAt.value !== null) savedShown.value = true })
 const keptShown = computed(() => offlineView.value && netDown.value)
+watchEffect(() => {
+  if (keptShown.value || (connectingShown.value && cachedAt.value !== null)) savedShown.value = true
+})
 const homeLoadError = computed(() => !homeListReady.value && !keptShown.value && !connecting.value && st.value.ok && (homeLoadFailed() || homeLate.value))
 const agentsOnly = computed(() => !homeListReady.value && !keptShown.value && savedShown.value && !homeLoadError.value)
 const listShown = computed(() => homeListReady.value || keptShown.value || agentsOnly.value)
@@ -101,11 +100,12 @@ const counts = computed(() => countsFor(machineBarSelection.value, countedCoordi
 // No state yet and no failure either: neither offline nor unavailable is said.
 const stateUnknown = computed(() => !st.value.ok && !st.value.error && !netDown.value)
 const conn = computed(() => {
-  if (offlineView.value) return { ok: false, text: t('offline'), idle: false }
-  if (connectingShown.value) return { ok: false, text: t('connecting…'), idle: true }
+  if (netDown.value || offlineView.value) return { ok: false, text: t('Offline'), idle: false }
+  if (connectingShown.value) return { ok: false, text: reconnecting.value ? t('Reconnecting…') : t('Connecting…'), idle: true }
   if (stateUnknown.value) return { ok: false, text: 'wherdr v3', idle: true }
-  if (!linkShown.value) return { ok: false, text: t('offline — reconnecting…'), idle: false }
+  if (!linkShown.value && !connecting.value && !reconnecting.value) return { ok: false, text: t('Offline'), idle: false }
   if (!st.value.ok) return { ok: false, text: t('herdr-core unavailable'), idle: false }
+  if (recovered.value && eventsOpen.value && st.value.ready !== false) return { ok: false, text: t('Up to date'), idle: true }
   return { ok: true, text: 'wherdr v3', idle: false }
 })
 
@@ -568,7 +568,10 @@ function resetListWidth() {
         <p class="eyebrow">
           <AppLogo class="home-logo" :class="conn.idle ? '' : conn.ok ? 'ok' : 'bad'" />
           <NuxtLink v-if="conn.ok" to="/settings?section=about" class="home-version" :title="t('About')">{{ conn.text }}</NuxtLink>
-          <span v-else>{{ conn.text }}</span>
+          <span v-else role="status" class="tracking-normal">
+            {{ conn.text }}
+            <span v-if="connectingShown && listShown && st.ok" class="block truncate">{{ t('Not up to date') }}</span>
+          </span>
         </p>
         <h1 class="sr-only">{{ t('Agents') }}</h1>
         <div class="home-actions">

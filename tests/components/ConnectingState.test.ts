@@ -6,7 +6,7 @@ import ChoicesPanel from '~/components/ChoicesPanel.vue'
 import Composer from '~/components/Composer.vue'
 import ConnectingTag from '~/components/ConnectingTag.vue'
 import OfflineNote from '~/components/OfflineNote.vue'
-import { connecting, herdrState, leaveEvents, linkShown, liveNow, locked, netDown, noteNoNetwork, offlineView, recoverEvents, showLock, start } from '~/composables/useHerdr'
+import { connecting, herdrState, leaveEvents, linkShown, liveNow, locked, netDown, noteNoNetwork, offlineView, reconnecting, recoverEvents, showLock, start } from '~/composables/useHerdr'
 import { outboxFor, outboxSend } from '~/composables/useOutbox'
 import { useDraft } from '~/composables/useDraft'
 import { setOfflineAccess } from '~/utils/offlineAccess'
@@ -81,6 +81,19 @@ const open = async () => { await start({ resume: true }); last().live(); await w
 
 describe('back in the foreground', () => {
   beforeEach(open)
+
+  it('a cut marks the last state stale without closing the send gate; a new socket alone is not fresh', async () => {
+    last().close()
+    expect(reconnecting.value).toBe(true)
+    expect(liveNow.value).toBe(true)
+    await wait(600)
+    last().readyState = 1
+    last().onopen?.()
+    last().push({ type: 'pong' })
+    expect(reconnecting.value).toBe(true)
+    last().push(state({ title: 'Fresh' }))
+    expect(reconnecting.value).toBe(false)
+  })
 
   it('hidden longer than the wait, its socket closed: connecting, never offline, one new attempt', async () => {
     hide()
@@ -193,8 +206,10 @@ describe('back in the foreground', () => {
     comeBack()
     ws.push(state({ title: 'Old' }))
     expect(offline()).toEqual(CONNECTING)
+    expect(reconnecting.value).toBe(true)
     ws.push({ type: 'pong' })
     expect(offline()).toEqual(LIVE)
+    expect(reconnecting.value).toBe(false)
   })
 
   it('a server restart announced before the return keeps its longer hold', async () => {
@@ -227,6 +242,7 @@ describe('cold start', () => {
     await start({ resume: true })
     expect(offline()).toEqual(CONNECTING)
     expect(herdrState.value.panes).toHaveLength(1)
+    expect(reconnecting.value).toBe(false)
     await wait(ms)
     expect(w.find('[data-testid="connecting"]').exists()).toBe(shown)
     last().live()
@@ -262,10 +278,12 @@ describe('cold start', () => {
     if (readyState) { stuck.readyState = 1; stuck.onopen?.() }
     await wait(5100)
     expect(offline()).toEqual(OFFLINE)
+    expect(reconnecting.value).toBe(false)
     const w = await mountSuspended(OfflineNote)
     const before = sockets.length
     await w.find('.offline-retry').trigger('click')
     expect(offline()).toEqual(CONNECTING)
+    expect(reconnecting.value).toBe(true)
     expect([sockets.length - before, stuck.readyState]).toEqual([1, 3])
     last().live()
     expect(offline()).toEqual(LIVE)

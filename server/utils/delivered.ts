@@ -23,10 +23,10 @@ import { uploadNames } from '../../shared/queuedMatch'
 import { writeJsonAtomicSync } from './atomicWrite'
 import { DATA_DIR } from './env'
 import { HerdrError } from './herdr'
-import type { QueuedMessage } from '../../shared/types'
+import type { PastedSpan, QueuedMessage } from '../../shared/types'
 
 // hc: the text reads as an agent's message (agentMessages.ts): the user's all the same.
-export interface DeliveredRecord { id: string, terminal: string, hash: string, textHash?: string, hc?: string, at: number, state?: 'sending' }
+export interface DeliveredRecord { id: string, terminal: string, hash: string, textHash?: string, hc?: string, at: number, state?: 'sending', endedAt?: number, pastedAt?: number }
 // `required`: a failed write throws (the note before a paste), else it is only lost after a restart.
 export interface DeliveredStore { load: () => unknown, save: (list: DeliveredRecord[], required?: boolean) => void }
 
@@ -74,7 +74,9 @@ export function createDelivered(store?: DeliveredStore, now = Date.now) {
   }
   const put = (terminal: string, id: string, text: string, sending: boolean) => {
     const hc = sentWrapperHash(text)
-    const r: DeliveredRecord = { id, terminal, hash: hashOf(text.trim()), textHash: exactHashOf(text), ...(hc ? { hc } : {}), at: now(), ...(sending ? { state: 'sending' as const } : {}) }
+    // A receipt keeps when its paste started (the `sending` record's time).
+    const was = !sending && list.findLast(x => x.id === id && x.state === 'sending')
+    const r: DeliveredRecord = { id, terminal, hash: hashOf(text.trim()), textHash: exactHashOf(text), ...(hc ? { hc } : {}), at: now(), ...(sending ? { state: 'sending' as const } : was ? { pastedAt: was.at } : {}) }
     const next = sift([...fresh().filter(x => x.id !== id), r])
     // Not on disk, a restart would forget it was pasted: nothing is typed.
     if (sending) {
@@ -105,6 +107,27 @@ export function createDelivered(store?: DeliveredStore, now = Date.now) {
     },
     // All of them: a device back after many sends still drops its records.
     ids: (terminal: string) => sent().filter(r => r.terminal === terminal).map(r => r.id),
+    // Count an image only during this paste, never a later screenshot with the
+    // same caption. A restart mid-send leaves no end time: no match is safe.
+    pasted: (terminal: string, running: (id: string) => boolean = () => false): PastedSpan[] => {
+      const spans: PastedSpan[] = []
+      for (const r of list) {
+        if (r.terminal !== terminal || r.state !== 'sending' || r.endedAt === undefined || running(r.id) || now() - r.at >= DELIVERED_TTL_MS) continue
+        let to = r.endedAt
+        for (const x of list) {
+          const start = x.pastedAt ?? x.at
+          if (x.terminal === terminal && start > r.at && start < to) to = start
+        }
+        spans.push({ id: r.id, from: r.at, to })
+      }
+      return spans
+    },
+    end(id: string) {
+      const r = list.findLast(x => x.id === id)
+      if (!r || r.state !== 'sending' || r.endedAt !== undefined) return
+      list = list.map(x => (x === r ? { ...x, endedAt: now() } : x))
+      save()
+    },
     // One from before `hc`, found to be an agent's message as typed (ownSends).
     keep(r: DeliveredRecord, hc: string) {
       list = list.map(x => (x === r ? { ...x, hc } : x))

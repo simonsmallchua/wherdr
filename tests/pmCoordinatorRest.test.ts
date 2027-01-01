@@ -665,7 +665,7 @@ describe('its other starts', () => {
     expect(runs).toEqual([expect.stringContaining('--continue')])
   })
 
-  it('a start never types again what may have been typed: it stays for Send again', async () => {
+  it('a start never types again what may have been typed: it stays unconfirmed', async () => {
     await store.saveCoordinator({ ...(await rec()), undelivered: { texts: ['surely not typed'], unsure: ['maybe typed'], why: 'x', at: 1 } })
     await resumeStopped(deps(), 'CO', urls)
     await vi.waitFor(async () => expect((await rec()).undelivered).toMatchObject({ texts: [], unsure: ['maybe typed'] }))

@@ -384,7 +384,7 @@ async function submit() {
     rememberPastes(pastes)
     haptic()
     emit('sent', null)
-    outboxSend(p, props.paneId, msg).then(() => { if (block) checklist.confirmSent(block.marks); emit('sent', null); answered(p) }, (err: Error) => toast(err.message, true))
+    outboxSend(p, props.paneId, msg).then(() => { if (block) checklist.confirmSent(block.marks); emit('sent', null); answered(p) }, reportSendError)
     return
   }
   sending.value = true
@@ -432,7 +432,7 @@ async function sendText(msg: string) {
   haptic()
   if (viaPrompt(p)) {
     emit('sent', null)
-    return outboxSend(p, props.paneId, msg).then(() => { emit('sent', null); answered(p) }, (err: Error) => toast(err.message, true))
+    return outboxSend(p, props.paneId, msg).then(() => { emit('sent', null); answered(p) }, reportSendError)
   }
   try { emit('sent', await sendMessage(p, props.paneId, msg)); answered(p) } catch (err) {
     releaseSend(props.paneId, msg)
@@ -473,6 +473,7 @@ async function interrupt() {
     if (r.restored !== undefined) {
       restoreDraft(draft, r.restored)
       outboxTakenBack(props.paneId, r.restored)
+      releaseSend(props.paneId, r.restored)
       focusEnd()
       const back = tl('Stopped: your message is back in the field', 'Arrêté : ton message est revenu dans le champ')
       if (r.lost) toast(back, true, lostPhotosText(r.lost))
@@ -905,7 +906,7 @@ defineExpose({
       </div>
     </div>
     <UChatPrompt
-      ref="promptRef" v-model="text" :disabled="Boolean(pane?.stopped)" :placeholder="pane?.stopped ? t('Restart Codex before sending a message') : readOnly ? t('Draft saved — sending unavailable offline') : placeholder" variant="outline" color="neutral"
+      ref="promptRef" v-model="text" :disabled="Boolean(pane?.stopped)" :placeholder="pane?.stopped ? t('Restart Codex before sending a message') : readOnly ? t('Offline · Draft saved') : placeholder" variant="outline" color="neutral"
       :rows="1" :maxrows="7" :autoresize="!fieldSizing" :autofocus="false" :submit-on-enter="enterSends && (canSend || stopMode || readOnly)"
       :enterkeyhint="enterSends ? 'send' : 'enter'" autocapitalize="sentences"
       :aria-autocomplete="slashOpen ? 'list' : undefined" :aria-controls="slashOpen ? slashRowId('list') : undefined" :aria-activedescendant="slashOpen && slashActive >= 0 ? slashRowId(slashActive) : undefined"

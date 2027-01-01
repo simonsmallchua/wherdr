@@ -3,10 +3,10 @@
 // the order they were typed, whatever each one takes on the server.
 import { reactive, watch } from 'vue'
 import type { ChatItem, Pane, QueuedMessage } from '#shared/types'
-import { type OutboxItem, type RecentSend, SendTimeout, TAB_BEAT_MS, addSending, adoptHeld, beat, chainSend, dropLanded, failLocal, fromSaved, isRepeat, mergeSaved, newOutboxId, prune, recentSends, removedElsewhere, resend, returnHeld, settle, tabOwns, toSave } from '~/utils/outbox'
+import { type OutboxItem, type RecentSend, SendTimeout, TAB_BEAT_MS, addSending, adoptHeld, askReceipt, beat, chainSend, dropLanded, failLocal, fromSaved, isRepeat, mergeSaved, newOutboxId, prune, recentSends, removedElsewhere, resend, returnHeld, settle, tabOwns, toSave } from '~/utils/outbox'
 import { tl } from '~/utils/i18n'
 import { sendMessage } from './useActions'
-import { ApiError, herdrState, toast } from './useHerdr'
+import { ApiError, api, herdrState, toast } from './useHerdr'
 import { useDraft } from './useDraft'
 import { restoreDraft } from '~/utils/queuedCancel'
 import { landedIn } from '~/utils/pendingQueue'
@@ -17,9 +17,6 @@ const boxes = reactive(new Map<string, OutboxItem[]>())
 // stored per conversation, gone once confirmed. Other tabs share that storage:
 // each one writes only its own records (mergeSaved).
 const KEY = 'outbox:'
-// Sending when the page went away: back into its field at the first read of
-// its conversation, unless it is there (outboxLanded).
-const unsure = new Map<string, OutboxItem[]>()
 // The ids of each conversation this tab made or loaded.
 const owned = new Map<string, Set<string>>()
 const own = (paneId: string, list: OutboxItem[]) => {
@@ -69,9 +66,11 @@ if (import.meta.client) {
   const saved = fromSaved(raw, tabOwns(tab, live, Date.now()))
   alive()
   setInterval(alive, TAB_BEAT_MS)
-  for (const [id, list] of Object.entries(saved.boxes)) { boxes.set(id, list); own(id, list) }
-  for (const [id, list] of Object.entries(saved.back)) { unsure.set(id, list); own(id, list) }
-  for (const id of new Set([...boxes.keys(), ...unsure.keys()])) seen.set(id, new Set([...outboxFor(id), ...(unsure.get(id) || [])].map(q => q.id)))
+  for (const [id, list] of Object.entries(saved)) {
+    boxes.set(id, list)
+    own(id, list)
+    seen.set(id, new Set(list.map(q => q.id)))
+  }
 }
 const setList = (map: Map<string, OutboxItem[]>, paneId: string, list: OutboxItem[]) => {
   if (list.length) map.set(paneId, list)
@@ -80,11 +79,10 @@ const setList = (map: Map<string, OutboxItem[]>, paneId: string, list: OutboxIte
 function save(paneId: string) {
   if (!import.meta.client) return
   const now = stored(paneId)
-  let mine = [...toSave(boxes.get(paneId) || [], tab), ...(unsure.get(paneId) || []).map(q => ({ ...q, tab }))]
+  let mine = toSave(boxes.get(paneId) || [], tab)
   const gone = removedElsewhere(now, seen.get(paneId) || new Set(), mine)
   if (gone.size) {
     setList(boxes, paneId, outboxFor(paneId).filter(q => !gone.has(q.id)))
-    setList(unsure, paneId, (unsure.get(paneId) || []).filter(q => !gone.has(q.id)))
     mine = mine.filter(q => !gone.has(q.id))
   }
   own(paneId, [...(boxes.get(paneId) || []), ...mine])
@@ -133,28 +131,18 @@ export function outboxFor(paneId: string): OutboxItem[] { return boxes.get(paneI
 
 // ChatView, after a read of the conversation (`items`: its loaded pages): a
 // "Not sent" or "Sending…" record whose message is there was delivered, so it
-// goes, here and in storage (utils/outbox.ts dropLanded). A message that was
-// still sending when the page reloaded comes back into the field only if it
-// is not there.
+// goes, here and in storage (utils/outbox.ts dropLanded).
 // A photo Claude turned into an image counts only for a send the server
-// confirmed it typed (Pane.delivered, pendingQueue.ts landedIn).
+// confirmed it typed (Pane.delivered), or pasted with its outcome unknown
+// (Pane.unconfirmed), see pendingQueue.ts landedIn.
 export function outboxLanded(paneId: string, items: ChatItem[]) {
   const p = herdrState.value.panes.find(x => x.id === paneId)
   const receipts = new Set(p?.delivered || [])
-  const landed = (q: OutboxItem) => landedIn(q, items, receipts.has(q.id))
-  const lost = unsure.get(paneId)
-  if (lost) {
-    unsure.delete(paneId)
-    // Another tab may have found it already (and removed it from storage).
-    const elsewhere = removedElsewhere(stored(paneId), seen.get(paneId) || new Set(), lost)
-    const back = lost.filter(q => !elsewhere.has(q.id) && !landed(q))
-    for (const q of back) restoreDraft(useDraft(paneId), q.text, [], true)
-    if (back.length) toast(tl('A message was still sending when the page reloaded: it is back in the field, check the conversation before sending it again'))
-  }
+  const pasted = new Map((p?.unconfirmed || []).map(s => [s.id, s]))
+  const landed = (q: OutboxItem) => landedIn(q, items, receipts.has(q.id) || (pasted.get(q.id) ?? false))
   const list = outboxFor(paneId)
   const next = dropLanded(list, landed)
   if (next.length !== list.length) update(paneId, () => next)
-  else if (lost) save(paneId)
 }
 
 // Send after the earlier sends of this conversation (utils/outbox.ts
@@ -168,18 +156,41 @@ function deliver(p: Pane | undefined, paneId: string, id: string, text: string, 
   return run.then(
     (q) => { update(paneId, l => settle(l, id, q, Date.now())); return q },
     (err) => {
-      // Typed, its Enter lost (or no answer from core): never "Not sent" with a
-      // Retry that would type it again; it stays as sent, the toast says to check.
-      if (err instanceof ApiError && (err.unconfirmed || err.code === 'timeout')) update(paneId, l => settle(l, id, null, Date.now()))
+      // An uncertain paste is not a receipt. Retry uses the same id: coreSend
+      // refuses to paste again while that id's outcome remains unknown.
+      if (err instanceof ApiError && (err.unconfirmed || err.code === 'delivery_unconfirmed' || err.code === 'timeout')) update(paneId, l => failLocal(l, id, { lost: true }))
       else if (err instanceof ApiError && err.code === 'already_sent' && err.at) update(paneId, l => failLocal(l, id, { repeatAt: err.at }))
       // No answer from wherdr itself (network, deadline, a proxy's 502, a body
-      // that is not JSON): maybe sent, "Not confirmed"; its Retry never types it twice.
-      else update(paneId, l => failLocal(l, id, { lost: !(err instanceof ApiError) || err.unanswered }))
-      throw err instanceof SendTimeout
-        ? new Error(tl('No answer from the server: check the conversation before sending it again.', 'Pas de réponse du serveur : vérifie la conversation avant de le renvoyer.'))
-        : err
+      // that is not JSON): maybe sent. The server's record of the id first
+      // (askReceipt): typed, it is a sent message; otherwise "Not confirmed",
+      // its Retry never types it twice.
+      else if (!(err instanceof ApiError) || err.unanswered) {
+        const ask = (signal: AbortSignal) => api<{ delivery?: string }>(`/api/delivery?pane_id=${encodeURIComponent(paneId)}&client_id=${encodeURIComponent(id)}`, undefined, signal)
+        return askReceipt(ask, ms => new Promise(res => setTimeout(res, ms))).then((seen) => {
+          if (seen === 'sent') { update(paneId, l => settle(l, id, null, Date.now())); return null }
+          if (seen === 'queued') {
+            const held = { id, text, state: 'held' as const }
+            update(paneId, l => settle(l, id, held, Date.now()))
+            return held
+          }
+          update(paneId, l => failLocal(l, id, { lost: true }))
+          throw shown(err)
+        })
+      }
+      else update(paneId, l => failLocal(l, id))
+      throw shown(err)
     },
   )
+}
+
+const shown = (err: unknown) => err instanceof SendTimeout
+  ? new Error(tl('No answer from the server: check the conversation before sending it again.', 'Pas de réponse du serveur : vérifie la conversation avant de le renvoyer.'))
+  : err
+
+// The bubble already explains a lost answer and tracks Retry. A browser's
+// "Failed to fetch" toast can outlast the retry and contradict "Sent".
+export function reportSendError(err: unknown) {
+  if (err instanceof Error && !(err instanceof TypeError) && !(err instanceof ApiError && err.unanswered)) toast(err.message, true)
 }
 
 // A message: its bubble at once ("Sending…"), then the send.
@@ -228,8 +239,8 @@ export function outboxPrune(paneId: string, server: QueuedMessage[], delivered?:
 // or stopped by its update) while messages waited for it on the server: they
 // come back into that conversation's message field, after what is typed there,
 // on each device that showed them, in one of its tabs (one that gave it back
-// removed it from storage). A held message whose sending timed out ('unseen':
-// it may have reached Codex) comes back too, for the user to check. Then the
+// removed it from storage). An app send whose delivery timed out ('unseen')
+// stays "Not confirmed" under its original id. Then the
 // server's records prune the rest. A failed or partial state (stateOk false)
 // changes nothing.
 export function outboxSync(paneId: string, p: Pane | undefined, stateOk: boolean) {
@@ -253,5 +264,5 @@ export function outboxSync(paneId: string, p: Pane | undefined, stateOk: boolean
 }
 watch(herdrState, (s) => {
   const held = s.ok ? s.panes.filter(p => p.queued?.some(q => q.state === 'held')).map(p => p.id) : []
-  for (const id of new Set([...boxes.keys(), ...unsure.keys(), ...held])) outboxSync(id, s.panes.find(x => x.id === id), s.ok)
+  for (const id of new Set([...boxes.keys(), ...held])) outboxSync(id, s.panes.find(x => x.id === id), s.ok)
 })

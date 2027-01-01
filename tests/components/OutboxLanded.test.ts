@@ -24,12 +24,49 @@ describe('outboxLanded', () => {
     expect(storedIds()).toEqual(['w-b'])
   })
 
-  it('a message sending at the reload goes back to the field only if it is not in the conversation', async () => {
+  it('a message sending at the reload goes once the transcript shows it', async () => {
     localStorage.setItem(KEY, JSON.stringify([record('w-a', 'delivered', { unsure: true })]))
     const o = await load()
     o.outboxLanded('p1', [user('delivered')])
     expect(useDraft('p1').text).toBe('')
     expect(localStorage.getItem(KEY)).toBeNull()
+  })
+
+  it('reload and an unconfirmed Retry both retain the original id, never a fresh draft', async () => {
+    localStorage.setItem(KEY, JSON.stringify([record('w-before', 'yes', { unsure: true, at: Date.now() })]))
+    const o = await load()
+    // load() recreates the draft module too.
+    const { useDraft } = await import('~/composables/useDraft')
+    const sent: string[] = []
+    vi.stubGlobal('fetch', async (_url: string, opts: RequestInit) => {
+      sent.push(JSON.parse(String(opts.body)).client_id)
+      return Response.json({ code: 'delivery_unconfirmed', unconfirmed: true }, { status: 409 })
+    })
+    try {
+      expect(o.outboxFor('p1')).toMatchObject([{ id: 'w-before', text: 'yes', lost: true, state: 'failed' }])
+      o.outboxLanded('p1', [])
+      await expect(o.outboxRetry(undefined, 'p1', 'w-before')).rejects.toMatchObject({ code: 'delivery_unconfirmed' })
+      expect(o.outboxFor('p1')).toMatchObject([{ id: 'w-before', text: 'yes', lost: true, state: 'failed' }])
+      expect(storedIds()).toEqual(['w-before'])
+      expect(sent).toEqual(['w-before'])
+      expect(useDraft('p1').text).toBe('')
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('does not offer a new send after a reload lost the response but the server has the id', async () => {
+    const saved = { unsure: true, at: Date.now() }
+    localStorage.setItem(KEY, JSON.stringify([record('w-one', 'yes', saved), record('w-two', 'later', saved)]))
+    const o = await load()
+    // load() resets modules: read the same state and drafts as the reloaded outbox.
+    const { herdrState } = await import('~/composables/useHerdr')
+    const { useDraft } = await import('~/composables/useDraft')
+    const pane = { id: 'p1', workspace: 'w1', tab: 't1', tabLabel: null, agent: 'codex' as const, name: null, label: null, status: 'idle' as const, title: null, cwd: '/tmp/demo', agentSession: null, delivered: ['w-one'], queued: [{ id: 'w-two', text: 'later', state: 'held' as const }] }
+    herdrState.value = { ok: true, workspaces: [], panes: [pane] }
+    o.outboxSync('p1', pane, true)
+    o.outboxLanded('p1', [])
+    expect(useDraft('p1').text).toBe('')
+    expect(o.outboxFor('p1')).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'w-two', state: 'held' }), expect.objectContaining({ id: 'w-one', settledAt: expect.any(Number) })]))
+    expect(storedIds()).toEqual(['w-two'])
   })
 
   it('a message sending at the reload that another tab found already never goes back to the field', async () => {
@@ -74,17 +111,55 @@ describe('outboxLanded', () => {
     dispatchEvent(new Event('pagehide'))
     expect(JSON.parse(localStorage.getItem('outbox-tabs')!)).not.toHaveProperty('w-taba')
     a.outboxLanded('p1', [])
-    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(a.outboxFor('p1')).toMatchObject([{ id: 'w-a', state: 'failed', lost: true }])
+    expect(storedIds()).toEqual(['w-a'])
   })
 
-  it('a send answered by a proxy 502 is Not confirmed, not Not sent', async () => {
+  // The server is asked for the id's receipt first (WHR-858).
+  it('a send answered by a proxy 502 is Not confirmed, not Not sent, unless its receipt says typed', async () => {
     vi.doMock('~/composables/useActions', async () => {
       const { ApiError } = await import('~/composables/useHerdr')
       return { sendMessage: async () => { throw new ApiError('HTTP 502', 502) } }
     })
+    let delivery = 'unknown'
+    const asked: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => { asked.push(url); return Response.json({ delivery }) })
     const o = await load()
     await expect(o.outboxSend(undefined, 'p1', 'hi')).rejects.toBeTruthy()
     expect(o.outboxFor('p1')).toMatchObject([{ text: 'hi', state: 'failed', local: true, lost: true }])
+    expect(asked[0]).toMatch(/^\/api\/delivery\?pane_id=p1&client_id=w-/)
+    delivery = 'sent'
+    await expect(o.outboxSend(undefined, 'p2', 'typed')).resolves.toBeNull()
+    expect(o.outboxFor('p2')).toMatchObject([{ text: 'typed' }])
+    expect(o.outboxFor('p2')[0]).not.toHaveProperty('local')
+    delivery = 'queued'
+    await o.outboxSend(undefined, 'p3', 'wait')
+    expect(o.outboxFor('p3')).toMatchObject([{ text: 'wait', state: 'held' }])
+    vi.unstubAllGlobals()
+  })
+
+  it('a lost HTTP response and inconclusive receipt leave Retry using the same client id', async () => {
+    const o = await load()
+    const ids: string[] = []
+    const reads: string[] = []
+    vi.stubGlobal('fetch', async (path: string, opts: RequestInit) => {
+      if (path.startsWith('/api/delivery?')) {
+        reads.push(path)
+        return Response.json({ delivery: 'unknown', reply: 'unknown' })
+      }
+      ids.push(JSON.parse(String(opts.body)).client_id)
+      if (ids.length === 1) throw new TypeError('Connection reset')
+      return Response.json({ ok: true, delivered: true })
+    })
+    try {
+      await expect(o.outboxSend(undefined, 'p1', 'yes')).rejects.toThrow('Connection reset')
+      const [id] = storedIds()
+      expect(reads).toEqual([`/api/delivery?pane_id=p1&client_id=${id}`])
+      await o.outboxRetry(undefined, 'p1', id!)
+      expect(ids).toEqual([id, id])
+      expect(o.outboxFor('p1')).toMatchObject([{ id, text: 'yes', settledAt: expect.any(Number) }])
+      expect(storedIds()).toEqual([])
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('a send answered 200 with a body that is not JSON fails, as maybe sent', async () => {

@@ -1,6 +1,6 @@
 // A waiting message only tells what the app knows (WHR-471): held in Claude's
-// own queue until it takes it, otherwise "sending" until it is in the
-// transcript (then it is no longer waiting), never "read by the agent".
+// own queue until it takes it, otherwise "sent" once acknowledged,
+// never "read by the agent".
 import { describe, expect, it } from 'vitest'
 import { inputShown, pendingLabel, pendingQueue } from '../app/utils/pendingQueue'
 import type { ClaudeScreen } from '../shared/types'
@@ -24,20 +24,20 @@ describe('waiting message: in the agent\'s queue or taken', () => {
       { kind: 'agent-queue', agent: 'claude' }, { kind: 'agent-queue', agent: 'claude' }])
   })
 
-  it('taken (gone from the queue, not in the transcript yet): still sending, never "read"', () => {
+  it('taken (gone from the queue, not in the transcript yet): sent, never "read"', () => {
     const list = pendingQueue({ mine, claude: [], items: [], screen: misread })
     expect(list.map(q => q.phase)).toEqual(['sent', 'sent'])
-    expect(pendingLabel(list[1]!, 'working', 'claude')).toEqual({ kind: 'sending' })
+    expect(pendingLabel(list[1]!, 'working', 'claude')).toEqual({ kind: 'sent' })
   })
 
-  it('send answered while the agent works, not in its queue nor the transcript: sending, even with no screen', () => {
+  it('send answered while the agent works, not in its queue nor the transcript: sent, even with no screen', () => {
     const [q] = pendingQueue({ mine: [mine[0]!], claude: [], items: [], screen: null })
-    expect(pendingLabel(q!, 'working', 'claude')).toEqual({ kind: 'sending' })
+    expect(pendingLabel(q!, 'working', 'claude')).toEqual({ kind: 'sent' })
   })
 
-  it('send answered, agent idle, not in the transcript yet: sending', () => {
+  it('send answered, agent idle, not in the transcript yet: sent', () => {
     const list = pendingQueue({ mine, claude: [], items: [], screen: null, idle: true })
-    expect(list.map(q => pendingLabel(q, 'sending', 'claude'))).toEqual([{ kind: 'sending' }, { kind: 'sending' }])
+    expect(list.map(q => pendingLabel(q, 'sending', 'claude'))).toEqual([{ kind: 'sent' }, { kind: 'sent' }])
   })
 
   it('in the transcript as a user turn: no longer waiting', () => {
@@ -82,7 +82,7 @@ describe('label of a waiting message', () => {
     [held, 'working', { kind: 'agent-queue', agent: 'claude' }],
     [held, 'question', { kind: 'question' }],
     [held, 'stopped', { kind: 'stopped' }],
-    [{ phase: 'sent' as const, state: null }, 'working', { kind: 'sending' }],
+    [{ phase: 'sent' as const, state: null }, 'working', { kind: 'sent' }],
     [{ phase: 'sent' as const, state: null, inAgentQueue: true }, 'working', { kind: 'agent-queue', agent: 'claude' }],
   ] as const)('%o while %s', (q, waitFor, label) => {
     expect(pendingLabel(q, waitFor, 'claude')).toEqual(label)

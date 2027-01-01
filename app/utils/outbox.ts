@@ -79,7 +79,7 @@ export function resend(list: OutboxItem[], id: string): OutboxItem[] {
 // One older than LOCAL_MAX_MS goes. One the server lists as typed (`delivered`, its answer lost) is a sent
 // message from then on, gone after the next read like any other.
 export function prune(list: OutboxItem[], server: QueuedMessage[], now: number, readAt = 0, delivered: string[] = []): OutboxItem[] {
-  const known = new Set(server.map(q => q.id))
+  const known = new Map(server.map(q => [q.id, q]))
   const typed = new Set(delivered)
   const out: OutboxItem[] = []
   for (const q0 of list) {
@@ -87,6 +87,11 @@ export function prune(list: OutboxItem[], server: QueuedMessage[], now: number, 
     if (q.state === 'sending') out.push(q)
     // Held on the server for a Codex not ready yet: the local copy stays until
     // it is typed, or comes back into the field (see returnHeld).
+    // A lost answer while draining a held message is still ambiguous. Keep its
+    // original id for Retry, even after a long absence, while the server lists it.
+    else if (known.get(q.id)?.reason === 'unseen' && q.id.startsWith('w-') && !typed.has(q.id)) {
+      out.push(q.lost ? q : { id: q.id, text: q.text, at: q.at, state: 'failed', local: true, lost: true })
+    }
     else if (known.has(q.id)) { if (q.state === 'held') out.push(q) }
     else if (q.local) { if (!(q.at && now - q.at >= LOCAL_MAX_MS)) out.push(q) }
     else {
@@ -103,8 +108,8 @@ export function prune(list: OutboxItem[], server: QueuedMessage[], now: number, 
 // What outlives a page reload (useOutbox.ts keeps it in localStorage): the
 // messages the user still has to act on. "Not sent" (the server never got it)
 // comes back as it is, with Retry / Cancel; "Sending…" whose answer the reload
-// lost may have been typed, so it is marked `unsure`: it comes back into the
-// message field for the user to check, never sent again by itself or by Retry.
+// lost may have been typed, so it is marked `unsure`: the owning tab restores
+// it as "Not confirmed", keeping the original delivery id for a safe Retry.
 // A message held on the server for Codex (coreHeld.ts) is kept as held: shown
 // again after the reload, and back into the field if Codex went meanwhile
 // (returnHeld). Any other confirmed message is not kept. Each one sending is
@@ -116,20 +121,17 @@ export function toSave(list: OutboxItem[], tab?: string): OutboxItem[] {
     .map(q => q.state === 'held' && !q.local ? { id: q.id, text: q.text, at: q.at, state: 'held' as const } : ({ id: q.id, text: q.text, at: q.at, state: 'failed' as const, local: true, ...kept(q), ...(q.unsure || q.state === 'sending' ? { unsure: true, ...(tab ? { tab } : {}) } : {}) }))
 }
 const isHeld = (q: OutboxItem) => q.state === 'held' && !q.local
-export function fromSaved(raw: unknown, mine: (q: OutboxItem) => boolean = () => true): { boxes: SavedOutbox, back: SavedOutbox } {
-  const boxes: SavedOutbox = {}, back: SavedOutbox = {}
-  if (!raw || typeof raw !== 'object') return { boxes, back }
+export function fromSaved(raw: unknown, mine: (q: OutboxItem) => boolean = () => true): SavedOutbox {
+  const boxes: SavedOutbox = {}
+  if (!raw || typeof raw !== 'object') return boxes
   for (const [paneId, list] of Object.entries(raw as Record<string, unknown>)) {
-    const ok = savedItems(list)
-    const still = ok.filter(q => !q.unsure).map(q => isHeld(q)
+    // Another live tab's send stays in storage without becoming a second bubble.
+    const still = savedItems(list).filter(q => !q.unsure || mine(q)).map(q => isHeld(q)
       ? { id: q.id, text: q.text, at: q.at, state: 'held' as const }
-      : { id: q.id, text: q.text, at: q.at, state: 'failed' as const, local: true, ...kept(q) })
-    // Another live tab's: left alone, neither restored nor removed here.
-    const lost = ok.filter(q => q.unsure && mine(q)).map(q => ({ id: q.id, text: q.text, at: q.at, unsure: true }))
+      : { id: q.id, text: q.text, at: q.at, state: 'failed' as const, local: true, ...kept(q), ...(q.unsure ? { lost: true } : {}) })
     if (still.length) boxes[paneId] = still
-    if (lost.length) back[paneId] = lost
   }
-  return { boxes, back }
+  return boxes
 }
 const savedItems = (list: unknown): OutboxItem[] => (Array.isArray(list) ? list.filter((q): q is OutboxItem => Boolean(q) && typeof q.id === 'string' && typeof q.text === 'string') : [])
 // Each open tab notes in storage when it was last alive (`tabs`, its id ->
@@ -171,11 +173,11 @@ export function dropLanded(list: OutboxItem[], landed: (q: OutboxItem) => boolea
 // Messages held on the server for Codex (coreHeld.ts) that come back as texts,
 // for the message field. Codex gone (`gone`: exited, or stopped by its update):
 // the server dropped them, so those it no longer lists. Codex still there: only
-// those it lists as 'unseen' (their send timed out, they may have reached Codex);
-// one it no longer lists was typed.
+// an 'unseen' message without an app delivery id can come back as a draft;
+// an app send keeps its id in the outbox (prune).
 export function returnHeld(list: OutboxItem[], server: QueuedMessage[], gone = true): { kept: OutboxItem[], back: string[] } {
   const known = new Set(server.map(q => q.id))
-  const unseen = new Set(server.filter(q => q.reason === 'unseen').map(q => q.id))
+  const unseen = new Set(server.filter(q => q.reason === 'unseen' && !q.id.startsWith('w-')).map(q => q.id))
   const back = list.filter(q => q.state === 'held' && !q.local && (gone ? !known.has(q.id) : unseen.has(q.id)))
   return { kept: list.filter(q => !back.includes(q)), back: back.map(q => q.text) }
 }
@@ -186,9 +188,11 @@ export function returnHeld(list: OutboxItem[], server: QueuedMessage[], gone = t
 // Only those still waiting: one whose send timed out ('unseen') comes back
 // into the field on the devices that showed it held (returnHeld), never here.
 export function adoptHeld(list: OutboxItem[], server: QueuedMessage[]): OutboxItem[] {
-  const add = server.filter(q => q.state === 'held' && !list.some(x => x.id === q.id))
+  const add = server.filter(q => q.state === 'held' && !list.some(x => x.id === q.id && !x.local))
   if (!add.length) return list
-  return [...list, ...add.map(q => ({ id: q.id, text: q.text, at: q.at, state: 'held' as const }))].sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
+  // A held send whose acknowledgement was lost replaces its local failure.
+  const keep = list.filter(x => !add.some(q => q.id === x.id))
+  return [...keep, ...add.map(q => ({ id: q.id, text: q.text, at: q.at, state: 'held' as const }))].sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
 }
 
 // What the conversation shows: the server's records (its state wins), then the
@@ -214,10 +218,36 @@ export function isRepeat(list: RecentSend[], text: string, now: number): boolean
   return recentSends(list, now).some(s => s.text === text)
 }
 
+// The send's answer was lost (network, deadline, a proxy's error) while the
+// server may have typed it: before "Not confirmed", the server's record of that
+// id (GET /api/delivery, server/utils/coreInput.ts deliveryOutcome) is asked
+// for. Typed ('sent') or held for Codex ('queued'): keep that state. Still being typed
+// ('pending'), or the question itself unanswered: asked again, RECEIPT_EVERY_MS
+// apart, until RECEIPT_WAIT_MS. Unknown to the server: 'lost'. Each question
+// (its answer's body included) is aborted after RECEIPT_ASK_MS, or what is
+// left of the wait: a stalled one never leaves the message "Sending…".
+export const RECEIPT_EVERY_MS = 3000
+export const RECEIPT_ASK_MS = 10_000
+export const RECEIPT_WAIT_MS = 130_000
+export type DeliveryAnswer = { delivery?: string }
+export async function askReceipt(ask: (signal: AbortSignal) => Promise<DeliveryAnswer>, wait: (ms: number) => Promise<unknown>, now: () => number = Date.now, after: (ms: number) => Promise<unknown> = wait): Promise<'sent' | 'queued' | 'lost'> {
+  const end = now() + RECEIPT_WAIT_MS
+  for (;;) {
+    const ctl = new AbortController()
+    const gaveUp = after(Math.max(0, Math.min(RECEIPT_ASK_MS, end - now()))).then(() => { ctl.abort(); return null })
+    const d = (await Promise.race([ask(ctl.signal).catch(() => null), gaveUp]))?.delivery
+    ctl.abort()
+    if (d === 'sent' || d === 'queued') return d
+    if (d !== 'pending' && d !== undefined) return 'lost'
+    if (now() + RECEIPT_EVERY_MS > end) return 'lost'
+    await wait(RECEIPT_EVERY_MS)
+  }
+}
+
 // Sends of a conversation go one after the other. Each waits for the earlier
 // one whatever its outcome, so a message behind a failed one still goes. A
-// send with no answer after SEND_DEADLINE_MS fails ("Not sent", Retry /
-// Cancel), so the ones behind it never wait for good. The server answers
+// send with no answer after SEND_DEADLINE_MS frees the ones behind it while
+// the app checks its receipt (askReceipt). The server answers
 // within about 80 s at worst (herdr-core's send, the wait for a photo, the
 // Enters, WHR-454): this only catches a request lost on the way. The send
 // itself runs on the server and goes on whatever the page does.

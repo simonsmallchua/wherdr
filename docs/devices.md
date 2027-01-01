@@ -96,8 +96,9 @@
   links still open separately.
 - **Offline reading** of the last known state and of recently opened conversations. Back in a
   conversation, its latest messages show at once, including one the agent has not taken yet.
-  Opening the app or coming back to it shows that state with a small **Connecting…** if the
-  connection takes more than half a second; it says offline after 5 seconds without one, or at once
+  **Connecting…** marks a slow start. **Reconnecting…** means the messages or cards you
+  see may be old. After a break, **Up to date** appears only once the conversation or board has
+  refreshed. Short waits show nothing. On return it says **Offline** after 5 seconds without a connection, or at once
   when the browser has no network; **Retry** then starts a new attempt. Meanwhile **Send** keeps the message
   in the field, marked *Sends once connected*, and sends it once then; tap again, or edit it, to
   cancel. Offline, or with another agent or another conversation there by then, it stays as a draft. Answers, Retry and

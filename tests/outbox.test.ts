@@ -1,7 +1,7 @@
 // A message shows in the conversation from the tap on Send: one bubble, from
 // "sending" to the server's record to the transcript, never two, never lost.
 import { describe, expect, it } from 'vitest'
-import { GONE_MAX_MS, LOCAL_MAX_MS, type OutboxItem, REPEAT_MS, SETTLED_MS, SendTimeout, addSending, adoptHeld, chainSend, dropLanded, failLocal, fromSaved, isRepeat, mergeSaved, newOutboxId, prune, recentSends, removedElsewhere, resend, returnHeld, settle, toSave, withOutbox } from '../app/utils/outbox'
+import { GONE_MAX_MS, LOCAL_MAX_MS, type OutboxItem, REPEAT_MS, RECEIPT_ASK_MS, RECEIPT_EVERY_MS, RECEIPT_WAIT_MS, SETTLED_MS, SendTimeout, addSending, adoptHeld, askReceipt, chainSend, dropLanded, failLocal, fromSaved, isRepeat, mergeSaved, newOutboxId, prune, recentSends, removedElsewhere, resend, returnHeld, settle, toSave, withOutbox } from '../app/utils/outbox'
 import { landedIn, pendingQueue } from '../app/utils/pendingQueue'
 import type { ChatItem, QueuedMessage } from '../shared/types'
 
@@ -180,21 +180,23 @@ describe('outbox: sends of a conversation, one after the other', () => {
 })
 
 describe('outbox: across a page reload', () => {
-  it('keeps "Not sent" for Retry, sends back to the field what was sending, forgets what the server confirmed', () => {
+  it('keeps failed and interrupted sends for Retry, forgets what the server confirmed', () => {
     let box = addSending([], 'w-a', 'not sent', T0)
     box = failLocal(box, 'w-a')
     box = addSending(box, 'w-b', 'was sending', T0 + 1)
     box = settle(addSending(box, 'w-c', 'confirmed', T0 + 2), 'w-c', null, T0 + 3)
     const back = fromSaved(JSON.parse(JSON.stringify({ p1: toSave(box) })))
-    expect(back.boxes).toEqual({ p1: [{ id: 'w-a', text: 'not sent', at: T0, state: 'failed', local: true }] })
-    expect(back.back).toEqual({ p1: [{ id: 'w-b', text: 'was sending', at: T0 + 1, unsure: true }] })
-    expect(fromSaved('garbage')).toEqual({ boxes: {}, back: {} })
+    expect(back).toEqual({ p1: [
+      { id: 'w-a', text: 'not sent', at: T0, state: 'failed', local: true },
+      { id: 'w-b', text: 'was sending', at: T0 + 1, state: 'failed', local: true, lost: true },
+    ] })
+    expect(fromSaved('garbage')).toEqual({})
   })
 
   it('shows the messages held for Codex after a reload and from any device, and gives them back once Codex is gone', () => {
     const held = { id: 'w-h', text: 'Hi', at: T0, state: 'held' as const }
     const mine = settle(addSending([], 'w-h', 'Hi', T0), 'w-h', held, T0 + 1)
-    const reloaded = fromSaved(JSON.parse(JSON.stringify({ p1: toSave(mine) }))).boxes.p1!
+    const reloaded = fromSaved(JSON.parse(JSON.stringify({ p1: toSave(mine) }))).p1!
     expect(reloaded).toEqual([held])
     // Another device: the server's list, the oldest first; one that timed out is not taken.
     const other = { id: 'w-o', text: 'Earlier', at: T0 - 5, state: 'held' as const }
@@ -227,6 +229,12 @@ describe('outbox: a delivered message loses its "Not sent" record', () => {
     expect(dropLanded(box, q => landedIn(q, items)).map(q => q.id)).toEqual(['w-c'])
   })
 
+  it('does not delete a repeat before the server can refuse it', () => {
+    const sending = addSending([], 'w-new', 'yes', T0)
+    const earlier = [user('yes', T0 - 5000)]
+    expect(dropLanded(sending, q => landedIn(q, earlier))).toEqual(sending)
+  })
+
   it('only a user message at or after the record matches', () => {
     const q = failed('fix the build please')[0]!
     expect(landedIn(q, [user('fix the build please', T0 - 60_000)])).toBe(false)
@@ -256,7 +264,7 @@ describe('outbox: a delivered message loses its "Not sent" record', () => {
   // the text alone with `images`, no path line.
   it('a photo message Claude received as images lands only with a receipt for that send', () => {
     const text = `look at these\n${photo('a.jpg')}\n${photo('b.jpg')}\n${photo('c.jpg')}`
-    const restored = fromSaved({ p1: toSave(failLocal(addSending([], 'w-a', text, T0), 'w-a', { lost: true })) }).boxes.p1!
+    const restored = fromSaved({ p1: toSave(failLocal(addSending([], 'w-a', text, T0), 'w-a', { lost: true })) }).p1!
     const q = restored[0]!
     const asImages = (n: number, at = T0 + 1000): ChatItem => ({ ...user('look at these', at), images: n })
     // No receipt: the same caption and count may be other photos (sent later).
@@ -278,6 +286,64 @@ describe('outbox: a delivered message loses its "Not sent" record', () => {
     expect(landedIn(q, [{ ...user(`look at these\n${photo('z.jpg')}`, T0 + 1000), images: 2 }], true)).toBe(false)
     // Photos alone: their paths only, receipt or not.
     expect(landedIn(failed(photo('c.jpg'))[0]!, [{ ...user('', T0 + 1000), images: 1 }], true)).toBe(false)
+  })
+
+  // WHR-858: answer lost, the server pasted it but its send ended unconfirmed
+  // (no receipt, Pane.unconfirmed): Claude took the screenshot as an image.
+  it('a "Not confirmed" photo message the server pasted lands once Claude shows it as an image', () => {
+    const shot = `what is wrong here?\n${photo('shot.png')}`
+    const box = failLocal(addSending([], 'w-a', shot, T0), 'w-a', { lost: true })
+    const asImage = (at: number): ChatItem => ({ ...user('[Image #1] what is wrong here?', at), images: 1 })
+    // Behind two long sends: its paste started 165 s after the tap, ended 40 s later.
+    const span = { from: T0 + 165_000, to: T0 + 205_000 }
+    // The cause: no receipt, so the image never stood for the photo line.
+    expect(landedIn(box[0]!, [asImage(T0 + 200_000)])).toBe(false)
+    expect(dropLanded(box, q => landedIn(q, [asImage(T0 + 200_000)], span))).toEqual([])
+    expect(landedIn(box[0]!, [asImage(span.to)], span)).toBe(true)
+    // Written before its paste (an earlier screenshot with that caption, even
+    // after the tap) or after its send ended (a paste left in the field, another send): kept.
+    expect(landedIn(box[0]!, [asImage(T0 - 5000)], span)).toBe(false)
+    expect(landedIn(box[0]!, [asImage(T0 + 100_000)], span)).toBe(false)
+    expect(landedIn(box[0]!, [asImage(span.to + 1)], span)).toBe(false)
+    // Not this message: other text, or no image.
+    expect(landedIn(box[0]!, [{ ...user('what is wrong there?', T0 + 200_000), images: 1 }], span)).toBe(false)
+    expect(landedIn(box[0]!, [user('what is wrong here?', T0 + 200_000)], span)).toBe(false)
+    // A file the agent reads ("@path" for Claude) stays as text: matched as it is, no receipt needed.
+    const file = '@/x/herdr-core/s/files/t/2026-01-01T10-00-00-000Z-abc123-notes.md'
+    const both = failLocal(addSending([], 'w-b', `read this\n${file}\n${photo('shot.png')}`, T0), 'w-b', { lost: true })
+    expect(landedIn(both[0]!, [user(`read this\n${file}`, T0 + 20_000)])).toBe(false)
+    expect(landedIn(both[0]!, [{ ...user(`read this\n${file}`, T0 + 20_000), images: 1 }], { from: T0 + 1000, to: T0 + 30_000 })).toBe(true)
+    expect(landedIn({ ...both[0]!, text: `read this\n${file}` }, [user(`read this\n${file}`, T0 + 20_000)])).toBe(true)
+  })
+
+  it('asks the server for the id\'s receipt before "Not confirmed"', async () => {
+    let now = T0
+    const wait = async (ms: number) => { now += ms }
+    const never = () => new Promise(() => {})
+    const answers = (...list: (string | Error)[]) => () => {
+      const a = list.length > 1 ? list.shift()! : list[0]!
+      return a instanceof Error ? Promise.reject(a) : Promise.resolve({ delivery: a })
+    }
+    const ask = (a: ReturnType<typeof answers>) => askReceipt(a, wait, () => now, never)
+    expect(await ask(answers('sent'))).toBe('sent')
+    expect(await ask(answers('queued'))).toBe('queued')
+    // Still typing, or the network still down: asked again.
+    expect(await ask(answers('pending', new Error('offline'), 'sent'))).toBe('sent')
+    expect(now).toBe(T0 + 2 * RECEIPT_EVERY_MS)
+    expect(await ask(answers('unknown'))).toBe('lost')
+    // Never settled in time: "Not confirmed".
+    now = T0
+    expect(await ask(answers('pending'))).toBe('lost')
+    expect(now).toBeLessThanOrEqual(T0 + RECEIPT_WAIT_MS)
+    // A question that never answers is aborted at its own deadline, then at the wait's end.
+    now = T0
+    const signals: AbortSignal[] = []
+    const stalled = (signal: AbortSignal) => { signals.push(signal); return never() as Promise<never> }
+    const limits: number[] = []
+    expect(await askReceipt(stalled, wait, () => now, async (ms) => { limits.push(ms); now += ms })).toBe('lost')
+    expect(signals.every(s => s.aborted)).toBe(true)
+    expect(limits[0]).toBe(RECEIPT_ASK_MS)
+    expect(now).toBeLessThanOrEqual(T0 + RECEIPT_WAIT_MS)
   })
 
   it('a "Not sent" record that cannot be checked goes a day after its send', () => {
@@ -302,7 +368,7 @@ describe('outbox: Not confirmed, Already sent, delivered ids', () => {
     expect(shown([], failed({ lost: true }))).toEqual([expect.objectContaining({ state: 'failed', lost: true })])
     expect(shown([], failed({ repeatAt: T0 - 5000 }))).toEqual([expect.objectContaining({ state: 'failed', repeatAt: T0 - 5000 })])
     const back = fromSaved(JSON.parse(JSON.stringify({ p1: toSave([...failed({ lost: true }), ...failed({ repeatAt: T0 }).map(q => ({ ...q, id: 'w-b' }))]) })))
-    expect(back.boxes.p1).toEqual([expect.objectContaining({ id: 'w-a', lost: true }), expect.objectContaining({ id: 'w-b', repeatAt: T0 })])
+    expect(back.p1).toEqual([expect.objectContaining({ id: 'w-a', lost: true }), expect.objectContaining({ id: 'w-b', repeatAt: T0 })])
   })
 
   it('a record the server lists as delivered becomes a sent message, gone after the next read', () => {

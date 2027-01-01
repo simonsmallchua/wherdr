@@ -30,6 +30,8 @@ describe('server restart for an update', () => {
   beforeEach(() => {
     sockets.length = 0
     vi.useFakeTimers()
+    // No reconnect jitter: the retries come at the base backoff.
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
     vi.stubGlobal('WebSocket', FakeSocket)
     connectEvents()
     sockets[0]!.open()
@@ -41,6 +43,7 @@ describe('server restart for an update', () => {
     for (const s of sockets) { s.onclose = null; s.readyState = 3 }
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
     herdrState.value = { ok: false, workspaces: [], panes: [] }
     cachedAt.value = null
   })

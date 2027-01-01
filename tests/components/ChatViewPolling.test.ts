@@ -4,7 +4,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { defineComponent, getCurrentInstance, h, nextTick, shallowRef } from 'vue'
 import { UApp } from '#components'
 import ChatView from '~/components/ChatView.vue'
-import { herdrState } from '~/composables/useHerdr'
+import { connecting, herdrState, netDown } from '~/composables/useHerdr'
 import { outboxAdd, outboxDrop, outboxFor, outboxPrune, outboxSend, outboxSync } from '~/composables/useOutbox'
 import { useDraft } from '~/composables/useDraft'
 import type { ChatItem, ChatResponse, Pane } from '#shared/types'
@@ -18,7 +18,7 @@ const items: ChatItem[] = [
 let reads = 0
 const FILE = '/home/user/demo/transcript.jsonl'
 const polling = (): ChatResponse => ({ available: true, token: 'polling', file: FILE, start: 0, items })
-let reply = polling
+let reply: () => ChatResponse | Promise<ChatResponse> = polling
 registerEndpoint('/api/chat', () => {
   reads++
   return reply()
@@ -107,6 +107,35 @@ it('credits only a displayed reply within the completed turn window while the pa
 
 describe('conversation polling', () => {
   afterEach(() => { vi.useRealTimers(); herdrState.value = { ok: false, workspaces: [], panes: [] } })
+
+  it('keeps the old conversation marked until a fresh read, even when the socket has recovered', async () => {
+    const { w } = await mountIdle()
+    vi.useFakeTimers()
+    const read = Promise.withResolvers<ChatResponse>()
+    try {
+      netDown.value = true
+      await nextTick()
+      expect(w.text()).toContain('Offline')
+      connecting.value = true
+      netDown.value = false
+      await vi.advanceTimersByTimeAsync(550)
+      expect(w.text()).toContain('Showing older messages')
+      reply = () => read.promise
+      connecting.value = false
+      await settle()
+      expect(w.text()).toContain('Updating conversation')
+      expect(w.text()).not.toContain('Up to date')
+      read.resolve({ available: true, unchanged: true })
+      await settle()
+      expect(w.text()).toContain('Up to date')
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(w.text()).not.toContain('Up to date')
+    } finally {
+      w.unmount()
+      reply = polling
+      netDown.value = connecting.value = false
+    }
+  })
 
   it('re-reads every few seconds when idle, every 1.5 s while working or blocked, and at once on a status or preview change', async () => {
     const { w, push, view } = await mountIdle()
@@ -290,10 +319,12 @@ describe('a message held for Codex while it installs', () => {
     expect(outboxFor(codex.id)).toEqual([])
     expect(useDraft(codex.id).text).toBe('Hi')
   })
-  it('comes back into the field when its send timed out, Codex still there', () => {
+  it('keeps the original delivery id when a held send times out, Codex still there', () => {
     outboxAdd(codex.id, held)
-    outboxSync(codex.id, { ...codex, installing: undefined, queued: [{ ...held, state: 'failed', reason: 'unseen' }] }, true)
-    expect(outboxFor(codex.id)).toEqual([])
-    expect(useDraft(codex.id).text).toBe('Hi')
+    const current = { ...codex, installing: undefined, queued: [{ ...held, state: 'failed' as const, reason: 'unseen' as const }] }
+    outboxSync(codex.id, current, true)
+    outboxSync(codex.id, current, true)
+    expect(outboxFor(codex.id)).toMatchObject([{ id: held.id, text: 'Hi', state: 'failed', local: true, lost: true }])
+    expect(useDraft(codex.id).text).toBe('')
   })
 })
