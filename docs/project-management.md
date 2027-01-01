@@ -129,8 +129,10 @@ conversation when its session ended), and Alfred tells you
 (`wherdr alfred coordinator resend <KEY>`). Its next start, whichever, gives
 it the message again. If the reply to a send was lost, wherdr checks the
 conversation first. *First message not confirmed* means delivery is still
-uncertain. *Check delivery* looks again without sending another copy. A later
-start also leaves that message alone.
+uncertain. *Check delivery* only reads the conversation. It never starts a session
+or sends a message, even if the menu is out of date. Each message needs its own
+matching user entry dated no earlier than the send. If the match is unclear,
+read the conversation before writing it again. A later start also leaves that message alone.
 
 Along the way, the coordinator (and Alfred) may suggest a setting you may like,
 or one that solves a problem you mention: once, highlighted with

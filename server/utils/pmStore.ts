@@ -55,6 +55,7 @@ import { parseRefs } from '../../shared/pm/planRefs'
 import { eventOf, stateChanges, type TaskStateName } from '../../shared/pm/onState'
 import { FEATURE, SHARED_FIELDS, backToWorkspace, effectiveProject, followShared, isSharedField, cleanWorkspaceFields, effectiveProjects, liftShared, needsSink, sinkShared, isWorkspace, memberOverrides, ownWorkflow, workflowOverrides, effectiveWorkflow, sharedSetup, workspaceErrors, workspaceOf, workspaceTaskError, removeRefusal } from '../../shared/pm/workspace'
 import type { MapFile } from '../../shared/pm/workspaceMap'
+import type { Attempt, Undelivered } from './coordinatorFirst'
 import { DATA_DIR } from './env'
 import { NotAFolder, inDir, removeIn } from './anchoredDir'
 import { writeFileAtomic, writeJsonAtomic } from './atomicWrite'
@@ -97,7 +98,9 @@ export interface CoordinatorRecord {
   cardNotes?: string[] // what the user did with its cards while it did not run, said at its next start (cardOutcome.ts)
   elsewhere?: Elsewhere[] // the step buttons and Mark done the user used on its tasks themselves, for ELSEWHERE_MAX_AGE: the cards that ask about those tasks read as answered (answeredElsewhere)
   visits?: { at: number, by: string, what: string }[] // what other coordinators did on its project since its last wake (reach.ts)
-  undelivered?: { texts: string[], why: string, at: number, queued?: true, sending?: true, user?: true, unsure?: string[] } // first messages its session never got; queued: still being typed; user: the user's own among them; unsure: maybe typed, only Send again types them once more (coordinatorFirst.ts)
+  undelivered?: Undelivered
+  firstReceipts?: string[] // conversation lines already taken as a first message's receipt, one each (coordinatorFirst.ts)
+  firstSent?: Attempt[] // confirmed sends that compete with identical unsure messages for a transcript line
   openTab?: string // Alfred's: the home tab the user had open at their last message (a note scope: all, *group:…, machine:…)
   briefs?: Record<string, number> // Alfred's: when it last ran `brief` for each scope
   wokenBy?: WokenBy // started by a wake while stopped: stops again once at rest (pmCoordinatorRest.ts)

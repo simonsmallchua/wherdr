@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { GONE_MAX_MS, LOCAL_MAX_MS, type OutboxItem, REPEAT_MS, RECEIPT_ASK_MS, RECEIPT_EVERY_MS, RECEIPT_WAIT_MS, SETTLED_MS, SendTimeout, addSending, adoptHeld, askReceipt, chainSend, dropLanded, failLocal, fromSaved, isRepeat, mergeSaved, newOutboxId, prune, recentSends, removedElsewhere, resend, returnHeld, settle, toSave, withOutbox } from '../app/utils/outbox'
 import { landedIn, pendingQueue } from '../app/utils/pendingQueue'
+import { DELIVERED_TTL_MS } from '../shared/delivery'
 import type { ChatItem, QueuedMessage } from '../shared/types'
 
 const T0 = Date.parse('2026-01-01T10:00:00Z')
@@ -377,5 +378,37 @@ describe('outbox: Not confirmed, Already sent, delivered ids', () => {
     expect(toSave(box)).toEqual([])
     expect(prune(box, [], T0 + 1000 + SETTLED_MS, T0 + 1000 + SETTLED_MS)).toEqual([])
     expect(prune(failed(), [], T0 + 1000, 0, ['w-b'])).toEqual(failed())
+  })
+})
+
+// The page went away mid-send: the server may or may not have the message, and
+// no queue, receipt or transcript ever says so.
+describe('outbox: an interrupted reply stays until resolved or dismissed', () => {
+  const reload = (box: OutboxItem[]) => fromSaved(JSON.parse(JSON.stringify({ p1: toSave(box, 'w-tab') }))).p1 || []
+
+  it('keeps its text and id across reloads long after the send', () => {
+    let box = addSending([], 'w-a', 'my long reply', T0)
+    for (const days of [1, 4, 40]) {
+      const now = T0 + days * LOCAL_MAX_MS
+      box = prune(reload(box), [], now, now)
+      expect(box).toEqual([expect.objectContaining({ id: 'w-a', text: 'my long reply', at: T0, state: 'failed', lost: true })])
+    }
+  })
+
+  it('is no longer retryable once the server may have forgotten the id', () => {
+    const box = reload(addSending([], 'w-a', 'my reply', T0))
+    expect(prune(box, [], T0 + DELIVERED_TTL_MS - 1)[0]!.expired).toBeUndefined()
+    const old = prune(box, [], T0 + DELIVERED_TTL_MS)
+    expect(shown([], old)).toEqual([expect.objectContaining({ id: 'w-a', expired: true })])
+  })
+
+  it('stays ambiguous through a Retry that is then refused', () => {
+    const again = failLocal(resend(reload(addSending([], 'w-a', 'my reply', T0)), 'w-a'), 'w-a')
+    expect(prune(again, [], T0 + LOCAL_MAX_MS)).toEqual([expect.objectContaining({ id: 'w-a', text: 'my reply', lost: true })])
+  })
+
+  it('is not taken for the same words written in the conversation days later', () => {
+    const q = reload(addSending([], 'w-a', 'yes', T0))[0]!
+    expect(landedIn(q, [{ role: 'user', text: 'yes', ts: new Date(T0 + 2 * LOCAL_MAX_MS).toISOString() }])).toBe(false)
   })
 })

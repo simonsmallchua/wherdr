@@ -2,6 +2,7 @@
 // answers (see composables/useOutbox.ts). Each one has an id made here
 // ("w-…"), which the server keeps for its own record of the message: the bubble keeps its identity from the tap
 // until it lands in the transcript, with no duplicate and no jump.
+import { DELIVERED_TTL_MS } from '../../shared/delivery'
 import type { QueuedMessage } from '../../shared/types'
 
 export interface OutboxItem extends Omit<QueuedMessage, 'state'> {
@@ -19,7 +20,10 @@ export interface OutboxItem extends Omit<QueuedMessage, 'state'> {
   tab?: string
   // Only the answer was lost (network, deadline): "Not confirmed". Its Retry
   // is never typed twice (the server knows the id, server/utils/delivered.ts).
+  // It stays until resolved (server, conversation) or cancelled.
   lost?: boolean
+  // Lost for so long that the server may have forgotten the id: no Retry.
+  expired?: boolean
   // Refused: the same message was sent there at this time ("Already sent at
   // HH:MM", Send anyway / Cancel).
   repeatAt?: number
@@ -33,11 +37,10 @@ export interface OutboxItem extends Omit<QueuedMessage, 'state'> {
 export const SETTLED_MS = 10000
 // Never re-read (conversation not open, reads failing for that long): it goes anyway.
 export const GONE_MAX_MS = 5 * 60_000
-// A "Not sent" record is checked against the conversation (dropLanded) and the
-// server's receipts (`delivered` of prune) only while its message is on a page
-// the app read, or the receipt is kept (3 days, server/utils/delivered.ts). One
-// still there a day after its send can no longer be checked: it goes, never
-// back as "Not sent" long after the agent may have answered it (WHR-660).
+// A "Not sent" record (known not typed: not `lost`) still there a day after its
+// send goes, never back as "Not sent" long after the agent may have answered
+// (WHR-660). A "Not confirmed" one may be the only copy of the text: it stays.
+// The conversation can confirm it only with a line written within that day.
 export const LOCAL_MAX_MS = 24 * 3600_000
 
 let seq = 0
@@ -57,16 +60,21 @@ export function settle(list: OutboxItem[], id: string, server: QueuedMessage | n
 }
 
 // The request failed: the bubble stays, "Not sent" (or `why`: "Not
-// confirmed", "Already sent"), with Retry / Cancel.
+// confirmed", "Already sent"), with Retry / Cancel. Once lost, a message stays
+// so: a refused Retry says nothing about the earlier attempt.
 export function failLocal(list: OutboxItem[], id: string, why: Pick<OutboxItem, 'lost' | 'repeatAt'> = {}): OutboxItem[] {
-  return list.map(q => (q.id === id ? { id: q.id, text: q.text, at: q.at, state: 'failed', local: true, ...kept(why) } : q))
+  return list.map(q => (q.id === id ? { id: q.id, text: q.text, at: q.at, state: 'failed', local: true, ...kept({ ...why, lost: why.lost || q.lost }) } : q))
 }
 const kept = (q: Pick<OutboxItem, 'lost' | 'repeatAt'>) => ({ ...(q.lost ? { lost: true } : {}), ...(typeof q.repeatAt === 'number' ? { repeatAt: q.repeatAt } : {}) })
 
 // Retry of a message the server never got: sending again, same bubble.
 export function resend(list: OutboxItem[], id: string): OutboxItem[] {
-  return list.map(q => (q.id === id ? { id: q.id, text: q.text, at: q.at, state: 'sending' } : q))
+  return list.map(q => (q.id === id ? { id: q.id, text: q.text, at: q.at, state: 'sending', ...kept({ lost: q.lost }) } : q))
 }
+
+// The server may no longer know this id: sending it again could type it twice.
+export const receiptExpired = (q: OutboxItem, now: number) => Boolean(q.lost && q.at && now - q.at >= DELIVERED_TTL_MS)
+const aged = (q: OutboxItem, now: number) => (!q.expired && receiptExpired(q, now) ? { ...q, expired: true } : q)
 
 // A new server state: the records it lists win (shown from its state from now
 // on); records it returned but no longer lists go after a read of the
@@ -76,7 +84,7 @@ export function resend(list: OutboxItem[], id: string): OutboxItem[] {
 // stays "Not sent", unless the server lists it: then it got the message after
 // all (the answer was lost on the way), and its record decides from now on,
 // so that once the message lands the old "Not sent" does not come back.
-// One older than LOCAL_MAX_MS goes. One the server lists as typed (`delivered`, its answer lost) is a sent
+// A "Not sent" one older than LOCAL_MAX_MS goes. One the server lists as typed (`delivered`, its answer lost) is a sent
 // message from then on, gone after the next read like any other.
 export function prune(list: OutboxItem[], server: QueuedMessage[], now: number, readAt = 0, delivered: string[] = []): OutboxItem[] {
   const known = new Map(server.map(q => [q.id, q]))
@@ -90,10 +98,10 @@ export function prune(list: OutboxItem[], server: QueuedMessage[], now: number, 
     // A lost answer while draining a held message is still ambiguous. Keep its
     // original id for Retry, even after a long absence, while the server lists it.
     else if (known.get(q.id)?.reason === 'unseen' && q.id.startsWith('w-') && !typed.has(q.id)) {
-      out.push(q.lost ? q : { id: q.id, text: q.text, at: q.at, state: 'failed', local: true, lost: true })
+      out.push(aged(q.lost ? q : { id: q.id, text: q.text, at: q.at, state: 'failed', local: true, lost: true }, now))
     }
     else if (known.has(q.id)) { if (q.state === 'held') out.push(q) }
-    else if (q.local) { if (!(q.at && now - q.at >= LOCAL_MAX_MS)) out.push(q) }
+    else if (q.local) { if (q.lost || !(q.at && now - q.at >= LOCAL_MAX_MS)) out.push(aged(q, now)) }
     else {
       // No longer listed, Codex still there: typed. Never "held" again.
       const left = q.state === 'held' ? { ...q, state: undefined } : q

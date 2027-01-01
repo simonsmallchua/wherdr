@@ -38,7 +38,7 @@ import { cardNoteOf } from '../../shared/uiActions'
 import { answeredTask, clearQuestion } from './pmAnswer'
 import { PATH_SETUP, homeOf, launchFailure, machineOn, type CoreAdminDeps } from './coreCreate'
 import { startFailure } from './coreInput'
-import { deliverFirst, queuedFirst, startTurn, undeliveredOf, withUnsure } from './coordinatorFirst'
+import { attempts, deliverFirst, queuedFirst, startTurn, undeliveredOf, withUnsure } from './coordinatorFirst'
 import { settleEnd } from './pmCoordinatorRest'
 import { CREATE_SCRIPT, WRITE_SCRIPT, exec, launched, startTask } from './pmLaunch'
 import { agyModelCheck, agyTrustKeys } from './agyLaunch'
@@ -1228,7 +1228,7 @@ async function launch(deps: Deps, key: string, agent: StartAgent, urls: Coordina
   // One it may have got stays on the record, never given again: only such a prompt of Alfred's, alone, is dropped.
   const lost = undeliveredOf(before), notGiven = (x: string) => !first.includes(x) && !proposes.includes(x)
   const pending = c.prompt.length ? [] : (lost?.texts ?? []).filter(notGiven)
-  const unsure = (lost?.unsure ?? []).filter(x => !(c.prompt.length && isStartPrompt(x) && !x.includes('\n\n')))
+  const stillUnsure = (u = lost) => attempts(u).filter(({ text: x }) => !(c.prompt.length && isStartPrompt(x) && !x.includes('\n\n')))
   const prompt = [...c.prompt, ...first, ...proposes, ...pending, ...notes]
   const startProposal = (x: string) => x === FIRST_REPLY || x === WORKSPACE_FIRST
   const fromUser = user || [...proposes, ...pending].some(startProposal) || (pending.length > 0 && !!lost?.user)
@@ -1239,6 +1239,7 @@ async function launch(deps: Deps, key: string, agent: StartAgent, urls: Coordina
   const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
   // One start at a time (coordinatorFirst.ts): the one before is up first.
   const up = await startTurn(deps)
+  const ranAt = Date.now()
   let address: string
   try {
     address = (await deps.call<{ address: string }>('terminal.run', {
@@ -1256,11 +1257,13 @@ async function launch(deps: Deps, key: string, agent: StartAgent, urls: Coordina
   // Alfred and Antigravity keep the agent the user picked on a successful start.
   // version: what this session knows (takeUpdateNotice tells it of an update).
   // Typed messages stay queued on its record until each is sent (a restart delivers the rest).
-  const undelivered = withUnsure(!asArg && prompt.length ? queuedFirst(prompt, fromUser) : undefined, unsure, lost)
+  const queued = !asArg && prompt.length ? queuedFirst(prompt, fromUser) : undefined
   await deps.store.updateCoordinator(key, (current) => {
     const { told: _told, cardNotes, undelivered: _lost, wokenBy: _woken, rested: _rested, ...rec } = current ?? { project: key, tokenHash: '' } as CoordinatorRecord
     // Noted since this start read them: said later (tellKeptNotes).
     const kept = cardNotes?.filter(x => !before?.cardNotes?.includes(x))
+    // As it is now: one a check found meanwhile stays cleared.
+    const now = undeliveredOf(current), undelivered = withUnsure(queued, stillUnsure(now), now)
     return {
       ...rec, terminal: address, ran: a, version: wherdrVersion(), ...(kept?.length ? { cardNotes: kept } : {}),
       ...(agy ? { tokenHash: sha(c.env.WHERDR_PM_TOKEN).toString('hex'), turn: undefined } : {}),
@@ -1286,7 +1289,7 @@ async function launch(deps: Deps, key: string, agent: StartAgent, urls: Coordina
   // on a dialog), each outcome logged; saved first, so that a failure stays on its record.
   // The start queue (startTurn) moves on once its session is up.
   // A fresh Claude, Codex or omp has them on its command line: watched until its session is up.
-  void deliverFirst(deps, key, address, prompt, up, asArg, fromUser).catch(() => up())
+  void deliverFirst(deps, key, address, prompt, up, asArg, fromUser, ranAt).catch(() => up())
   // This conversation replaces the one before (another agent's, or ended).
   if (before?.terminal && before.terminal !== address) await deps.call('terminal.kill', { terminal: before.terminal }, 15000).catch(() => {})
   return { terminal: address, folder: c.folder }

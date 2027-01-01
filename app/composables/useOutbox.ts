@@ -3,7 +3,7 @@
 // the order they were typed, whatever each one takes on the server.
 import { nextTick, reactive, watch } from 'vue'
 import type { ChatItem, Pane, QueuedMessage } from '#shared/types'
-import { type OutboxItem, type RecentSend, SendTimeout, TAB_BEAT_MS, addSending, adoptHeld, askReceipt, beat, chainSend, dropLanded, failLocal, fromSaved, isRepeat, mergeSaved, newOutboxId, prune, recentSends, removedElsewhere, resend, returnHeld, settle, tabOwns, toSave } from '~/utils/outbox'
+import { type OutboxItem, type RecentSend, SendTimeout, TAB_BEAT_MS, addSending, adoptHeld, askReceipt, beat, chainSend, dropLanded, failLocal, fromSaved, isRepeat, mergeSaved, newOutboxId, prune, receiptExpired, recentSends, removedElsewhere, resend, returnHeld, settle, tabOwns, toSave } from '~/utils/outbox'
 import { tl } from '~/utils/i18n'
 import { perfStart } from '~/utils/perfProbe'
 import { sendMessage } from './useActions'
@@ -207,10 +207,15 @@ export function outboxSend(p: Pane | undefined, paneId: string, text: string): P
 }
 
 // Retry of a message the server never got (or may have: the server never
-// types an id twice). `force`: Send anyway, past "Already sent".
+// types an id twice). `force`: Send anyway, past "Already sent". Nothing is
+// sent once the server may have forgotten a lost id (receiptExpired).
 export function outboxRetry(p: Pane | undefined, paneId: string, id: string, force = false): Promise<QueuedMessage | null> {
   const q = outboxFor(paneId).find(x => x.id === id)
   if (!q) return Promise.resolve(null)
+  if (receiptExpired(q, Date.now())) {
+    update(paneId, l => l.map(x => (x.id === id ? { ...x, expired: true } : x)))
+    return Promise.resolve(null)
+  }
   update(paneId, l => resend(l, id))
   return deliver(p, paneId, id, q.text, force)
 }

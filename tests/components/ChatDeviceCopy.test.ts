@@ -65,3 +65,13 @@ it('shows a message still in the outbox on reopen, before the server answers', a
   try { await expect.poll(() => w.text()).toContain('Sent just before leaving.') }
   finally { w.unmount() }
 })
+
+it('offers no Retry for a reply whose receipt may be gone, only taking it back', async () => {
+  server('hang')
+  const w = await mount([{ id: 'w-1', text: 'Maybe typed days ago.', at: Date.now(), state: 'failed', local: true, lost: true, expired: true }])
+  try {
+    await expect.poll(() => w.text()).toContain('Not confirmed · check the conversation')
+    const actions = w.findAll('button.queued-cancel').map(b => b.text())
+    expect(actions).toEqual(['Cancel'])
+  } finally { w.unmount() }
+})

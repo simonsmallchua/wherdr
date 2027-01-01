@@ -22,12 +22,14 @@ const posts: unknown[] = []
 registerEndpoint('/api/pm/usage', () => ({ total: { mb: 2560, cores: 1 }, lines: [{ machine: 'host', mb: 512, cores: 0.04 }, { task: 'CO-1', title: 'Add a page', role: 'worker', machine: 'host', mb: 2048 }, { task: 'CO-1', title: 'Add a page', role: 'reviewer', machine: 'laptop', offline: true }], apart: [{ name: 'dev server', machine: 'host', mb: 100 }] }))
 let views: CoordinatorView[] = []
 let startError = ''
-let resent: { queued: number, unconfirmed?: number } | null = null
+registerEndpoint('/api/pm/coordinator-check', { method: 'POST', handler: async (e) => {
+  posts.push({ check: await readBody(e) })
+  return { queued: 0, unconfirmed: 1 }
+} })
 registerEndpoint('/api/pm/coordinators', () => views)
 registerEndpoint('/api/pm/coordinator-start', { method: 'POST', handler: async (e) => {
   posts.push(await readBody(e))
   if (startError) { setResponseStatus(e, 400); return { error: startError } }
-  if (resent) return resent
   const terminal = 'host/t9'
   // Let every successful launch find its pane and finish before another test starts.
   herdrState.value = { ...herdrState.value, panes: [...herdrState.value.panes, pane('w:p9', terminal)] }
@@ -47,7 +49,7 @@ beforeEach(() => { navigate.mockClear() })
 // with this test's views (loadCoordinators shares it): let it end first.
 afterEach(async () => {
   w?.unmount(); w = null; coordinatorOrder.value = []; coordinatorsHidden.value = []
-  appConfig.value = initialConfig; hiddenAgents.value = initialHidden; startError = ''; resent = null
+  appConfig.value = initialConfig; hiddenAgents.value = initialHidden; startError = ''
   coordinatorUsage.value = true; posts.length = 0; navigate.mockReset(); document.body.innerHTML = ''
   await loadCoordinators(); coordinators.value = []
 })
@@ -213,7 +215,6 @@ it('Restart with… the agent that ran its conversation resumes it, keeping its 
 it('offers Check delivery, never Send again, for a first message that may have arrived, and says when it is still unconfirmed', async () => {
   herdrState.value = { ok: true, workspaces: [], panes: [pane('w:p1', 'host/t1')] }
   views = [view('CO', { terminal: 'host/t1', undelivered: { why: 'x', at: 1, unsure: true } })]
-  resent = { queued: 0, unconfirmed: 1 }
   desk.value = true
   coarse.value = false
   try {
@@ -222,9 +223,11 @@ it('offers Check delivery, never Send again, for a first message that may have a
     await vi.waitFor(() => expect(w!.find('[data-testid="coordinator-row"] small').text()).toBe('First message not confirmed: Check delivery in its menu'))
     const items = w.findComponent({ name: 'UContextMenu' }).props('items').flat() as { label: string, onSelect: () => void }[]
     expect(items.map(i => i.label)).not.toContain('Send again')
+    // A stale menu must keep its original action even after the row changes.
+    coordinators.value[0]!.undelivered = { why: 'not typed', at: 2 }
     items.find(i => i.label === 'Check delivery')!.onSelect()
+    await vi.waitFor(() => expect(posts).toEqual([{ check: { project: 'CO' } }]))
     await vi.waitFor(() => expect(w!.text()).toContain('Still not confirmed'))
-    expect(posts).toEqual([{ project: 'CO', resend: true }])
   } finally { desk.value = false; coarse.value = false }
 })
 

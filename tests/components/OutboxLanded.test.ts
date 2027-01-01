@@ -1,6 +1,7 @@
 // A "Not sent" record whose message is in the conversation goes, from memory
 // and from the storage the tabs share (WHR-627).
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DELIVERED_TTL_MS } from '#shared/delivery'
 import type { ChatItem } from '#shared/types'
 
 const T0 = Date.parse('2026-01-01T10:00:00Z')
@@ -160,6 +161,25 @@ describe('outboxLanded', () => {
       expect(o.outboxFor('p1')).toMatchObject([{ id, text: 'yes', settledAt: expect.any(Number) }])
       expect(storedIds()).toEqual([])
     } finally { vi.unstubAllGlobals() }
+  })
+
+  it('never sends a Retry once the server may have forgotten the id, page left open', async () => {
+    localStorage.setItem(KEY, JSON.stringify([record('w-old', 'yes', { unsure: true, at: Date.now() })]))
+    const o = await load()
+    const sent = vi.fn()
+    vi.stubGlobal('fetch', sent)
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + DELIVERED_TTL_MS })
+    try {
+      await expect(o.outboxRetry(undefined, 'p1', 'w-old')).resolves.toBeNull()
+      expect(sent).not.toHaveBeenCalled()
+      expect(o.outboxFor('p1')).toMatchObject([{ id: 'w-old', text: 'yes', lost: true, expired: true }])
+      expect(storedIds()).toEqual(['w-old'])
+      expect(o.outboxDrop('p1', 'w-old')).toBe('yes')
+      expect(storedIds()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('a send answered 200 with a body that is not JSON fails, as maybe sent', async () => {

@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { sentWrapperHash } from './agentMessages'
+import { DELIVERED_TTL_MS } from '../../shared/delivery'
 import { uploadNames } from '../../shared/queuedMatch'
 import { writeJsonAtomicSync } from './atomicWrite'
 import { DATA_DIR } from './env'
@@ -30,7 +31,6 @@ export interface DeliveredRecord { id: string, terminal: string, hash: string, t
 // `required`: a failed write throws (the note before a paste), else it is only lost after a restart.
 export interface DeliveredStore { load: () => unknown, save: (list: DeliveredRecord[], required?: boolean) => void }
 
-export const DELIVERED_TTL_MS = 3 * 24 * 3600_000
 export const DELIVERED_MAX = 500
 const OWN_MAX = 500
 export const CLIENT_ID = /^w-[a-z0-9]{1,32}$/

@@ -1860,7 +1860,7 @@ async function retryQueued(q: { id: string, repeatAt?: number }) {
   }
 }
 // Refused or failed: an answer lost on the way may hide a delivered message.
-const failedLabel = (q: { lost?: boolean, repeatAt?: number }) => (q.repeatAt ? tl(`Already sent at ${fmtTime(q.repeatAt)}`) : q.lost ? tl('Not confirmed') : t('Not sent'))
+const failedLabel = (q: { lost?: boolean, repeatAt?: number, expired?: boolean }) => (q.repeatAt ? tl(`Already sent at ${fmtTime(q.repeatAt)}`) : q.expired ? tl('Not confirmed · check the conversation') : q.lost ? tl('Not confirmed') : t('Not sent'))
 function queuedLabel(q: Pick<PendingMessage, 'phase' | 'state' | 'inAgentQueue' | 'inInput' | 'raw'>) {
   const l = pendingLabel(q, waitFor.value, props.pane.agent, props.pane.sending)
   switch (l.kind) {
@@ -2655,7 +2655,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
             </UChatMessage>
             <div v-if="q.state === 'failed' && !q.inInput" class="queued-tag failed" role="alert">
               <UIcon name="i-lucide-circle-alert" /><span>{{ failedLabel(q) }}</span>
-              <button type="button" class="queued-cancel" :disabled="Boolean(retrying) || connecting || readOnly" @click="retryQueued(q)">
+              <button v-if="!q.expired" type="button" class="queued-cancel" :disabled="Boolean(retrying) || connecting || readOnly" @click="retryQueued(q)">
                 <UIcon :name="retrying === q.id ? 'i-lucide-loader-circle' : q.repeatAt ? 'i-lucide-send' : 'i-lucide-rotate-cw'" :class="{ spin: retrying === q.id }" />{{ q.repeatAt ? tl('Send anyway') : t('Retry') }}
               </button>
               <button type="button" class="queued-cancel" @click="cancelQueued(q)">

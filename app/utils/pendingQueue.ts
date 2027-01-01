@@ -8,7 +8,7 @@
 // it gets the photos of wherdr's record of the same message, from the server
 // (`sent`) or remembered here.
 import type { ChatItem, ClaudeQueueEntry, ClaudeScreen, PastedSpan } from '../../shared/types'
-import type { OutboxItem } from './outbox'
+import { LOCAL_MAX_MS, type OutboxItem } from './outbox'
 import { type QueuedPhase, queuedPhases } from '../../shared/queuedPhase'
 import { fieldHolds, photosLanded, photosOnly, uploadNames, withoutImageTags, withoutUploads } from '../../shared/queuedMatch'
 import { sameSent } from '../../shared/reference'
@@ -41,6 +41,8 @@ export interface PendingMessage {
   // Its answer lost ("Not confirmed"), or refused as a repeat ("Already sent"), see outbox.ts.
   lost?: boolean
   repeatAt?: number
+  // Too old to send again (see outbox.ts receiptExpired).
+  expired?: boolean
   // Stored names of its photos.
   photos: string[]
   // Photos Claude's queue counts but whose files are unknown.
@@ -115,7 +117,9 @@ export function landedIn(q: Pick<OutboxItem, 'text' | 'at' | 'state' | 'local' |
   if (!q.at || (!names.length && !sent)) return false
   // A read during the send may still be followed by a refusal.
   const from = q.at - (refused(q, receipt) || (q.state === 'sending' && !receipt) ? 0 : LANDED_SKEW_MS)
-  return items.some(i => i.role === 'user' && Boolean(i.ts) && Date.parse(i.ts!) >= from
+  // "Not confirmed" is kept for good: the same words days later are another message.
+  const to = q.state === 'failed' && q.lost ? q.at + LOCAL_MAX_MS : Infinity
+  return items.some(i => i.role === 'user' && Boolean(i.ts) && Date.parse(i.ts!) >= from && Date.parse(i.ts!) <= to
     && bareText(i.text) === sent && samePhotos(names, i, sent, receipt))
 }
 
@@ -235,6 +239,7 @@ export function pendingQueue(o: {
       ...(q.local ? { local: true } : {}),
       ...(q.lost ? { lost: true } : {}),
       ...(q.repeatAt ? { repeatAt: q.repeatAt } : {}),
+      ...(q.expired ? { expired: true } : {}),
       photos: uploadNames(q.text),
       missing: q.missing || 0,
       ...(q.pasted ? { pasted: q.pasted } : {}),

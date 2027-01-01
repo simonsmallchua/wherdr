@@ -3,7 +3,8 @@
 // message with the same long text or uploads asks first.
 import { describe, expect, it, vi } from 'vitest'
 vi.hoisted(async () => { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); process.env.DATA_DIR = mkdtempSync(`${tmpdir()}/wherdr-delivered-`) })
-import { DELIVERED_MAX, DELIVERED_TTL_MS, checkRepeat, createDelivered, repeatChecked, type DeliveredRecord, type DeliveredStore } from '../server/utils/delivered'
+import { DELIVERED_MAX, checkRepeat, createDelivered, repeatChecked, type DeliveredRecord, type DeliveredStore } from '../server/utils/delivered'
+import { DELIVERED_TTL_MS } from '../shared/delivery'
 import { coreInput, coreSend, deliveryOutcome, type CoreInputDeps } from '../server/utils/coreInput'
 import { createHeld } from '../server/utils/coreHeld'
 import { CoreError } from '../server/utils/core'

@@ -78,16 +78,23 @@ const dnd = useDragOrder(list, (slots, moved) => {
   coordinatorsHidden.value = next.hidden
 })
 
-async function run(c: CoordinatorView, fn: () => Promise<unknown>) {
+const checking = ref(false)
+async function run(c: CoordinatorView, fn: () => Promise<unknown>, checkOnly = false) {
   busy.value = c.project
+  checking.value = checkOnly
   error.value = ''
   try { await fn() }
   catch (e) { showError(c, e) }
   finally { busy.value = '' }
 }
+const checkDelivery = (c: CoordinatorView) => run(c, async () => {
+  try {
+    const r = await api<{ unconfirmed?: number }>('/api/pm/coordinator-check', { project: c.project })
+    if (r.unconfirmed) error.value = tl('Still not confirmed: read its conversation before writing it again. Nothing was sent.')
+  } finally { await loadCoordinators() }
+}, true)
 const sendAgain = (c: CoordinatorView) => run(c, async () => {
-  const r = await api<{ queued: number, unconfirmed?: number }>('/api/pm/coordinator-start', { project: c.project, resend: true })
-  if (!r.queued && r.unconfirmed) error.value = tl('Still not confirmed: read its conversation before writing it again. Nothing was sent.')
+  await api('/api/pm/coordinator-start', { project: c.project, resend: true })
   await loadCoordinators()
 })
 // A failed start is said on its row, not a second time under the list.
@@ -137,7 +144,7 @@ const sub = (c: CoordinatorView) => {
   if (coordinatorStopped(c)) return `${program} · ${c.idleStopped ? tl('Stopped while idle') : tl('Stopped')}`
   return `${program} · ${tl('Not started')}`
 }
-const state = (c: CoordinatorView) => (busy.value === c.project ? tl('Starting…', 'Lancement…') : sub(c))
+const state = (c: CoordinatorView) => busy.value !== c.project ? sub(c) : checking.value ? tl('Checking delivery…') : tl('Starting…', 'Lancement…')
 const failed = (c: CoordinatorView) => !coordinatorPane(c) && !!startError(c)
 // Its counts go on its state's line, in a layer over the row (.coord-over): the row is a button, which
 // cannot hold their link. The row keeps the same words, unseen, so both have the same height.
@@ -196,7 +203,12 @@ const menu = (c: CoordinatorView) => (): MenuItem[] => {
   return [
     // Its first message never reached its session (coordinatorFirst.ts): typed again once it is
     // ready; its session ended: a new conversation that gets it. Maybe typed: only looked for.
-    ...(c.undelivered ? [{ ...(c.undelivered.unsure ? { label: tl('Check delivery'), icon: 'i-lucide-search-check' } : { label: tl('Send again'), icon: 'i-lucide-send' }), run: () => sendAgain(c) }, { kind: 'separator' as const }] : []),
+    ...(c.undelivered ? [
+      c.undelivered.unsure
+        ? { label: tl('Check delivery'), icon: 'i-lucide-search-check', run: () => checkDelivery(c) }
+        : { label: tl('Send again'), icon: 'i-lucide-send', run: () => sendAgain(c) },
+      { kind: 'separator' as const },
+    ] : []),
     ...coordinatorPlaceItems(c),
     { kind: 'separator' },
     { label: t('Rename…'), icon: 'i-lucide-pencil', run: () => startRename(c) },

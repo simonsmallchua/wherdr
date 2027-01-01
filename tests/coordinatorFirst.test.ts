@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { deliverFirst, queuedFirst, resendFirst, resumeFirst, startTurn, type FirstDeps } from '../server/utils/coordinatorFirst'
+import { checkFirst, deliverFirst, queuedFirst, resendFirst, resumeFirst, startTurn, type FirstDeps } from '../server/utils/coordinatorFirst'
 import type { CoordinatorRecord } from '../server/utils/pmStore'
 import { CoreError } from '../server/utils/core'
 
@@ -260,6 +260,82 @@ describe('first messages of coordinators', () => {
     await expect.poll(() => g.recs.get('G')!.undelivered).toBeUndefined()
     expect(g.log).toContainEqual(['H', 'first message given up: its session ended while wherdr restarted'])
     expect(g.recs.get('H')!.undelivered).toEqual({ texts: ['hi'], why: 'its session ended while wherdr restarted', at: expect.any(Number) })
+  })
+
+  // E's record holds `undelivered`; its conversation holds the user lines `lines` (text, ms).
+  function checking(undelivered: CoordinatorRecord['undelivered'], lines: [string, number][]) {
+    const f = fake({ E: 0 })
+    f.recs.get('E')!.undelivered = undelivered
+    Object.assign(f.deps, {
+      panes: () => [{ coreAddress: 'E' }],
+      chat: async () => lines.map(([text, ts]) => ({ role: 'user', text, ts: new Date(ts).toISOString() })),
+    })
+    return f
+  }
+  const T0 = 1_800_000_000_000
+  const yes = { texts: [], unsure: ['yes', 'yes'], unsureAt: [T0, T0 + 60_000], why: 'x', at: T0 }
+
+  it('one line either of two identical unsure messages could be confirms neither; two lines confirm both', async () => {
+    const lines: [string, number][] = [['yes', T0 + 61_000]]
+    const f = checking(yes, lines)
+    for (let i = 0; i < 2; i++) expect(await checkFirst(f.deps, 'E')).toEqual({ queued: 0, unconfirmed: 2 })
+    expect(await resendFirst(f.deps, 'E', async () => {})).toEqual({ queued: 0, unconfirmed: 2 })
+    lines.push(['yes', T0 + 62_000])
+    expect(await checkFirst(f.deps, 'E')).toEqual({ queued: 0 })
+    expect(f.recs.get('E')!.undelivered).toBeUndefined()
+    expect(f.sent).toEqual([])
+  })
+
+  it('a line only the older one can be confirms it once, never the newer one later', async () => {
+    const f = checking(yes, [['yes', T0 + 10_000]])
+    for (let i = 0; i < 2; i++) expect(await checkFirst(f.deps, 'E')).toEqual({ queued: 0, unconfirmed: 1 })
+    expect(f.recs.get('E')!.undelivered).toMatchObject({ unsureAt: [T0 + 60_000] })
+  })
+
+  it('a send under way and an older identical unsure one do not take each other\'s line', async () => {
+    const older = { texts: ['yes'], unsure: ['yes'], unsureAt: [T0], why: 'x', at: T0, queued: true as const, sending: true as const, sentAt: T0 + 60_000 }
+    const f = checking(older, [['yes', T0 + 61_000]])
+    expect(await checkFirst(f.deps, 'E')).toEqual({ queued: 0, unconfirmed: 1 })
+    await resumeFirst(f.deps as never)
+    expect(f.recs.get('E')!.undelivered).toMatchObject({ unsure: ['yes', 'yes'] })
+  })
+
+  it.each([4000, 1])('a line %i ms before the attempt is not a receipt', async (before) => {
+    const early = checking({ texts: [], unsure: ['yes'], unsureAt: [T0], why: 'x', at: T0 }, [['yes', T0 - before]])
+    expect(await checkFirst(early.deps, 'E')).toEqual({ queued: 0, unconfirmed: 1 })
+    const between = checking({ ...yes, unsure: ['no', 'yes'] }, [['yes', T0 + 30_000]])
+    expect(await checkFirst(between.deps, 'E')).toEqual({ queued: 0, unconfirmed: 2 })
+  })
+
+  it('a restart during a send dates that message at its send, not at its queueing', async () => {
+    const f = checking({ ...queuedFirst(['yes'], false, T0), sending: true, sentAt: T0 + 60_000 }, [['yes', T0 + 10_000]])
+    await resumeFirst(f.deps as never)
+    expect(f.recs.get('E')!.undelivered).toMatchObject({ unsure: ['yes'], unsureAt: [T0 + 60_000] })
+    expect(await checkFirst(f.deps, 'E')).toEqual({ queued: 0, unconfirmed: 1 })
+  })
+
+  it('a check never types what was never typed, nor reads it as unsure once the unsure one is found', async () => {
+    const why = 'herdr-core did not confirm it was typed: check the conversation before sending it again'
+    const f = checking({ texts: ['propose'], unsure: ['yes'], why, at: T0 }, [['yes', T0]])
+    const restart = vi.fn(async () => {})
+    expect(await checkFirst(f.deps, 'E')).toEqual({ queued: 0 })
+    await expect(checkFirst(f.deps, 'E')).rejects.toMatchObject({ code: 'not_found' })
+    expect(f.recs.get('E')!.undelivered).toMatchObject({ texts: ['propose'] })
+    expect(f.sent).toEqual([])
+    expect(await resendFirst(f.deps, 'E', restart)).toEqual({ queued: 1 })
+    await expect.poll(() => f.sent).toEqual([['E', 'propose']])
+  })
+
+  it('a record replaced while the conversation is read is left as it is', async () => {
+    const f = checking({ texts: [], unsure: ['yes'], why: 'x', at: T0 }, [])
+    const next = { texts: ['new'], why: 'y', at: T0 + 1 }
+    f.deps.chat = (async () => {
+      f.recs.set('E', { ...f.recs.get('E')!, undelivered: next })
+      return [{ role: 'user', text: 'yes', ts: new Date(T0).toISOString() }]
+    }) as never
+    expect(await checkFirst(f.deps, 'E')).toEqual({ queued: 0 })
+    expect(f.recs.get('E')!.undelivered).toEqual(next)
+    expect(f.sent).toEqual([])
   })
 
   it('starts go one after another: each once the one before is up, at most startGapMs', async () => {

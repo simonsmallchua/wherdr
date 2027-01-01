@@ -1,10 +1,20 @@
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import { readFileSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fixture, hit44, startCore } from './core'
 import { pdfSession } from './pdfAuth.mjs'
 
 test('stale sleep and parallel-attempt requests cannot act', async ({ request }) => {
-  const core = await startCore()
+  // By the time an old Check delivery action arrives, a different message awaits Send again.
+  const replacement = { texts: ['new message'], why: 'not typed', at: 2 }
+  let record = ''
+  const core = await startCore(undefined, async (data) => {
+    const dir = join(data, 'projects', 'coordinators')
+    await mkdir(dir, { recursive: true })
+    record = join(dir, 'DEMO.json')
+    await writeFile(record, JSON.stringify({ project: 'DEMO', terminal: fixture.inventory.terminals[0]!.address, undelivered: replacement }))
+  })
   try {
     const headers = { cookie: `hw_session=${pdfSession()}`, origin: core.url }
     let paneId: string | undefined
@@ -30,6 +40,9 @@ test('stale sleep and parallel-attempt requests cannot act', async ({ request })
       expect(response.status()).toBe(400)
       expect(await response.json()).toMatchObject({ code: 'bad_input' })
     }
+    const check = await request.post(`${core.url}/api/pm/coordinator-check`, { headers, data: { project: 'DEMO' } })
+    expect(await check.json()).toMatchObject({ code: 'not_found' })
+    expect(JSON.parse(readFileSync(record, 'utf8')).undelivered).toEqual(replacement)
     expect(core.calls.filter(call => call.method === 'terminal.run' || call.method === 'terminal.send')).toEqual([])
   } finally {
     await core.stop()
@@ -216,6 +229,34 @@ test('core smoke: home, conversation attach and key bar, terminal attach', async
     await expect(tag).toHaveText('Sent')
     expect(ids).toEqual([expect.stringMatching(/^w-/), ids[0]])
     expect(checked).toEqual([ids[0]])
+    expect(core.calls.filter(c => c.method === 'terminal.send').map(c => c.params.text)).toEqual([text])
+
+    // Reload while the next send is in flight. A long absence must not erase it
+    // or offer to type it again after its receipt could have expired.
+    holding = false
+    const interrupted = 'Keep this reply across a long absence'
+    const { promise: paused, resolve: release } = Promise.withResolvers<void>()
+    await page.route('**/api/prompt', async (route) => {
+      await paused
+      await route.abort()
+    })
+    const pending = page.waitForRequest('**/api/prompt')
+    await page.locator('textarea:visible').first().fill(interrupted)
+    await page.locator('button.prompt-send:visible').click()
+    await pending
+    await page.clock.setSystemTime(new Date(Date.now() + 4 * 86400_000))
+    try { await page.reload() } finally { release() }
+    await expect(reply).toBeVisible()
+    await expect(page.getByText(interrupted, { exact: true })).toBeVisible()
+    await expect(tag).toContainText('Not confirmed · check the conversation')
+    await expect(tag.getByRole('button', { name: 'Retry' })).toHaveCount(0)
+    for (const [width, height] of [[390, 844], [1440, 900]] as const) {
+      await page.setViewportSize({ width, height })
+      await expect(tag.getByRole('button', { name: 'Cancel' })).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath(`interrupted-${width}.png`) })
+    }
+    await tag.getByRole('button', { name: 'Cancel' }).click()
+    await expect(page.locator('textarea:visible').first()).toHaveValue(interrupted)
     expect(core.calls.filter(c => c.method === 'terminal.send').map(c => c.params.text)).toEqual([text])
 
     // Wake again, this time leaving before the connection recovers. A
