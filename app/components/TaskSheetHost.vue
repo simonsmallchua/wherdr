@@ -19,6 +19,7 @@ let timer: ReturnType<typeof setInterval> | undefined
 watch(id, (v) => {
   clearInterval(timer)
   if (!v) return
+  readCard(v) // a card on the page may hold it already, up to its poll old
   load()
   timer = setInterval(() => { if (!document.hidden) { readCard(v); load() } }, 10_000)
 }, { immediate: true })

@@ -5,6 +5,7 @@ import { expect, it } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { getQuery } from 'h3'
 import { useRouter } from '#app'
+import ChatTaskCard from '~/components/ChatTaskCard.vue'
 import TaskSheetHost from '~/components/TaskSheetHost.vue'
 import { initialState } from '#shared/pm/steps'
 import type { Card } from '#shared/pm/board'
@@ -27,9 +28,13 @@ registerEndpoint('/api/pm/board', async (): Promise<Partial<BoardSummary>> => {
 const archivedCard: Card = { ...card, id: 'CO-7', title: 'Old login fix', phase: 'done', archived: 1 }
 const slowCard: Card = { ...card, id: 'CO-8', title: 'Slow task' }
 let heldCard: Promise<void> | null = null // card reads wait for it (a slow link)
+const shownCard: Card = { ...card, id: 'CO-9', title: 'Before rename' } // on the page before its sheet opens
+let shownReads = 0
 registerEndpoint('/api/pm/archived', async (e): Promise<{ card: Card | null }> => {
+  const id = getQuery(e).id
+  if (id === shownCard.id) shownReads++
   if (heldCard) await heldCard
-  return { card: [card, branched, archivedCard, slowCard].find(c => c.id === getQuery(e).id) ?? null }
+  return { card: [card, branched, archivedCard, slowCard, shownCard].find(c => c.id === id) ?? null }
 })
 const sheet = () => document.querySelector('[data-testid="task-sheet"]')
 
@@ -113,4 +118,21 @@ it('drops a board read answering after a newer one', async () => {
   closeTaskSheet()
   await expect.poll(sheet).toBeNull()
   w.unmount()
+})
+
+// A card on the page already holds the task, maybe an old answer of it.
+it('reads the task again when its sheet opens over a card that shows it', async () => {
+  const row = await mountSuspended(ChatTaskCard, { props: { id: 'CO-9' } })
+  await expect.poll(() => row.text()).toContain('Before rename')
+  const w = await mountSuspended(TaskSheetHost, { route: '/settings' })
+  shownCard.title = 'After rename'
+  shownReads = 0
+  await openTaskSheet('CO-9')
+  await expect.poll(sheet).not.toBeNull()
+  await expect.poll(() => document.querySelector('[data-testid="sheet-title"]')?.textContent).toBe('After rename')
+  expect(shownReads).toBe(1)
+  closeTaskSheet()
+  await expect.poll(sheet).toBeNull()
+  w.unmount()
+  row.unmount()
 })
